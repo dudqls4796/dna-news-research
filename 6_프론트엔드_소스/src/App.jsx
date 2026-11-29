@@ -128,7 +128,7 @@ function Timeline({ data, notice, hasRelatedOnly, error, onRetry, actions }) {
           {data.notice && <p role="status" className={`${muted} p-4`}>{hasRelatedOnly && !data.items.length ? '타임라인으로 정리할 사건이 없습니다. 아래 관련 기사에서 연관 결과를 확인할 수 있습니다.' : data.notice}</p>}
           {data.items.length > 0 && data.filter_relaxed && <p className={`${muted} px-4`}>주제와 가까운 사건이 적어 유사도 기준을 완화했습니다.</p>}
           {[...years.entries()].reverse().map(([year, months], index) => <details key={year} open={index === 0} className="border-b border-[#eee] last:border-0">
-            <summary className="flex flex-wrap items-baseline gap-3 py-4"><b className="text-[22px] font-extrabold">{year}년</b>
+            <summary className="flex flex-wrap items-baseline gap-3 px-[33px] py-4"><b className="text-[22px] font-extrabold">{year}년</b>
               <span className={muted}>{number(months.length)}개월 · 사건 {number(months.reduce((sum, m) => sum + m.event_count, 0))}개 · 보도 {number(months.reduce((sum, m) => sum + m.article_count, 0))}건</span></summary>
             <div className="pl-2">{months.map(month => <details key={month.month} className="month">
               <summary><span className="month-number">{Number(month.month.slice(5))}월</span><span><b>{month.text}</b><small>{flowLabels[month.source] || month.source} · 사건 {number(month.event_count)}개 · 보도 {number(month.article_count)}건</small></span><i>⌄</i></summary>
@@ -262,7 +262,6 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
   const [note, setNote] = useState('')
   const [shareUrl, setShareUrl] = useState('')
   const [relatedOpen, setRelatedOpen] = useState(false)
-  useEffect(() => setRelatedOpen(false), [result, monthView?.month, monthView?.basis])
   const allEvents = useMemo(() => [...result.events, ...(result.related_events || [])], [result])
   const monthData = monthView?.data
   const monthBasis = monthView?.basis
@@ -275,6 +274,7 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
   const rows = useMemo(() => filterEvents(events, filters, sort, scope), [events, filters, sort, scope])
   const core = rows.filter(event => event.tier !== 'related')
   const related = rows.filter(event => event.tier === 'related')
+  useEffect(() => setRelatedOpen(core.length === 0), [result, monthView?.month, monthView?.basis, core.length === 0])
   const otherArticles = useMemo(() => uniqueArticles([...(result.other_articles || []), ...(result.excluded_articles || [])]), [result])
   const visibleOther = monthView ? [] : otherArticles.filter(articleMatchesFilters(filters))
   const publisherOptions = useMemo(() => {
@@ -331,7 +331,7 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
     {actions.notice && <p className="notice" role="status">{actions.notice}</p>}
     {note && <p className="notice" role="status">{note}</p>}
     {shareUrl && <input className="mt-2 w-full rounded-lg border border-[#ddd] p-2 text-sm" aria-label="공유 링크" readOnly value={shareUrl} onFocus={e => e.target.select()} />}
-    {notice ? <p className={`${muted} mt-3`} role="status">{notice}</p> : !result.events.length && events.length > 0 && <p className={`${muted} mt-3`}>{relatedOnly}</p>}
+    {notice && <p className={`${muted} mt-3`} role="status">{notice}</p>}
     {nearest.length > 0 && <ul aria-label="선택 기간에서 가장 가까운 기사" className="mt-2 space-y-1 text-sm">{nearest.map(article => <li key={articleKey(article)}><time className="mr-2 text-[#888]">{article.published_date}</time><ArticleLink article={article} /></li>)}</ul>}
     <div className="filter-panel">
       <div className="filter-title flex items-center gap-2.5"><b>결과 내 검색</b><span>제목과 요약에 포함 단어가 모두 있어야 합니다</span><button type="button" onClick={() => onDisplayChange(emptyFilters, sort)}>초기화 ↺</button></div>
@@ -353,7 +353,7 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
     {pending && <p className={`${muted} p-6`} role="status">이 달의 기사를 불러오고 있습니다.</p>}
     {monthView?.error && <div className="flex flex-wrap items-center gap-3 p-6"><p className={errorText} role="alert">{monthView.error}</p><button type="button" className={small} onClick={monthView.onRetry}>다시 시도</button></div>}
     {core.length > 0 && <div className="articles-list overflow-hidden bg-white" aria-label="핵심 결과">{core.map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={i} actions={actions} sort={sort} />)}</div>}
-    {related.length > 0 && <div className="mt-6"><button type="button" className="text-left text-base font-bold" aria-expanded={relatedOpen} aria-controls="related-results" onClick={() => setRelatedOpen(open => !open)}>
+    {related.length > 0 && <div className="mt-6">{core.length === 0 && <p className="mb-3 rounded-lg border-l-4 border-amber-400 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900" role="status">{relatedOnly}</p>}<button type="button" className="text-left text-base font-bold" aria-expanded={relatedOpen} aria-controls="related-results" onClick={() => setRelatedOpen(open => !open)}>
       연관 결과 <span className="text-[#888]">사건 {number(related.length)}건</span> <span aria-hidden="true">{relatedOpen ? '▾' : '▸'}</span></button>
       <div id="related-results" hidden={!relatedOpen}><p className={`${muted} my-2`}>질문의 핵심 단어 중 하나 이상이 일치하거나 주제의 의미가 비슷한 기사입니다.</p>
         <div className="articles-list overflow-hidden bg-white">{related.map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={core.length + i} actions={actions} sort={sort} />)}</div></div></div>}
@@ -543,6 +543,8 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
   const [favNotice, setFavNotice] = useState('')
   const [pendingFavoriteChange, setPendingFavoriteChange] = useState(null)
   const favoriteActionInFlight = useRef(false)
+  const noticeSearchCriteria = useRef(criteria)
+  const clearNoticeAfterAction = useRef(false)
   const [withdrawOpen, setWithdrawOpen] = useState(false)
   const hasSearch = Boolean(criteria.ask || criteria.kw || criteria.q)
   const result = search?.criteria === criteria ? search.data : null
@@ -554,6 +556,25 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
   const trendStats = result?.stats || statsResponse?.data
   const effective = result ? resolvedCriteria(criteria, result) : criteria
   const favoriteQuery = (criteria.ask || [criteria.kw, criteria.q].filter(Boolean).join(' ')).trim().replace(/\s+/g, ' ').slice(0, 500)
+
+  useEffect(() => {
+    if (noticeSearchCriteria.current !== criteria) {
+      noticeSearchCriteria.current = criteria
+      clearNoticeAfterAction.current = true
+    }
+    if (clearNoticeAfterAction.current && !favBusy && !favoriteActionInFlight.current) {
+      clearNoticeAfterAction.current = false
+      setFavNotice('')
+    }
+  }, [criteria, favBusy])
+
+  useEffect(() => {
+    if (!favNotice || favBusy) return
+    const timer = setTimeout(() => {
+      if (!favoriteActionInFlight.current) setFavNotice('')
+    }, 4000)
+    return () => clearTimeout(timer)
+  }, [favNotice, favBusy])
 
   useEffect(() => {
     if (!hasSearch) return
