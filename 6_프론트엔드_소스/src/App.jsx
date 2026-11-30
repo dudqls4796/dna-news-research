@@ -15,7 +15,6 @@ const tag = 'tag whitespace-nowrap rounded-full border border-[#e7ede5] bg-white
 const muted = 'text-[13px] text-[#777]'
 const errorText = 'text-sm text-[#b3261e]'
 const scopeEmpty = '해당 언론사·기간 기사가 DB에 없습니다.'
-const relatedOnly = '질문의 핵심 단어가 모두 들어간 기사가 없어 연관 결과를 보여 드립니다.'
 const flowLabels = { AI: 'AI 흐름 요약', 규칙: '제목 기반 흐름', 제목: '대표 제목' }
 const number = value => value.toLocaleString('ko-KR')
 const monthLabel = month => `${month.slice(0, 4)}년 ${Number(month.slice(5))}월`
@@ -125,7 +124,7 @@ function Timeline({ data, notice, hasRelatedOnly, error, onRetry, actions }) {
     <div className="timeline-card overflow-hidden bg-white">
       {error ? <div className="flex flex-wrap items-center gap-3 p-4"><p role="alert" className={errorText}>{error}</p>{onRetry && <button type="button" className={small} onClick={onRetry}>다시 시도</button>}</div>
         : !data ? <p role="status" className={`${muted} p-4`}>{notice || '사건 흐름을 정리하고 있습니다. 잠시 기다려 주세요.'}</p> : <>
-          {data.notice && <p role="status" className={`${muted} p-4`}>{hasRelatedOnly && !data.items.length ? '타임라인으로 정리할 사건이 없습니다. 아래 관련 기사에서 연관 결과를 확인할 수 있습니다.' : data.notice}</p>}
+          {data.notice && <p role="status" className={`${muted} p-4`}>{hasRelatedOnly && !data.items.length ? '타임라인으로 정리할 사건이 없습니다.' : data.notice}</p>}
           {data.items.length > 0 && data.filter_relaxed && <p className={`${muted} px-4`}>주제와 가까운 사건이 적어 유사도 기준을 완화했습니다.</p>}
           {[...years.entries()].reverse().map(([year, months], index) => <details key={year} open={index === 0} className="border-b border-[#eee] last:border-0">
             <summary className="flex flex-wrap items-baseline gap-3 px-[33px] py-4"><b className="text-[22px] font-extrabold">{year}년</b>
@@ -258,7 +257,16 @@ function ArticleCard({ event, index, actions, sort }) {
   </article>
 }
 
-function ArticleResults({ result, question, filters, sort, onDisplayChange, actions, absenceNotice, monthView }) {
+function splitSearchCandidates(result, question) {
+  const original = (question || [result.params.keywords?.join(' '), result.params.q].filter(Boolean).join(' ')).trim()
+  const partition = result.term_partition || {}
+  const supplied = [result.params.keywords, partition.required_terms, partition.supporting_terms, partition.person_names]
+    .flatMap(value => Array.isArray(value) ? value : []).filter(value => typeof value === 'string' && value.trim())
+  return [...new Set((supplied.length ? supplied : original.split(/\s+/))
+    .map(value => value.trim()).filter(value => value && value.toLocaleLowerCase() !== original.toLocaleLowerCase()))].slice(0, 4)
+}
+
+function ArticleResults({ result, question, filters, sort, onDisplayChange, actions, absenceNotice, monthView, onSearch }) {
   const [note, setNote] = useState('')
   const [shareUrl, setShareUrl] = useState('')
   const [relatedOpen, setRelatedOpen] = useState(false)
@@ -316,6 +324,17 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
     }, setNote)
   }
 
+  if (!result.events.length) {
+    const candidates = splitSearchCandidates(result, question)
+    return <section id="articles" className="section"><div className="section-inner rounded-[14px] bg-white p-8">
+      <div className="empty">조건에 맞는 핵심 기사가 없습니다.
+        {result.params.mode !== 'empty' && candidates.length >= 2 && <div className="mt-3 flex flex-wrap justify-center gap-2">
+          {candidates.map(word => <button key={word} type="button" className={small} onClick={() => onSearch({ ask: word })}>{word} 검색</button>)}
+        </div>}
+      </div>
+    </div></section>
+  }
+
   return <section id="articles" className="section"><div className="section-inner rounded-[14px] bg-white p-8">
     <div className="section-heading flex flex-wrap items-end justify-between gap-4"><div>
       <h2 id="article-list-heading" tabIndex={-1}>{monthView ? <>{monthLabel(monthView.month)} 기사 <span>{number(monthView.count)}</span></> : <>관련 기사 <span>{number(visibleArticles.length)}</span></>}</h2>
@@ -353,7 +372,7 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
     {pending && <p className={`${muted} p-6`} role="status">이 달의 기사를 불러오고 있습니다.</p>}
     {monthView?.error && <div className="flex flex-wrap items-center gap-3 p-6"><p className={errorText} role="alert">{monthView.error}</p><button type="button" className={small} onClick={monthView.onRetry}>다시 시도</button></div>}
     {core.length > 0 && <div className="articles-list overflow-hidden bg-white" aria-label="핵심 결과">{core.map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={i} actions={actions} sort={sort} />)}</div>}
-    {related.length > 0 && <div className="mt-6">{core.length === 0 && <p className="mb-3 rounded-lg border-l-4 border-amber-400 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900" role="status">{relatedOnly}</p>}<button type="button" className="text-left text-base font-bold" aria-expanded={relatedOpen} aria-controls="related-results" onClick={() => setRelatedOpen(open => !open)}>
+    {related.length > 0 && <div className="mt-6"><button type="button" className="text-left text-base font-bold" aria-expanded={relatedOpen} aria-controls="related-results" onClick={() => setRelatedOpen(open => !open)}>
       연관 결과 <span className="text-[#888]">사건 {number(related.length)}건</span> <span aria-hidden="true">{relatedOpen ? '▾' : '▸'}</span></button>
       <div id="related-results" hidden={!relatedOpen}><p className={`${muted} my-2`}>질문의 핵심 단어 중 하나 이상이 일치하거나 주제의 의미가 비슷한 기사입니다.</p>
         <div className="articles-list overflow-hidden bg-white">{related.map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={core.length + i} actions={actions} sort={sort} />)}</div></div></div>}
@@ -596,7 +615,7 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
   }, [criteria, hasSearch, authorization, onAuthRequired])
 
   useEffect(() => {
-    if (!result || result.stats || result.params.mode === 'empty') return
+    if (!result || !result.events.length || result.stats || result.params.mode === 'empty') return
     const controller = new AbortController()
     const statsCriteria = result.ai_error ? searchConditions(result.params) : criteria
     readApi(`stats?${queryString({ ...statsCriteria, followups: '1' })}`, authorization, controller.signal).then(data => {
@@ -623,7 +642,7 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
   }, [monthSelection, authorization, onAuthRequired])
 
   useEffect(() => {
-    if (!result || result.ai_error || result.data_absence || result.params.mode === 'empty') return
+    if (!result || !result.events.length || result.ai_error || result.data_absence || result.params.mode === 'empty') return
     if (result.data_absence_message && !result.events.length && !result.related_events?.length) return
     const controller = new AbortController()
     readApi(`timeline?${queryString(resolvedCriteria(criteria, result))}`, authorization, controller.signal).then(data => {
@@ -846,7 +865,8 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
     onRemoveMany: articles => removeFavorites(bookmarkArticleIds(articles), 'article_id'),
   }
   const hasResults = result && result.params.mode !== 'empty'
-  const menu = hasResults ? nav : nav.filter(([id]) => id === 'search' || id === 'favorites')
+  const hasCoreResults = hasResults && result.events.length > 0
+  const menu = hasResults ? nav.filter(([id]) => hasCoreResults || (id !== 'timeline' && id !== 'trend')) : nav.filter(([id]) => id === 'search' || id === 'favorites')
   const queryLabel = criteria.ask || [result?.params.keywords.join(', '), result?.params.q].filter(Boolean).join(' · ')
   const coverage = result?.data_coverage
   const absenceNotice = result?.data_absence_message || (result?.data_absence === 'scope_empty'
@@ -854,6 +874,7 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
   const status = hasSearch && !result && !error ? '뉴스를 검색하고 있습니다. 잠시 기다려 주세요.'
     : error || (result?.ai_error ? `${result.ai_error} 세부 검색에서 조건을 직접 입력할 수 있습니다.` : '')
     || (result?.params.mode === 'empty' && hasSearch ? '조건에 맞는 기사가 없습니다.' : '')
+    || (hasResults && !hasCoreResults ? `‘${queryLabel}’에 맞는 핵심 기사가 없습니다.${splitSearchCandidates(result, criteria.ask).length >= 2 ? ' 아래 단어로 나눠 검색해 보세요.' : ''}` : '')
     || (hasResults ? `‘${queryLabel}’ 검색 결과입니다. 아래에서 타임라인과 월별 추이, 관련 기사를 확인하세요.` : '')
     || warning || '질문을 입력하면 필수 키워드, 주제, 기간을 추출해 검색합니다.'
   const monthView = monthSelection && {
@@ -878,6 +899,7 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
         onRemove={row => removeFavorites([row.id], 'id', '북마크를 삭제했습니다.')} /> : <>
         <SearchBox ask={ask} setAsk={setAsk} criteria={criteria} conditions={conditions} setConditions={setConditions} onSearch={submitSearch} publishers={publishers} status={status} showIntro={showIntro} />
         {hasResults && <>
+          {hasCoreResults && <>
           <Timeline data={timelineData?.data} notice={absenceNotice} actions={actions} hasRelatedOnly={!result.events.length && Boolean(result.related_events?.length)}
             error={result.ai_error || timelineData?.error} onRetry={timelineData?.error ? () => setTimelineRetry(count => count + 1) : null} />
           {trendStats ? <Trend stats={trendStats} selectedMonth={monthSelection?.month} onSelectMonth={selectMonth} onClear={() => setSelectedMonth(null)} />
@@ -887,7 +909,8 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
                 ? <div className="flex flex-wrap items-center gap-3"><p role="alert" className={errorText}>{statsResponse.error}</p><button type="button" className={small} onClick={() => setStatsRetry(count => count + 1)}>다시 시도</button></div>
                 : <p className={muted} role="status">월별 기사와 키워드를 집계하고 있습니다.</p>}
             </div></section>}
-          <ArticleResults key={queryString(criteria)} result={result} question={criteria.ask} filters={filters} sort={sort} onDisplayChange={updateDisplay} actions={actions} absenceNotice={absenceNotice} monthView={monthView} />
+          </>}
+          <ArticleResults key={queryString(criteria)} result={result} question={criteria.ask} filters={filters} sort={sort} onDisplayChange={updateDisplay} actions={actions} absenceNotice={absenceNotice} monthView={monthView} onSearch={submitSearch} />
         </>}
       </>}
       <footer className="footer flex items-center gap-5"><Logo onClick={e => navigate(e, 'search')} /><span>취재의 맥락을 더 깊게. &nbsp; © DICE News Archive</span>{user && <button type="button" className="footer-withdraw" onClick={() => setWithdrawOpen(true)}>회원탈퇴</button>}</footer>
