@@ -189,7 +189,7 @@ TIMELINE_Q_MIN_COS = 0.83
 TIMELINE_LIMIT = 10
 TIMELINE_MONTH_LIMIT = 3
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.171'
+QUERY_REVISION = 'v0.2.198'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -304,6 +304,7 @@ FOUR_DAY_WORKWEEK = re.compile(rf'(?<!\w)주\s*4일제(?:{ALIAS_PARTICLE})?(?!\w
 QUERY_ACTION_FILLER = re.compile(rf'(?<!\w)(?:끝나고|할\s*일)(?:{ALIAS_PARTICLE})?(?!\w)')
 QUERY_CONTEXT_FILLER = re.compile(rf'(?<!\w)(?:시즌|철|기간|끝나고|할\s*일)(?:{ALIAS_PARTICLE})?(?!\w)')
 SAMSUNG_STOCK_ALIAS = re.compile(rf'(?<!\w)삼성(?:의)?(?=\s+주가(?:{ALIAS_PARTICLE})?(?!\w))')
+PRICE_MOVEMENT_QUESTION = re.compile(r'(?<!\w)주가(?:는|가)?\s+어떻게\s+움직였(?:어요?|나요|는지|습니까)[?？.!\s]*$')
 QUERY_ALIAS_PATTERN = re.compile(
     rf'(?<![가-힣A-Za-z0-9])({"|".join(prompts.QUERY_ALIASES)})(?:{ALIAS_PARTICLE})?(?![가-힣A-Za-z0-9])'
 )
@@ -318,15 +319,23 @@ WEB_FILLER = ASK_STOPWORDS | TOPIC_FILLER | {
     '많아', '많아요', '많다던데', '내린다던데', '받았어', '뭔가요', '뭐야', '뭐예요', '뭐지',
     '무슨', '뜻이야', '뜻인가요', '뜻', '의미', '설명해줘', '알려주세요', '찾아주세요', '하나요',
 }
+SEARCH_REQUEST_WORDS = (TOPIC_FILLER - NEWS_WORDS) | {'찾아주세요', '알려주세요', '보여줘', '정리해줘'}
+HANGUL_ALPHABET_SAMPLE = '가나다라마바사아자차카타파하'
+HANGUL_JAMO = re.compile(r'[\u1100-\u11ff\u3131-\u318e\ua960-\ua97f\ud7b0-\ud7ff]+')
 PUBLISHER_WORD = (r'[가-힣]+(?:일보|신문)|한겨레|스포츠\s*(?:동아|조선)|연합뉴스|뉴스1|뉴시스|'
                   r'매일경제|한국경제|KBS|MBC|SBS|JTBC|YTN')
-DATE_PARTICLE = r'(?:\s*동안|간|의|에|은|는|을|를)?(?!\w)'
+DATE_PARTICLE = r'(?:\s*동안|간|의|에(?:는|도)?|은|는|을|를)?(?!\w)'
+DATE_RANGE_SUFFIX = r'부터|까지|이후|이전'
+CALENDAR_PERIOD_END = rf'(?:{DATE_PARTICLE}|(?={DATE_RANGE_SUFFIX}))'
 NATIVE_DAY_COUNTS = {'하루': 1, '이틀': 2, '사흘': 3, '나흘': 4, '닷새': 5, '엿새': 6, '이레': 7, '열흘': 10, '보름': 15}
 ROLLING_PERIOD = re.compile(
     rf'(?<!\w)(?:최근|지난)\s*(?:(\d{{1,3}})\s*(개월|일|주일|주)|일\s*주일|한\s*달|'
     rf'({"|".join(NATIVE_DAY_COUNTS)})){DATE_PARTICLE}')
 CALENDAR_WEEKEND = re.compile(rf'(?<!\w)(이번|지난|다음)\s*주말{DATE_PARTICLE}')
 CALENDAR_WEEK = re.compile(rf'(?<!\w)(이번|금|지난|저번)\s*주{DATE_PARTICLE}')
+CALENDAR_MONTH = re.compile(rf'(?<!\w)(지난|저번|이번)\s*달{CALENDAR_PERIOD_END}')
+CALENDAR_YEAR = re.compile(rf'(?<!\w)(지난해|작년|올해){CALENDAR_PERIOD_END}')
+CALENDAR_YEAR_MONTH = re.compile(rf'(?<!\w)(\d{{4}})\s*년\s*(\d{{1,2}})\s*월{CALENDAR_PERIOD_END}')
 CALENDAR_SUBPERIOD = re.compile(
     rf'(?<!\w)(?:(올해|금년|작년|재작년|지난해|내년|후년|\d{{4}}\s*년)\s*)?'
     rf'(상반기|하반기|[1-4]\s*분기){DATE_PARTICLE}')
@@ -335,7 +344,6 @@ CALENDAR_DAY = r'(?:(\d{4})\s*년\s*)?(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일'
 CALENDAR_DAY_PARTICLE = rf'(?:{ALIAS_PARTICLE})?(?!\w)'
 CALENDAR_RANGE = re.compile(
     rf'(?<!\d){CALENDAR_DAY}\s*(?:부터|[~～])\s*{CALENDAR_DAY}(?:\s*까지)?{CALENDAR_DAY_PARTICLE}')
-DATE_RANGE_SUFFIX = r'부터|까지|이후|이전'
 CALENDAR_MONTH_DAY = re.compile(
     rf'(?<!\d)(?:(\d{{4}})\s*년\s*)?(\d{{1,2}})\s*월\s*(\d{{1,2}})\s*일'
     rf'(?:{CALENDAR_DAY_PARTICLE}|(?={DATE_RANGE_SUFFIX}))')
@@ -351,11 +359,11 @@ QUESTION_DATE_CUE = re.compile(
     rf'{CALENDAR_RANGE.pattern}|{CALENDAR_MONTH_DAY.pattern}|{RELATIVE_MONTH_DAY.pattern}|'
     rf'{CALENDAR_RANGE_EDGE}|{DAYS_AGO.pattern}|{RELATIVE_DAY.pattern}|'
     rf'{ROLLING_PERIOD.pattern}|{CALENDAR_SUBPERIOD.pattern}|{CALENDAR_WEEKEND.pattern}|{CALENDAR_WEEK.pattern}|'
+    rf'{CALENDAR_YEAR_MONTH.pattern}|{CALENDAR_MONTH.pattern}|{CALENDAR_YEAR.pattern}|'
     r'(?:최근|지난)\s*\d+\s*(?:개월|년)|'
     r'(?<!\d)\d{4}(?:[-./]\d{1,2}(?:[-./]\d{1,2})?|\s*년)|'
     r'(?<!\d)\d{1,2}\s*월(?!요일)|'
-    r'(?:지난|저번|이번)\s*달|'
-    r'지난해|(?:재)?작년|올해|금년|내년|후년'
+    r'(?<!\w)(?:재작년|금년|내년|후년)(?!\w)'
 )
 QUESTION_YEAR_CUE = re.compile(
     r'(?<!\d)(?:\d{4}(?!\d)|\d{1,2}\s*년)|(?:재)?작년|올해|금년|내년|후년|전년|(?:지난|저번|이번|다음)\s*해'
@@ -482,6 +490,7 @@ def query_entities(topic: str) -> list[str]:
 def standardize_question(text: str) -> str:
     text = QUERY_ALIAS_PATTERN.sub(lambda match: prompts.QUERY_ALIASES[match[1]], text)
     text = SAMSUNG_STOCK_ALIAS.sub('삼성전자', text)
+    text = PRICE_MOVEMENT_QUESTION.sub('주가', text)
     if re.search(r'주가|주식|증시|가격|코스피|코스닥', text):
         text = re.sub(r'왜\s+(?:떨어졌(?:어|나요|나|는지)|하락했(?:어|나요|나|는지))\b', '하락 원인', text)
     return re.sub(r'\b떨어졌(?:어요|어|나요|나|는지)?\b', '하락', text)
@@ -1076,11 +1085,9 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
             start = end = month.replace(day=int(match[2]))
         except ValueError:
             return None
-    elif '지난달' in compact or '저번달' in compact:
-        end = today.replace(day=1) - timedelta(days=1)
+    elif match := CALENDAR_MONTH.search(ask):
+        end = today if match[1] == '이번' else today.replace(day=1) - timedelta(days=1)
         start = end.replace(day=1)
-    elif '이번달' in compact:
-        start, end = today.replace(day=1), today
     elif match := CALENDAR_MONTH_DAY.search(ask):
         year_word, month_word, day_word = match.groups()
         if not year_word and QUESTION_YEAR_CUE.search(ask[:match.start()]):
@@ -1091,10 +1098,10 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
             start = end = date(year, month, int(day_word))
         except ValueError:
             return None
-    elif re.search(r'지난해|작년|올해', compact):
-        if re.search(r'\d+[월일]|재작년', compact):
+    elif match := CALENDAR_YEAR.search(ask):
+        if re.match(r'\s*\d{1,2}\s*(?:월|일)(?![가-힣])', ask[match.end():]):
             return None
-        if '올해' in compact:
+        if match[1] == '올해':
             start, end = date(today.year, 1, 1), today
         else:
             start, end = date(today.year - 1, 1, 1), date(today.year - 1, 12, 31)
@@ -1108,7 +1115,7 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
             start, end = monday - timedelta(days=7), monday - timedelta(days=1)
     elif match := RELATIVE_DAY.search(ask):
         start = end = today + timedelta(days=RELATIVE_DAY_OFFSETS[match[1]])
-    elif match := re.search(r'(?<!\d)(\d{4})년(\d{1,2})월(?!\d|부터|까지|이후|이전)', compact):
+    elif match := CALENDAR_YEAR_MONTH.search(ask):
         # 여러 발행 월을 나열한 질문은 모델 추출값을 검증해 사용한다.
         if len(re.findall(r'\d+월', compact)) == 1:
             year, month = map(int, match.groups())
@@ -3169,6 +3176,17 @@ def validate_params(params: dict) -> dict:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
         raise SearchError(f"limit은 1~{MAX_LIMIT} 사이 정수여야 합니다.")
     q = q.strip()
+    period = None
+    if QUESTION_DATE_CUE.search(q):
+        keep_month = question_topic_month(q)
+        period_text = TOPIC_MONTH.sub(' ', q) if keep_month else q
+        if period := explicit_question_period(period_text, search_date()):
+            q = ' '.join(without_question_dates(q, keep_month=keep_month).split()).strip(' ·,~-')
+    q = PRICE_MOVEMENT_QUESTION.sub('주가', q)
+    if not has_search_terms(q):
+        q = ''
+    if not has_search_terms(' '.join(keywords)):
+        keywords = []
     if keywords in ([], ['삼성'], ['삼성전자']):
         stock_topic = SAMSUNG_STOCK_ALIAS.sub('삼성전자', q)
         if stock_topic != q:
@@ -3195,6 +3213,11 @@ def validate_params(params: dict) -> dict:
         filters[key] = value
     if filters['date_from'] and filters['date_to'] and filters['date_from'] > filters['date_to']:
         raise SearchError('시작일은 종료일보다 늦을 수 없습니다.')
+    if period:
+        start = filters['date_from'] or period[0]
+        end = filters['date_to'] or period[1]
+        if start <= end:
+            filters.update(date_from=start, date_to=end)
     publisher = params.get('publisher') or None
     if publisher is not None and (not isinstance(publisher, str) or len(publisher) > 50):
         raise SearchError('언론사는 50자 이내 이름이어야 합니다.')
@@ -3203,6 +3226,12 @@ def validate_params(params: dict) -> dict:
     if mode == 'topic' and (filters['date_from'] or filters['date_to']) and news_digest_category(q) is not None:
         mode = 'digest'
     return {"mode": mode, "q": q, "keywords": keywords, "limit": limit, **filters}
+
+
+def has_search_terms(text: str) -> bool:
+    return any(word not in SEARCH_REQUEST_WORDS and not HANGUL_JAMO.fullmatch(word)
+               and not (len(word) >= 4 and word in HANGUL_ALPHABET_SAMPLE)
+               for word in re.findall(r'[^\W_]+', unicodedata.normalize('NFC', text)))
 
 
 def _encode_query(q: str) -> str:
@@ -5086,8 +5115,8 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
         if not isinstance(ask, str) or len(ask) > 500:
             raise SearchError("질문은 500자 이내로 입력하세요.")
         # 수동 입력도 먼저 검증해 AI 장애 시 안전하게 그대로 사용할 수 있게 한다.
-        validate_params(params)
-        if ask.strip():
+        fallback = validate_params(params)
+        if has_search_terms(ask) or QUESTION_DATE_CUE.search(ask):
             conversion_start = perf_counter()
             try:
                 conversion = convert_question(ask)
@@ -5096,7 +5125,7 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
                 params.pop("mode", None)
                 metadata["conversion"] = conversion
             except LLMError as exc:
-                if validate_params(params)['mode'] == 'empty':
+                if fallback['mode'] == 'empty':
                     raise QuestionConversionError(
                         '질문을 해석하지 못했습니다. 질문 해석 모델(Ollama) 상태를 확인한 후 다시 시도하세요.'
                     ) from None

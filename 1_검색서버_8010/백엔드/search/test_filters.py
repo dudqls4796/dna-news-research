@@ -129,6 +129,42 @@ def test_periods_and_invalid_fields():
             engine.validate_params({'q': '주제', **fields})
 
 
+@pytest.mark.parametrize(('expression', 'today', 'start', 'end'), [
+    ('지난달', date(2026, 1, 2), '2025-12-01', '2025-12-31'),
+    ('이번 달에는', date(2026, 11, 30), '2026-11-01', '2026-11-30'),
+    ('올해의', date(2026, 11, 30), '2026-01-01', '2026-11-30'),
+    ('작년', date(2026, 11, 30), '2025-01-01', '2025-12-31'),
+    ('지난주', date(2026, 11, 30), '2026-11-23', '2026-11-29'),
+    ('최근 3일 동안', date(2026, 11, 30), '2026-11-28', '2026-11-30'),
+    ('최근 1개월', date(2028, 3, 31), '2028-02-29', '2028-03-31'),
+    ('2026년 10월에', date(2026, 11, 30), '2026-10-01', '2026-10-31'),
+])
+def test_topic_search_resolves_date_and_removes_it(monkeypatch, expression, today, start, end):
+    monkeypatch.setattr(engine, 'search_date', lambda: today)
+    params = engine.validate_params({'q': f'{expression} 삼성전자 주가'})
+    assert (params['date_from'], params['date_to']) == (start, end)
+    assert (params['q'], params['keywords'], params['mode']) == ('삼성전자 주가', ['삼성전자'], 'combined')
+
+
+@pytest.mark.parametrize(('manual', 'expected'), [
+    ({'date_from': '2026-08-01', 'date_to': '2026-08-31'}, ('2026-08-01', '2026-08-31')),
+    ({'date_to': '2026-10-15'}, ('2026-10-01', '2026-10-15')),
+    ({'date_from': '2026-11-01'}, ('2026-11-01', None)),
+])
+def test_topic_search_manual_dates_take_precedence(monkeypatch, manual, expected):
+    monkeypatch.setattr(engine, 'search_date', lambda: date(2026, 11, 30))
+    params = engine.validate_params({'q': '지난달 삼성전자 주가', **manual})
+    assert (params['date_from'], params['date_to']) == expected
+    assert params['q'] == '삼성전자 주가'
+
+
+@pytest.mark.parametrize('topic', ['지난 달러 환율', '12월 일본 여행', '주 4일제'])
+def test_topic_search_preserves_nonpublication_date_words(topic):
+    params = engine.validate_params({'q': topic})
+    assert params['q'] == topic
+    assert params['date_from'] is params['date_to'] is None
+
+
 @pytest.mark.parametrize(('question', 'today', 'expected'), [
     ('지난달 09일', date(2026, 11, 24), '2026-10-09'),
     ('이번 달 09일 기사', date(2026, 11, 24), '2026-11-09'),

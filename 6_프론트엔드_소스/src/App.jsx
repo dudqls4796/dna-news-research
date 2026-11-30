@@ -853,7 +853,7 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
     ? scopeEmpty + (coverage?.date_from && coverage.date_to ? ` 데이터 보유 기간은 ${coverage.date_from}~${coverage.date_to}입니다.` : '') : '')
   const status = hasSearch && !result && !error ? '뉴스를 검색하고 있습니다. 잠시 기다려 주세요.'
     : error || (result?.ai_error ? `${result.ai_error} 세부 검색에서 조건을 직접 입력할 수 있습니다.` : '')
-    || (result?.params.mode === 'empty' ? '검색할 키워드나 주제를 입력해 주세요.' : '')
+    || (result?.params.mode === 'empty' && hasSearch ? '조건에 맞는 기사가 없습니다.' : '')
     || (hasResults ? `‘${queryLabel}’ 검색 결과입니다. 아래에서 타임라인과 월별 추이, 관련 기사를 확인하세요.` : '')
     || warning || '질문을 입력하면 필수 키워드, 주제, 기간을 추출해 검색합니다.'
   const monthView = monthSelection && {

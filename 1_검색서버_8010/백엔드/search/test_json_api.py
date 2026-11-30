@@ -3,6 +3,7 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from datetime import date
 import os
 from pathlib import Path
 import subprocess
@@ -238,6 +239,61 @@ def test_empty_question_still_returns_empty_search(client):
     response = client.get('/api/search', params={'ask': ' '})
     assert response.status_code == 200
     assert response.json()['params']['mode'] == 'empty'
+
+
+@pytest.mark.parametrize('field', ['q', 'ask'])
+@pytest.mark.parametrize('query', ['!!@@##', '가나다라마바사아자차카타파하', 'ㄱㄴㄷ', '어떻게 알려줘?'])
+def test_meaningless_search_returns_no_events_without_database_or_model(client, monkeypatch, field, query):
+    connect = Mock(side_effect=AssertionError('DB 접근 금지'))
+    convert = Mock(side_effect=AssertionError('질문 변환 호출 금지'))
+    embed = Mock(side_effect=AssertionError('임베딩 호출 금지'))
+    monkeypatch.setattr(engine.psycopg, 'connect', connect)
+    monkeypatch.setattr(engine, 'convert_question', convert)
+    monkeypatch.setattr(engine, 'query_embedding', embed)
+
+    response = client.get('/api/search', params={field: query, 'stats': 0})
+    assert response.status_code == 200
+    data = response.json()
+    assert data['params']['mode'] == 'empty'
+    assert data['events'] == data['related_events'] == []
+    connect.assert_not_called()
+    convert.assert_not_called()
+    embed.assert_not_called()
+
+
+@pytest.mark.parametrize('query', ['AI', 'Samsung', '삼성 전자', '폭염', '젠슨 황', '김도영 MVP'])
+def test_short_topic_still_has_searchable_core_terms(query):
+    params = engine.validate_params({'q': query})
+    assert params['q'] == query and params['mode'] in ('topic', 'combined')
+    assert engine.core_terms(params)
+
+
+def test_search_q_uses_clean_stock_topic_and_date_bounds_for_core_events(client, monkeypatch, news_result):
+    monkeypatch.setattr(engine, 'search_date', lambda: date(2026, 11, 30))
+    connection = Mock()
+    connection.transaction.side_effect = nullcontext
+    connection.execute.return_value.fetchone.return_value = {'transaction_read_only': 'on'}
+    monkeypatch.setattr(engine.psycopg, 'connect', lambda **_: nullcontext(connection))
+    monkeypatch.setattr(engine, 'connection_options', lambda _: {})
+    monkeypatch.setattr(engine, 'article_data_snapshot', lambda _: (None, None))
+    monkeypatch.setattr(engine, 'with_article_duplicates', lambda _, params, **__: params)
+    embed = Mock(return_value='vector')
+    monkeypatch.setattr(engine, 'query_embedding', embed)
+
+    def snapshot(_, params, vector, **options):
+        assert params == news_result['params']
+        terms = engine.core_terms(params)
+        assert set(terms) == {'삼성전자', '주가'}
+        sql, bindings = engine.core_article_query(params, vector, terms)
+        assert 'published_date >= %s::date' in sql and 'published_date <= %s::date' in sql
+        assert params['date_from'] in bindings and params['date_to'] in bindings
+        return {**news_result, 'related_events': [], 'timings': {}}
+
+    monkeypatch.setattr(engine, 'search_snapshot_results', snapshot)
+    response = client.get('/api/search', params={'q': '지난달 삼성전자 주가는 어떻게 움직였어?'})
+    assert response.status_code == 200
+    assert response.json()['events'] == news_result['events']
+    embed.assert_called_once_with('삼성전자 주가')
 
 
 def test_search_logs_original_exception_without_exposing_it(client, monkeypatch, caplog):
