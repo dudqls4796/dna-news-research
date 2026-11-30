@@ -3951,39 +3951,9 @@ def can_share_core_keyword_candidates(params: dict, terms: dict) -> bool:
             and all(alias.lower() == alias for alias in core_keyword_forms(keyword)))
 
 
-def date_window_absence(conn, params: dict, terms: dict, *, has_related: bool = False) -> dict:
+def date_window_absence(params: dict, terms: dict) -> dict:
     start, end = (params.get(key) for key in ('date_from', 'date_to'))
     if not terms or not (start or end):
-        return {}
-    unbounded = {**params, 'date_from': None, 'date_to': None}
-    unique = ''
-    if unbounded.pop('_duplicate_article_ids', None) is not None:
-        # 기간 밖에서 찾은 기사만 같은 날의 원본과 비교한다. 키워드가 다른 원본도 최저 ID 판정에 포함한다.
-        unique = f'''AND NOT EXISTS (
-            SELECT 1 FROM articles older
-            LEFT JOIN article_sources older_source ON older_source.article_id=older.id
-            WHERE older.published_date=a.published_date AND older.id<a.id
-              AND {normalized_article_title_sql('older.title')} COLLATE "C"
-                  = {normalized_article_title_sql('a.title')} COLLATE "C"
-              AND older_source.publisher IS NOT DISTINCT FROM s.publisher
-            OFFSET 0
-        )'''
-    sql, values = core_article_query(unbounded, None, terms)
-    nearest = conn.execute(f'''
-        SELECT a.id, a.title, a.published_date, a.url, s.publisher
-        FROM ({sql}) matched CROSS JOIN LATERAL (
-            SELECT id, title, published_date, url FROM articles WHERE id=matched.id OFFSET 0
-        ) a
-        LEFT JOIN LATERAL (
-            SELECT publisher FROM article_sources WHERE article_id=a.id OFFSET 0
-        ) s ON TRUE
-        CROSS JOIN (SELECT %s::date AS first_day, %s::date AS last_day) bounds
-        WHERE (a.published_date < bounds.first_day OR a.published_date > bounds.last_day) {unique}
-        ORDER BY CASE WHEN a.published_date < bounds.first_day THEN bounds.first_day - a.published_date
-                      ELSE a.published_date - bounds.last_day END,
-                 a.published_date DESC, a.id DESC LIMIT 5
-    ''', (*values, start, end)).fetchall()
-    if not nearest and has_related:
         return {}
     if start and end and start[:4] == end[:4]:
         first, last = date.fromisoformat(start), date.fromisoformat(end)
@@ -3993,10 +3963,7 @@ def date_window_absence(conn, params: dict, terms: dict, *, has_related: bool = 
     else:
         period = f'{start} 이후' if start else f'{end} 이전'
     subject = ' · '.join(terms)
-    message = f"선택한 기간({period})에는 '{subject}' 기사가 없습니다."
-    if nearest:
-        message += f" 가장 가까운 기사: {nearest[0]['published_date']}"
-    return {'data_absence_message': message, 'nearest_events': nearest}
+    return {'data_absence_message': f"선택한 기간({period})에는 '{subject}' 기사가 없습니다."}
 
 
 def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, core=None, lexical=False,
@@ -4627,6 +4594,8 @@ def followup_targets(title: str, keywords: list[str], params: dict) -> tuple[lis
 
 def event_followups(conn, events: list[dict], params: dict) -> dict:
     representatives = {followup_key(event): event['representative']['title'] for event in events}
+    if not representatives:
+        return {}
     ids = sorted({article_id for article_id, _ in representatives})
     keyword_rows = conn.execute('''
         SELECT article_id, array_agg(keyword ORDER BY mention_count DESC, keyword COLLATE "C") AS keywords
@@ -4671,14 +4640,19 @@ def event_followups(conn, events: list[dict], params: dict) -> dict:
         ) scored
     '''
     rows = conn.execute(f'''
-        WITH wanted AS MATERIALIZED (
-            SELECT input.*, end_date + %s AS last_date, rep.embedding
+        WITH followup_windows AS (
+            SELECT input.*, greatest(end_date, %s::date - 1) AS start_after,
+                   least(end_date + %s, %s::date) AS last_date
             FROM jsonb_to_recordset(%s::jsonb) AS input(
                 article_id bigint, end_date date, terms text[], patterns text[], wrong_context text
             )
+        ), wanted AS MATERIALIZED (
+            SELECT w.*, rep.embedding
+            FROM followup_windows w
             CROSS JOIN LATERAL (
-                SELECT embedding FROM article_embeddings WHERE article_id=input.article_id OFFSET 0
+                SELECT embedding FROM article_embeddings WHERE article_id=w.article_id OFFSET 0
             ) rep
+            WHERE w.start_after < w.last_date
         ), donga_articles AS MATERIALIZED (
             SELECT a.id, a.published_date, a.title, a.url, s.publisher
             FROM article_sources s
@@ -4686,7 +4660,7 @@ def event_followups(conn, events: list[dict], params: dict) -> dict:
                 SELECT id, published_date, title, url FROM articles WHERE id=s.article_id OFFSET 0
             ) a
             WHERE s.publisher=%s
-              AND a.published_date > (SELECT min(end_date) FROM wanted)
+              AND a.published_date > (SELECT min(start_after) FROM wanted)
               AND a.published_date <= (SELECT max(last_date) FROM wanted)
         ), donga AS MATERIALIZED (
             SELECT w.article_id AS representative_id, w.end_date, later.*
@@ -4695,7 +4669,7 @@ def event_followups(conn, events: list[dict], params: dict) -> dict:
                 SELECT a.*
                 FROM (
                     SELECT a.* FROM donga_articles a
-                    WHERE a.published_date > w.end_date AND a.published_date <= w.last_date
+                    WHERE a.published_date > w.start_after AND a.published_date <= w.last_date
                       AND {title_filter}
                       {unique}
                     ORDER BY a.published_date, a.id
@@ -4709,7 +4683,7 @@ def event_followups(conn, events: list[dict], params: dict) -> dict:
                 SELECT 1 FROM donga d WHERE d.representative_id=w.article_id AND d.end_date=w.end_date
             )
         ), windows AS (
-            SELECT terms, patterns, wrong_context, unnest(range_agg(daterange(end_date, last_date, '(]'))) AS days
+            SELECT terms, patterns, wrong_context, unnest(range_agg(daterange(start_after, last_date, '(]'))) AS days
             FROM missing GROUP BY terms, patterns, wrong_context
         ), title_matches AS MATERIALIZED (
             SELECT w.terms, w.patterns, w.wrong_context, a.*, s.publisher
@@ -4734,7 +4708,7 @@ def event_followups(conn, events: list[dict], params: dict) -> dict:
                 FROM (
                     SELECT id, published_date, title, url, publisher FROM title_matches
                     WHERE terms=w.terms AND patterns=w.patterns AND wrong_context=w.wrong_context
-                      AND published_date > w.end_date AND published_date <= w.last_date
+                      AND published_date > w.start_after AND published_date <= w.last_date
                     ORDER BY published_date, id
                 ) a
                 {similar}
@@ -4744,7 +4718,8 @@ def event_followups(conn, events: list[dict], params: dict) -> dict:
         )
         SELECT later.*, {article_evidence_column('later')} FROM followups later
         ORDER BY representative_id, end_date, published_date, id
-    ''', (FOLLOWUP_WINDOW_DAYS, json.dumps(requests, ensure_ascii=False), '동아일보', *context_values, *unique_values,
+    ''', (params.get('date_from'), FOLLOWUP_WINDOW_DAYS, params.get('date_to'),
+          json.dumps(requests, ensure_ascii=False), '동아일보', *context_values, *unique_values,
           FOLLOWUP_MIN_COS, *mismatch_values, FOLLOWUP_DONGA_LIMIT, *context_values, *unique_values, '동아일보',
           FOLLOWUP_MIN_COS, *mismatch_values, FOLLOWUP_OTHER_LIMIT)).fetchall()
     by_event = {}
@@ -4937,8 +4912,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
     if count_only:
         return {'event_count': min(len(events), params['limit'])}
     started = perf_counter()
-    absence = (date_window_absence(conn, params, terms, has_related=bool(result_rows))
-               if not core and stats_mode != 'only' else {})
+    absence = date_window_absence(params, terms) if not core and not result_rows and stats_mode != 'only' else {}
     related_ids = None
     if not core and (lexical or result_rows) and params['mode'] != 'digest':
         # 전체 단어 일치 기사와 유사도 기준을 통과한 후보를 중복 없이 집계한다.
@@ -5102,10 +5076,6 @@ def search_snapshot_results(conn, params, vector, *, timeline, sort, cover_month
     if coverage := missing_article_coverage(conn, params):
         result = {**empty_search_result('지정 발행일·언론사 조건'), 'data_absence': coverage,
                   **article_coverage_notice(conn, params)}
-        if stats_mode != 'only' and params['mode'] != 'digest':
-            absence = date_window_absence(conn, params, core_terms(params))
-            if absence.get('nearest_events'):
-                result.update(absence)
         if aspects := stats_aspects(params):
             result['stats']['aspects'] = list(aspects)
         return result

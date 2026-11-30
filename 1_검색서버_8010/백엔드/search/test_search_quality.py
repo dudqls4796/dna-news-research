@@ -299,26 +299,47 @@ def test_followup_lookup_batches_representatives_and_keeps_distinct_end_dates():
     ]
     first = dict(representative=dict(id=1, title='KIA 김도영 멀티포'), date_to='2026-06-07')
     second = dict(representative=dict(id=2, title='KIA 이의리 복귀'), date_to='2026-06-10')
-    params = engine.validate_params({'keywords': '기아타이거즈', 'q': '기아타이거즈 야구',
-                                     'date_to': '2026-06-09', 'publisher': '동아일보'})
+    params = engine.validate_params({'keywords': '기아타이거즈', 'q': '기아타이거즈 야구', 'publisher': '동아일보'})
     params['excluded_categories'] = engine.excluded_categories(params['q'])
     results = engine.event_followups(conn, [first, second, dict(first, date_to='2026-06-09'), first], params)
     assert conn.execute.call_count == 2
     _, (ids,) = conn.execute.call_args_list[0].args
-    sql, (window, payload, publisher, *limits) = conn.execute.call_args.args
+    sql, (first_day, window, last_day, payload, publisher, *limits) = conn.execute.call_args.args
     assert ids == [1, 2]
     assert [(r['article_id'], r['end_date'], r['terms'], r['patterns']) for r in json.loads(payload)] == [
         (1, '2026-06-07', ['%김도영%'], []), (2, '2026-06-10', ['%이의리%'], []),
         (1, '2026-06-09', ['%김도영%'], [])]
     condition, context_values = engine.timeline_context_filter(params)
     assert context_values[0] == ['경제'] and sql.count(condition) == 2
-    assert window == 60 and publisher == '동아일보'
+    assert first_day is last_day is None and window == 60 and publisher == '동아일보'
     assert limits == [*context_values, .85, 10, *context_values, '동아일보', .85, 5]
-    assert sql.count('%s') == 3 + len(limits)
-    assert 'published_date > w.end_date' in sql and 'published_date <= w.last_date' in sql
+    assert sql.count('%s') == 5 + len(limits)
+    assert 'published_date > w.start_after' in sql and 'published_date <= w.last_date' in sql
     assert 'AS evidence_keywords FROM followups later' in sql
     assert results[(1, '2026-06-09')][0]['published_date'] == '2026-06-10'
     assert results[(2, '2026-06-10')][0]['id'] == 5
+
+
+@pytest.mark.parametrize('first_day, last_day', [
+    ('2026-06-01', '2026-06-09'), ('2026-06-01', None), (None, '2026-06-09'),
+])
+def test_followup_date_bounds_apply_before_both_publisher_limits(first_day, last_day):
+    params = engine.validate_params({'keywords': '삼성전자', 'date_from': first_day, 'date_to': last_day})
+    event = dict(representative=dict(id=1, title='삼성전자 주가'), date_to='2026-06-07')
+    conn = Mock()
+    conn.execute.return_value.fetchall.return_value = []
+
+    assert engine.event_followups(conn, [event], params) == {}
+
+    sql, values = conn.execute.call_args.args
+    assert values[:3] == (first_day, engine.FOLLOWUP_WINDOW_DAYS, last_day)
+    assert 'greatest(end_date, %s::date - 1) AS start_after' in sql
+    assert 'least(end_date + %s, %s::date) AS last_date' in sql
+    assert 'WHERE w.start_after < w.last_date' in sql
+    assert 'daterange(start_after, last_date, \'(]\')' in sql
+    assert sql.count('published_date > w.start_after AND ') == 2
+    assert sql.count('published_date <= w.last_date') == 2
+    assert sql.count('%s') == len(values)
 
 
 def test_result_refinement_share_keeps_base_search_and_escapes_controls(monkeypatch):

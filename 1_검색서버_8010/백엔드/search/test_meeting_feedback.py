@@ -1008,7 +1008,7 @@ def test_core_chart_uses_all_passed_articles_before_event_limit(monkeypatch):
     assert result['related_events'] == []
 
 
-def test_date_window_with_no_eligible_articles_exposes_nearest_and_zero_chart(monkeypatch):
+def test_date_window_with_no_eligible_articles_shows_notice_and_zero_chart(monkeypatch):
     params = engine.validate_params({'q': '도리도항', 'keywords': '도리도항',
                                      'date_from': '2026-11-18', 'date_to': '2026-11-24', 'publisher': '동아일보'})
     params['required_terms'] = ['도리도항']
@@ -1017,36 +1017,27 @@ def test_date_window_with_no_eligible_articles_exposes_nearest_and_zero_chart(mo
     day = '2026-11-24'
     junk = [dict(id=i, group_id=None, score=.80, published_date=day, partial_match=False)
             for i in range(1, engine.VECTOR_CANDIDATES + 1)]
-    nearest = [dict(id=i, published_date=date(2026, 11, published), publisher='동아일보',
-                    title='도리도항 정비 소식', url=f'https://example.com/{i}')
-               for i, published in ((321, 12), (322, 11))]
     conn = Mock()
     conn.execute.side_effect = [
         Mock(**{'fetchall.return_value': []}),
         Mock(**{'fetchall.return_value': []}),
         Mock(**{'fetchall.return_value': []}),
         Mock(**{'fetchall.return_value': junk}),
-        Mock(**{'fetchall.return_value': nearest}),
         Mock(**{'fetchone.return_value': {'monthly': []}}),
     ]
     result = engine._json_values(engine._search_db(conn, params, '[1]'))
     assert result['candidate_count'] == result['excluded_candidate_count'] == 200
     assert result['events'] == result['related_events'] == result['stats']['monthly'] == []
-    assert result['data_absence_message'] == "선택한 기간(11/18~11/24)에는 '도리도항' 기사가 없습니다. 가장 가까운 기사: 2026-11-12"
-    assert [(item['id'], item['published_date']) for item in result['nearest_events']] == [
-        (321, '2026-11-12'), (322, '2026-11-11')]
+    message = "선택한 기간(11/18~11/24)에는 '도리도항' 기사가 없습니다."
+    assert result['data_absence_message'] == message
+    assert 'nearest_events' not in result
     _, lexical_values = conn.execute.call_args_list[1].args
     pattern = lexical_values[0]
     assert re.search(pattern, '도리 도항에 정비 사업')
     assert all(not re.search(pattern, title) for title in ('혁명의 결실을 거두는 도리', '도루묵 숯불구이'))
-    nearest_sql, nearest_values = conn.execute.call_args_list[4].args
-    assert 'bounds.first_day - a.published_date' in nearest_sql and 'LIMIT 5' in nearest_sql
-    assert 'older.published_date=a.published_date AND older.id<a.id' in nearest_sql
-    assert 'older_source.publisher IS NOT DISTINCT FROM s.publisher' in nearest_sql
-    assert '동아일보' in nearest_values and nearest_values[-2:] == ('2026-11-18', '2026-11-24')
-    assert conn.execute.call_args_list[5].args[1][0] == []
+    assert conn.execute.call_args_list[4].args[1][0] == []
     html = app.render_page({'ask': '최근 일주일 도리도항'}, {**result, 'params': params, 'elapsed_ms': 0})
-    assert '가장 가까운 기사: 2026-11-12' in html and 'href="https://example.com/321"' in html
+    assert '선택한 기간(11/18~11/24)에는' in html and '가장 가까운 기사' not in html
 
 
 @pytest.mark.parametrize('lexical_count', [1, 220])

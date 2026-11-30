@@ -818,8 +818,6 @@ def render_page(values: dict, result=None, error=None) -> str:
         body += '<div id="results">' + "".join(render_card(e, i) for i, e in ranked) + '</div>'
         if data_absence:
             body += f'<div class="panel empty" role="status">{esc(data_absence)}</div>'
-            if nearest := result.get('nearest_events'):
-                body += render_article_list(nearest)
         elif not count and not no_context_match:
             message = ('주제와 충분히 가까운 기사가 없습니다(문장을 바꾸거나 필수 키워드를 넣어 보세요)'
                        if result['params'].get('mode') == 'topic' else

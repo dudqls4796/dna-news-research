@@ -294,8 +294,7 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
   const articleResult = monthView ? monthData : result
   const pending = monthView && !monthData && !monthView.error
   const notice = monthView ? monthData?.data_absence_message : absenceNotice
-  const nearest = articleResult?.nearest_events || []
-  const saveable = uniqueArticles([...visibleArticles, ...rows.flatMap(event => event.followups), ...visibleOther, ...nearest]).filter(a => Number.isInteger(a.id))
+  const saveable = uniqueArticles([...visibleArticles, ...rows.flatMap(event => event.followups), ...visibleOther]).filter(a => Number.isInteger(a.id))
   const allSaved = saveable.every(article => actions.savedIds.has(article.id))
 
   async function copyLink() {
@@ -351,7 +350,6 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
     {note && <p className="notice" role="status">{note}</p>}
     {shareUrl && <input className="mt-2 w-full rounded-lg border border-[#ddd] p-2 text-sm" aria-label="공유 링크" readOnly value={shareUrl} onFocus={e => e.target.select()} />}
     {notice && <p className={`${muted} mt-3`} role="status">{notice}</p>}
-    {nearest.length > 0 && <ul aria-label="선택 기간에서 가장 가까운 기사" className="mt-2 space-y-1 text-sm">{nearest.map(article => <li key={articleKey(article)}><time className="mr-2 text-[#888]">{article.published_date}</time><ArticleLink article={article} /></li>)}</ul>}
     <div className="filter-panel">
       <div className="filter-title flex items-center gap-2.5"><b>결과 내 검색</b><span>제목과 요약에 포함 단어가 모두 있어야 합니다</span><button type="button" onClick={() => onDisplayChange(emptyFilters, sort)}>초기화 ↺</button></div>
       <div className="filters mt-4 grid grid-cols-3 gap-2.5">
@@ -617,7 +615,9 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
   useEffect(() => {
     if (!result || !result.events.length || result.stats || result.params.mode === 'empty') return
     const controller = new AbortController()
-    const statsCriteria = result.ai_error ? searchConditions(result.params) : criteria
+    const { date_from, date_to } = result.params
+    const statsCriteria = result.ai_error ? searchConditions(result.params)
+      : date_from || date_to ? resolvedCriteria(criteria, result) : criteria
     readApi(`stats?${queryString({ ...statsCriteria, followups: '1' })}`, authorization, controller.signal).then(data => {
       if (!controller.signal.aborted) setStats({ result, retry: statsRetry, data: data.stats })
     }).catch(failure => {

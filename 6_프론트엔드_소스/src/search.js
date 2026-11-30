@@ -39,7 +39,10 @@ export function searchConditions(params) {
 }
 
 export function resolvedCriteria(criteria, result) {
-  if (!result.conversion) return criteria
+  if (!result.conversion) {
+    const conditions = searchConditions(result.params)
+    return conditions.date_from || conditions.date_to ? { ...criteria, ...conditions, mode: '' } : criteria
+  }
   const alias = result.conversion.web_alias
   return {
     ask: criteria.ask, ...searchConditions(result.params), resolved: '1',
