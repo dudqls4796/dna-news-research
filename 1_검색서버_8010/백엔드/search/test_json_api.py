@@ -242,7 +242,7 @@ def test_empty_question_still_returns_empty_search(client):
 
 
 @pytest.mark.parametrize('field', ['q', 'ask'])
-@pytest.mark.parametrize('query', ['!!@@##', '가나다라마바사아자차카타파하', 'ㄱㄴㄷ', '어떻게 알려줘?'])
+@pytest.mark.parametrize('query', ['!!@@##', '가나다라마바사아자차카타파하', 'ㄱㄴㄷ', '어떻게 알려줘?', '요즘', '다음 달'])
 def test_meaningless_search_returns_no_events_without_database_or_model(client, monkeypatch, field, query):
     connect = Mock(side_effect=AssertionError('DB 접근 금지'))
     convert = Mock(side_effect=AssertionError('질문 변환 호출 금지'))
@@ -294,6 +294,89 @@ def test_search_q_uses_clean_stock_topic_and_date_bounds_for_core_events(client,
     assert response.status_code == 200
     assert response.json()['events'] == news_result['events']
     embed.assert_called_once_with('삼성전자 주가')
+
+
+@pytest.fixture
+def readonly_search_connection(monkeypatch):
+    connection = Mock()
+    connection.transaction.side_effect = nullcontext
+    connection.execute.return_value.fetchone.return_value = {'transaction_read_only': 'on'}
+    monkeypatch.setattr(engine.psycopg, 'connect', lambda **_: nullcontext(connection))
+    monkeypatch.setattr(engine, 'connection_options', lambda _: {})
+    monkeypatch.setattr(engine, 'article_data_snapshot', lambda _: (None, None))
+    monkeypatch.setattr(engine, 'with_article_duplicates', lambda _, params, **__: params)
+    monkeypatch.setattr(engine, 'query_embedding', lambda _: 'vector')
+    return connection
+
+
+@pytest.mark.parametrize(('query', 'raw_terms', 'required', 'supporting', 'period'), [
+    ('요즘 반도체 업황이 어때?', ['요즘', '업황이'], '반도체', ['업황'], (None, None)),
+    ('다음 달 누리호', ['다음 달', '다음', '달'], '누리호', [], (None, None)),
+    ('다음 주 누리호', ['다음 주', '다음', '주'], '누리호', [], (None, None)),
+    ('3년 전 누리호', ['3년 전', '3년', '전'], '누리호', [], ('2023-01-01', '2023-12-31')),
+    ('3년 뒤 누리호', ['3년 뒤', '3년', '뒤'], '누리호', [], (None, None)),
+    ('이맘때 누리호', ['이맘때', '이맘', '때'], '누리호', [], (None, None)),
+])
+def test_ask_search_grounds_periods_and_subjects(
+        client, monkeypatch, readonly_search_connection, query, raw_terms, required, supporting, period):
+    monkeypatch.setattr(engine, 'search_date', lambda: date(2026, 11, 30))
+    monkeypatch.setattr(engine, 'question_publisher_pattern', lambda: engine.re.compile(r'(?!)'))
+    monkeypatch.setattr(engine, 'tavily_api_key', lambda: None)
+    monkeypatch.setattr(engine, '_ask_cache', engine.OrderedDict())
+    raw = {'keywords': raw_terms, 'q': query, 'required_terms': raw_terms, 'supporting_terms': [required],
+           'date_from': '2025-10-01', 'date_to': '2025-10-31'}
+    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: (raw, 1))
+    postprocess = engine.postprocess_question
+    monkeypatch.setattr(engine, 'postprocess_question',
+                        lambda terms: postprocess(terms, lambda words: dict.fromkeys(words, 10)))
+
+    def snapshot(conn, params, vector, **options):
+        assert conn is readonly_search_connection
+        assert options['include_followups'] and options['stats_mode'] == 'deferred'
+        assert list(engine.core_terms(params)) == [required]
+        sql, values = engine.core_article_query(params, vector, engine.core_terms(params))
+        assert ('published_date >= %s::date' in sql) == bool(period[0])
+        if period[0]:
+            assert all(day in values for day in period)
+        return engine.empty_search_result('정상 처리')
+
+    monkeypatch.setattr(engine, 'search_snapshot_results', snapshot)
+    response = client.get('/api/search', params={'ask': query, 'followups': 1, 'stats': 0})
+    assert response.status_code == 200
+    data = response.json()
+    params = data['params']
+    assert (params['date_from'], params['date_to']) == period
+    assert params['keywords'] == data['term_partition']['required_terms'] == [required]
+    assert data['term_partition']['supporting_terms'] == supporting
+    if required == '누리호':
+        assert params['q'] == '누리호'
+    else:
+        assert '반도체' in params['q'] and '업황' in params['q'] and '요즘' not in params['q']
+
+
+@pytest.mark.parametrize('field', ['ask', 'q'])
+def test_multi_term_search_prefilters_related_title_regexes(
+        client, monkeypatch, readonly_search_connection, field):
+    connection = readonly_search_connection
+    execute = connection.execute
+    execute.return_value.fetchall.return_value = []
+    query = '삼성전자랑 SK하이닉스 HBM 경쟁'
+    monkeypatch.setattr(engine, 'find_core_articles', lambda *args: {})
+    monkeypatch.setattr(engine, 'keyword_candidate_ids', lambda *args: [])
+    monkeypatch.setattr(engine, 'missing_article_coverage', lambda *args: None)
+
+    response = client.get('/api/search', params={field: query, 'followups': 1, 'stats': 0})
+
+    assert response.status_code == 200
+    data = response.json()
+    terms = engine.core_terms({**data['params'], **data.get('term_partition', {})})
+    assert set(terms) == {'삼성전자', 'SK하이닉스', 'HBM', '경쟁'}
+    [(sql, values)] = [call.args for call in execute.call_args_list if 'FROM possible p' in call.args[0]]
+    assert sql.count('CASE WHEN a.title ') == 4
+    assert 'a.title NOT ILIKE %s' in sql and '%h%b%m%' in values
+    assert any(isinstance(value, list) and '%하%이%닉%스%' in value for value in values)
+    assert 'CROSS JOIN LATERAL' not in sql
+    assert sql.count('%s') == len(values)
 
 
 def test_search_logs_original_exception_without_exposing_it(client, monkeypatch, caplog):

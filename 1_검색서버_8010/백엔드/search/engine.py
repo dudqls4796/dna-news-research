@@ -189,7 +189,7 @@ TIMELINE_Q_MIN_COS = 0.83
 TIMELINE_LIMIT = 10
 TIMELINE_MONTH_LIMIT = 3
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.198'
+QUERY_REVISION = 'v0.2.200'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -279,12 +279,13 @@ ASK_STOPWORDS = KEYWORD_STOPWORDS | NEWS_WORDS | frozenset({
 QUERY_WORD = re.compile(r'[가-힣]+|[A-Za-z0-9]+')
 TOPIC_WORD = re.compile(r'[가-힣A-Za-z0-9]+')
 SHORT_LATIN_KEYWORD = re.compile(r'[A-Za-z][A-Za-z0-9]{1,7}')
-ALIAS_PARTICLE = r'에서|에게|으로|이랑|은|는|이|가|을|를|의|에|로|도|와|과'
+ALIAS_PARTICLE = r'에서|에게|으로|이랑|랑|은|는|이|가|을|를|의|에|로|도|와|과'
 TITLE_PARTICLE = (rf'{ALIAS_PARTICLE}|(?:에서|에게|으로|한테|로|에|와|과)(?:서|도|는|의|만|부터|까지)?|'
                   r'이(?:나|라도|다|냐|며|고|라고|라는)|인가|에겐|만|나|라도|까지|부터|보다|처럼|마저|조차|밖에')
 SHORT_NAME_PARTICLE = r'이(?:가|는|의|와|도|를)?|은|는|가|을|를'
 SURNAME_HONORIFIC = re.compile(r'[가-힣]씨')
 QUERY_PARTICLE_SUFFIX = re.compile(rf'([가-힣A-Za-z0-9]+?)({ALIAS_PARTICLE}|이란|란)')
+QUERY_STATUS_WORDS = {'업황', '현황', '상황', '동향'}
 LOCAL_EVENT_WORD = re.compile(
     rf'(유치|개최|추진|사업|지원|행사|대회|공모|조성|개발|건설|개관|착공|준공)(?:{ALIAS_PARTICLE})?'
 )
@@ -310,7 +311,7 @@ QUERY_ALIAS_PATTERN = re.compile(
 )
 TOPIC_FILLER = KEYWORD_STOPWORDS | frozenset({
     '기사', '뉴스', '요즘', '좀', '왜', '뭐', '누가', '언제', '어떻게', '이렇게',
-    '얼마나', '관련해서', '나온', '나와', '나왔어', '늘었어', '됐어', '알려줘', '찾아줘',
+    '얼마나', '관련해서', '나온', '나와', '나왔어', '늘었어', '됐어', '알려줘', '찾아줘', '어때', '어때요',
 })
 TIMELINE_ASPECT_FILLER = TOPIC_FILLER | NEWS_WORDS | {
     '근황', '최신', '보도', '관련된', '대한', '대해', '동향', '추이', '흐름', '주제', '정리', '알려주세요',
@@ -351,16 +352,22 @@ RELATIVE_MONTH_DAY = re.compile(
     rf'(?<!\w)(지난|저번|이번)\s*달\s*(\d{{1,2}})\s*일{CALENDAR_DAY_PARTICLE}')
 CALENDAR_RANGE_EDGE = rf'(?<!\w)\d{{1,2}}\s*일(?=\s*(?:{DATE_RANGE_SUFFIX})(?!\w))'
 DAYS_AGO = re.compile(rf'(?<!\w)(\d{{1,3}})\s*일\s*전{DATE_PARTICLE}')
+YEARS_AGO = re.compile(rf'(?<!\w)(\d{{1,4}})\s*년\s*전{DATE_PARTICLE}')
+UNSCOPED_QUESTION_DATE = re.compile(
+    rf'(?<!\w)(?:요즘|이맘\s*때|최근|다음\s*(?:달(?:\s*\d{{1,2}}\s*일)?|주|해)|'
+    rf'\d{{1,4}}\s*(?:년|개월|주일|주|일)\s*(?:후|뒤))'
+    rf'{DATE_PARTICLE}')
 RELATIVE_DAY_OFFSETS = {'오늘': 0, '어제': -1, '그저께': -2, '그제': -2, '엊그제': -2, '내일': 1}
 RELATIVE_DAY = re.compile(rf'(?<!\w)({"|".join(RELATIVE_DAY_OFFSETS)}){DATE_PARTICLE}')
 TOPIC_MONTH = re.compile(r'(?<!\d)(?:1[0-2]|0?[1-9])\s*월(?!요일|\s*\d{1,2}\s*일|\s*(?:부터|까지|이후|이전))')
 SEASONAL_INTENT = re.compile(r'여행|휴가|크리스마스|연말|피서|휴양|나들이|여행지|명소|축제|단풍|꽃구경|가볼\s*만한|데이트|코스\s*추천')
 QUESTION_DATE_CUE = re.compile(
     rf'{CALENDAR_RANGE.pattern}|{CALENDAR_MONTH_DAY.pattern}|{RELATIVE_MONTH_DAY.pattern}|'
-    rf'{CALENDAR_RANGE_EDGE}|{DAYS_AGO.pattern}|{RELATIVE_DAY.pattern}|'
+    rf'{CALENDAR_RANGE_EDGE}|{DAYS_AGO.pattern}|{YEARS_AGO.pattern}|{RELATIVE_DAY.pattern}|'
     rf'{ROLLING_PERIOD.pattern}|{CALENDAR_SUBPERIOD.pattern}|{CALENDAR_WEEKEND.pattern}|{CALENDAR_WEEK.pattern}|'
     rf'{CALENDAR_YEAR_MONTH.pattern}|{CALENDAR_MONTH.pattern}|{CALENDAR_YEAR.pattern}|'
     r'(?:최근|지난)\s*\d+\s*(?:개월|년)|'
+    rf'{UNSCOPED_QUESTION_DATE.pattern}|'
     r'(?<!\d)\d{4}(?:[-./]\d{1,2}(?:[-./]\d{1,2})?|\s*년)|'
     r'(?<!\d)\d{1,2}\s*월(?!요일)|'
     r'(?<!\w)(?:재작년|금년|내년|후년)(?!\w)'
@@ -397,9 +404,9 @@ def is_query_particle(stem: str, suffix: str | None) -> bool:
     compact = ''.join(stem.split())
     if suffix not in ('이', '가') or not re.fullmatch(r'[가-힣]{2,}', compact) or compact in TITLE_REQUIRED_PEOPLE:
         return True
-    # 두 음절 어간은 고유명사와 구별하기 어렵다. 더 길어도 받침과 맞는 조사만 허용한다.
+    # 두 음절 어간은 등록된 일반 관점어에 한해 받고, 받침과 맞는 조사만 허용한다.
     has_final = (ord(compact[-1]) - ord('가')) % 28 != 0
-    return len(compact) > 2 and has_final == (suffix == '이')
+    return (len(compact) > 2 or compact in QUERY_STATUS_WORDS) and has_final == (suffix == '이')
 
 
 def query_verb_stem(word: str) -> str:
@@ -419,6 +426,9 @@ def normalize_query_term(text: str, names=()) -> str:
                 particles = SHORT_NAME_PARTICLE if len(name) == 1 else ALIAS_PARTICLE
                 if re.fullmatch(particles, word[len(name):]):
                     return name
+        if (particle := QUERY_PARTICLE_SUFFIX.fullmatch(word)) and particle[1] in QUERY_STATUS_WORDS:
+            if is_query_particle(*particle.groups()):
+                return particle[1]
         return query_verb_stem(word)
 
     return TOPIC_WORD.sub(normalize, text)
@@ -1062,6 +1072,10 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
         days = int(match[1])
         if days < today.toordinal():
             start = end = today - timedelta(days=days)
+    elif match := YEARS_AGO.search(ask):
+        year = today.year - int(match[1])
+        if year >= 1:
+            start, end = date(year, 1, 1), date(year, 12, 31)
     elif match := ROLLING_PERIOD.search(ask):
         quantity, unit, native_days = match.groups()
         count = int(quantity) if quantity else 1
@@ -1160,13 +1174,16 @@ def without_question_dates(text: str, *, keep_month: bool = False) -> str:
     return re.sub(r'(?<!\S)(?:부터|까지)(?!\S)', ' ', text)
 
 
+def has_question_date_filter(text: str) -> bool:
+    return any(not UNSCOPED_QUESTION_DATE.fullmatch(match[0]) for match in QUESTION_DATE_CUE.finditer(text))
+
+
 def ground_question_filters(result: dict, ask: str, today: date) -> dict:
     """질문에 근거가 없는 조건을 제거한다. LLM의 null 문자열·무조건 날짜 추측을 차단한다."""
     result = dict(result)
     keep_month = question_topic_month(ask)
     period_text = TOPIC_MONTH.sub(' ', ask) if keep_month else ask
-    date_cue = QUESTION_DATE_CUE.search(period_text)
-    if not date_cue:
+    if not has_question_date_filter(period_text):
         result.update(date_from=None, date_to=None)
     if period := explicit_question_period(period_text, today) or recent_question_month(result, period_text, today):
         result.update(date_from=period[0], date_to=period[1])
@@ -1301,7 +1318,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         if groups and (matched := [name for name in members if name_in_question(name)]):
             named_members.extend(matched)
             member_groups.extend(groups)
-    non_people = (PERSON_CONTEXT_WORDS | PERSON_TITLE_WORDS | QUERY_DOMAIN_WORDS | QUERY_TIME_WORDS
+    non_people = (PERSON_CONTEXT_WORDS | PERSON_TITLE_WORDS | QUERY_DOMAIN_WORDS | QUERY_TIME_WORDS | QUERY_STATUS_WORDS
                   | SEASON_CONTEXT_WORDS | PERSON_DESCRIPTORS | NON_PERSON_ENTITIES
                   | {'ai', '육군', '해군', '공군', '해병대', '경찰청'})
     people = [name for name in grounded_terms('person_names', named_members) or []
@@ -1369,6 +1386,9 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
     generic = QUERY_TIME_WORDS.copy()
     if cyber_rekka:
         generic.add('처벌')
+    statuses = QUERY_STATUS_WORDS.intersection(TOPIC_WORD.findall(normalized_source))
+    if statuses and any(word not in QUERY_STATUS_WORDS for word in core_terms(legacy)):
+        generic.update(statuses)
     if aspects:
         generic.update(QUERY_DOMAIN_WORDS)
     if people:
@@ -1381,7 +1401,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
     modifier_keys = {word.casefold() for word in (*modifiers, *context)}
     required = [' '.join(part for part in word.split() if web_word_forms(part).isdisjoint(modifier_keys))
                 for word in required]
-    if seasons & generic and not any(required):
+    if (seasons | statuses) & generic and not any(required):
         required = [word for word in core_terms(legacy) if web_word_forms(word).isdisjoint(modifier_keys)]
     if any(required):
         context.extend(modifiers)
@@ -1423,8 +1443,11 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
     normalized = normalize_required_terms([*local_terms, *required], supporting, source, people)
     if not normalized:
         support_keys = {word.casefold() for word in supporting}
-        normalized = normalize_required_terms([word for word in core_terms(legacy) if word.casefold() not in support_keys],
-                                              supporting, source, people)
+        legacy_terms = list(core_terms(legacy))
+        fallback = legacy_terms if len(legacy_terms) == 1 else [
+            word for word in legacy_terms if word.casefold() not in support_keys
+        ]
+        normalized = normalize_required_terms(fallback, supporting, source, people)
         valid = False
     if len(TOPIC_WORD.findall(normalized_source)) == 2 and in_question('경찰청') and in_question('범죄'):
         # 기관과 일반 분야만 제시한 질문은 해당 기관을 검색 대상으로 삼는다.
@@ -3180,8 +3203,12 @@ def validate_params(params: dict) -> dict:
     if QUESTION_DATE_CUE.search(q):
         keep_month = question_topic_month(q)
         period_text = TOPIC_MONTH.sub(' ', q) if keep_month else q
-        if period := explicit_question_period(period_text, search_date()):
+        today = search_date()
+        period = explicit_question_period(period_text, today)
+        if period or UNSCOPED_QUESTION_DATE.search(period_text):
             q = ' '.join(without_question_dates(q, keep_month=keep_month).split()).strip(' ·,~-')
+        if period and period[0] > today.isoformat():
+            period = None
     q = PRICE_MOVEMENT_QUESTION.sub('주가', q)
     if not has_search_terms(q):
         q = ''
@@ -3720,17 +3747,20 @@ def article_term_check(word: str, pattern: str, title_required: bool) -> tuple[s
 
 
 def title_scan_check(word: str, pattern: str, *, aliases=None) -> tuple[str, tuple]:
-    # 생성된 한글 패턴에만 필요한 음절을 먼저 검사한다. 공백·조사·경계는 기존 정규식으로 확인한다.
+    # 리터럴 패턴은 필요한 글자를 먼저 검사하고 공백·조사·경계는 기존 정규식으로 확인한다.
     forms = aliases if aliases is not None else ENTITY_ALIASES.get(word, (word,))
-    if word in COMPANY_ALIASES or word == '꽃값':
+    if aliases is None and (word in COMPANY_ALIASES or word == '꽃값'):
         forms = core_keyword_forms(word)
     compact = [''.join(form.split()) for form in forms]
-    if all(re.fullmatch(r'[가-힣]{2,30}', form) for form in compact) and pattern in (
+    if all(re.fullmatch(r'[가-힣A-Za-z0-9]{2,30}', form) for form in compact) and pattern in (
             title_entity_pattern(forms, ignore_spacing=True), title_entity_pattern(forms)):
-        likes = list(dict.fromkeys('%' + '%'.join(form) + '%' for form in compact))
+        # SK하이닉스처럼 한글이 섞인 별칭은 한글만으로 먼저 좁혀 대소문자 변환 비용을 줄인다.
+        hangul = [''.join(re.findall(r'[가-힣]', form)) for form in compact]
+        op, literals = ('LIKE', hangul) if all(hangul) else ('ILIKE', [form.lower() for form in compact])
+        likes = list(dict.fromkeys('%' + '%'.join(form) + '%' for form in literals))
         if len(likes) == 1:
-            return 'CASE WHEN a.title NOT LIKE %s THEN FALSE ELSE a.title ~* %s END', (likes[0], pattern)
-        return 'CASE WHEN a.title LIKE ANY(%s::text[]) THEN a.title ~* %s ELSE FALSE END', (likes, pattern)
+            return f'CASE WHEN a.title NOT {op} %s THEN FALSE ELSE a.title ~* %s END', (likes[0], pattern)
+        return f'CASE WHEN a.title {op} ANY(%s::text[]) THEN a.title ~* %s ELSE FALSE END', (likes, pattern)
     return 'a.title ~* %s', (pattern,)
 
 
@@ -3778,15 +3808,22 @@ def compound_related_terms(conn, params: dict, terms: dict) -> dict:
 
 def related_article_ids(conn, params: dict, terms: dict) -> list[int]:
     """표시 후보 한도를 적용하기 전에 필수어가 하나 이상 일치하는 기사 ID를 모은다."""
-    scope, scope_values = article_filter(params, correlated_publisher=True)
     context, context_values = context_filter(params)
     short_names = short_person_names(params)
     if len(terms) > 1 and not short_names:
         # 제목을 한 번 읽고, 기간·언론사·중복·맥락 조건은 합쳐진 후보에 적용한다.
-        titles = [title_scan_check(word, pattern) for word, (pattern, _) in terms.items()]
+        titles = [title_scan_check(word, pattern, aliases=core_keyword_forms(word))
+                  for word, (pattern, _) in terms.items()]
         title_sql = ' OR '.join(sql for sql, _ in titles)
         title_values = tuple(value for _, values in titles for value in values)
         calendar, calendar_values = article_filter({key: params.get(key) for key in ('date_from', 'date_to')})
+        scope, scope_values = article_filter(params, correlated_publisher=True, dedupe=False)
+        unique, unique_values = duplicate_filter(params, 'p.id')
+        eligible = ''
+        if scope or context:
+            eligible = f'''CROSS JOIN LATERAL (
+                SELECT 1 FROM articles a WHERE a.id=p.id {scope} {context} OFFSET 0
+            ) eligible'''
         keywords = sorted({form for word, (_, required) in terms.items() if not required
                            for form in core_keyword_forms(word)})
         rows = conn.execute(f'''
@@ -3794,11 +3831,10 @@ def related_article_ids(conn, params: dict, terms: dict) -> list[int]:
                 SELECT a.id FROM articles a WHERE ({title_sql}) {calendar}
                 UNION SELECT article_id FROM article_keywords WHERE keyword=ANY(%s::text[])
             )
-            SELECT p.id FROM possible p CROSS JOIN LATERAL (
-                SELECT 1 FROM articles a WHERE a.id=p.id {scope} {context} OFFSET 0
-            ) eligible
-        ''', (*title_values, *calendar_values, keywords, *scope_values, *context_values)).fetchall()
+            SELECT p.id FROM possible p {eligible} WHERE TRUE {unique}
+        ''', (*title_values, *calendar_values, keywords, *scope_values, *context_values, *unique_values)).fetchall()
         return [row['id'] for row in rows]
+    scope, scope_values = article_filter(params, correlated_publisher=True)
     sources, values = [], []
     for word, (pattern, title_required) in terms.items():
         sources.append(f'SELECT a.id FROM articles a WHERE a.title ~* %s {scope} {context}')
@@ -5116,7 +5152,7 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
             raise SearchError("질문은 500자 이내로 입력하세요.")
         # 수동 입력도 먼저 검증해 AI 장애 시 안전하게 그대로 사용할 수 있게 한다.
         fallback = validate_params(params)
-        if has_search_terms(ask) or QUESTION_DATE_CUE.search(ask):
+        if has_search_terms(without_question_dates(ask)) or has_question_date_filter(ask):
             conversion_start = perf_counter()
             try:
                 conversion = convert_question(ask)
