@@ -7,7 +7,10 @@ COMMON = (
     '근거가 없으면 스키마와 역할에서 허용하는 빈 값이나 판정값을 쓴다. '
 )
 
-QUERY_ALIASES = {'국대': '국가대표', '삼전': '삼성전자', '한은': '한국은행', '카톡': '카카오톡'}
+QUERY_ALIASES = {
+    '국대': '국가대표', '삼전': '삼성전자', '한은': '한국은행', '카톡': '카카오톡',
+    '카뱅': '카카오뱅크', 'LG엔솔': 'LG에너지솔루션', '국민연금공단': '국민연금',
+}
 _ALIAS_EXAMPLES = ', '.join(f'{old} → {new}' for old, new in QUERY_ALIASES.items())
 
 QUERY_CONVERSION = COMMON + (
@@ -37,7 +40,7 @@ QUERY_CONVERSION = COMMON + (
     'q에는 핵심 대상·명사·행동을 모두 남긴다. 질문의 완전한 낱말만 쓰고, 낱말을 자르거나 기호를 섞지 않는다. '
     '예시. 솔로를 위한 크리스마스 → keywords=[크리스마스], q=솔로를 위한 크리스마스. '
     'person_names에는 검색 대상인 사람 이름과 활동명을 그대로 적는다. 한 글자 이름도 포함한다. '
-    '그룹·기관 이름이나 연예인·배우 같은 직업명은 person_names에 넣지 않는다. '
+    '회사·서비스·그룹·기관명은 subject_names에 넣는다. 연예인·배우 같은 직업명은 person_names에 넣지 않는다. '
     '예를 들어 재판 결과에는 인물 이름과 재판 결과를, 경기 일정에는 대회 이름과 국가 및 경기 일정을 q에 남긴다. '
     '의미를 유지하며 군더더기 요청 표현을 덜어낸다. 원문이 구어체여도 답·평가·수상자·숫자를 추가하지 않는다. '
     f'keywords와 q의 등록된 줄임말은 표준 표현으로 바꾼다({_ALIAS_EXAMPLES}). '
@@ -59,6 +62,8 @@ QUERY_CONVERSION += (
     '주제를 특정하는 키워드는 required_terms에 넣는다. 분야(유통), 시기(계절·연말·연초·이사철·시즌·기간), 인물 직함(의원·회장·대표·감독·장관·대통령·선수·작가)은 '
     '별도 대상이나 사건을 꾸미면 supporting_terms에 적는다. 발행일·언론사 및 끝나고·할 일 같은 요청 표현은 두 배열에서 제외한다. '
     '질문이 직접 다루는 회사·서비스·기관·제품·작품·인물과 그 밖의 핵심 대상은 required_terms와 subject_names에 적는다. '
+    '조사가 붙은 명사는 조사를 뗀다. 분위기·현황처럼 대상을 막연하게 묻는 말은 supporting_terms에 적는다. '
+    '구어체를 해석해 보충한 표현은 순위 단서로만 쓰고 필수어에 넣지 않는다. '
     '기업의 주가·실적이나 서비스 장애를 묻는 질문에는 해당 기업이나 서비스 이름을 반드시 남긴다. '
     '다른 검색 대상을 소개하는 소속 그룹·팀·기관이나 상위 조직은 affiliation_terms와 supporting_terms에 적는다. '
     '그룹과 소속 멤버 이름이 나란히 나오면 멤버를 검색 대상으로, 그룹을 소속으로 분류한다. '
@@ -74,7 +79,7 @@ QUERY_CONVERSION += (
     '올해 최적의 겨울 여행 코스 → {"required_terms":["여행"],"supporting_terms":["겨울","코스"],"subject_names":[]}. '
     '서울에서 열리는 마라톤 대회 → {"required_terms":["마라톤"],"supporting_terms":["서울","대회"],"subject_names":[]}. '
     '해병대 수사 외압 → {"required_terms":["해병대","외압"],"supporting_terms":["수사"],"person_names":[]}. '
-    '테슬라 주가 → {"required_terms":["테슬라","주가"],"supporting_terms":[],"subject_names":["테슬라"]}. '
+    '테슬라 주가 → {"required_terms":["테슬라","주가"],"supporting_terms":[],"subject_names":["테슬라"],"person_names":[]}. '
     '사이버 렉카 처벌 → {"required_terms":["사이버렉카"],"supporting_terms":["처벌"]}. '
     '군 가혹행위 → {"required_terms":["가혹행위"],"supporting_terms":["군"]}. '
     '수능 끝나고 할 일 → {"required_terms":["수능"],"supporting_terms":[]}. '

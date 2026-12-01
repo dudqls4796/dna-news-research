@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from collections import OrderedDict
 from concurrent.futures import Future
 from copy import deepcopy
+from functools import lru_cache
 import json
 import logging
 import math
@@ -60,7 +61,10 @@ GROUP_MEMBERS = {
     ('에스파', 'aespa'): ('카리나', '윈터', '지젤', '닝닝'),
 }
 JOINT_QUERY_SUBJECTS = {'하이브', '뉴진스'}
-NON_PERSON_ENTITIES = ENTITY_ALIASES.keys() | JOINT_QUERY_SUBJECTS | {'현대차'} | {
+NON_PERSON_ENTITIES = ENTITY_ALIASES.keys() | JOINT_QUERY_SUBJECTS | {
+    '현대차', '테슬라', 'tesla', '엔비디아', 'nvidia', '카카오', '이마트', '롯데마트',
+    '쿠팡', '구글', 'google', '토스', 'kt',
+} | {
     name.casefold() for aliases in GROUP_MEMBERS for name in aliases
 }
 PERSON_BRANCH_CONTEXTS = ('야구선수', '기업인')
@@ -118,8 +122,9 @@ TOPIC_ASPECTS = {
 }
 QUERY_EVENT_ASPECTS = (
     '이적', '전당대회', '지지율', '불화설', '순위', '개인정보', '유출', '피해', '하락', '급락',
-    '협상', '일정', '외압', '구조조정', '이혼', '부상', '투약', '경질', '열애',
+    '관세', '협상', '일정', '외압', '구조조정', '이혼', '부상', '투약', '경질', '열애',
 )
+DISMISSAL_FRIEND_EXCLUSION = r'(?!\s*(?:의\s*)?절친)'
 SHORT_QUERY_ASPECTS = ('먹통', '수수료', '정원')
 PERSON_EVENT_ASPECTS = ('전역',)
 POLITICAL_ROLES = r'(?:국회|[시도군구])?의원|장관|도지사|(?!(?:해외|국내|주식|금융)시장)[가-힣]{2,}시장'
@@ -190,7 +195,7 @@ TIMELINE_Q_MIN_COS = 0.83
 TIMELINE_LIMIT = 10
 TIMELINE_MONTH_LIMIT = 3
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.200'
+QUERY_REVISION = 'v0.2.245'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -285,7 +290,7 @@ TITLE_PARTICLE = (rf'{ALIAS_PARTICLE}|(?:에서|에게|으로|한테|로|에|와
 SHORT_NAME_PARTICLE = r'이(?:가|는|의|와|도|를)?|은|는|가|을|를'
 SURNAME_HONORIFIC = re.compile(r'[가-힣]씨')
 QUERY_PARTICLE_SUFFIX = re.compile(rf'([가-힣A-Za-z0-9]+?)({ALIAS_PARTICLE}|이란|란)')
-QUERY_STATUS_WORDS = {'업황', '현황', '상황', '동향'}
+QUERY_STATUS_WORDS = {'업황', '현황', '상황', '동향', '분위기'}
 LOCAL_EVENT_WORD = re.compile(
     rf'(유치|개최|추진|사업|지원|행사|대회|공모|조성|개발|건설|개관|착공|준공)(?:{ALIAS_PARTICLE})?'
 )
@@ -400,13 +405,19 @@ def canonical_keyword(keyword: str) -> str:
                 COMPANY_ALIAS_KEYS.get(''.join(keyword.split()).casefold(), keyword))
 
 
+def is_non_person_entity(name: str) -> bool:
+    canonical = canonical_keyword(name)
+    return canonical in COMPANY_ALIASES or not web_word_forms(canonical).isdisjoint(NON_PERSON_ENTITIES)
+
+
 def is_query_particle(stem: str, suffix: str | None) -> bool:
     compact = ''.join(stem.split())
     if suffix not in ('이', '가') or not re.fullmatch(r'[가-힣]{2,}', compact) or compact in TITLE_REQUIRED_PEOPLE:
         return True
     # 두 음절 어간은 등록된 일반 관점어에 한해 받고, 받침과 맞는 조사만 허용한다.
     has_final = (ord(compact[-1]) - ord('가')) % 28 != 0
-    return (len(compact) > 2 or compact in QUERY_STATUS_WORDS) and has_final == (suffix == '이')
+    return (len(compact) > 2 or compact in QUERY_STATUS_WORDS or compact in TOPIC_ASPECTS
+            or compact in SHORT_QUERY_ASPECTS) and has_final == (suffix == '이')
 
 
 def query_verb_stem(word: str) -> str:
@@ -426,7 +437,8 @@ def normalize_query_term(text: str, names=()) -> str:
                 particles = SHORT_NAME_PARTICLE if len(name) == 1 else ALIAS_PARTICLE
                 if re.fullmatch(particles, word[len(name):]):
                     return name
-        if (particle := QUERY_PARTICLE_SUFFIX.fullmatch(word)) and particle[1] in QUERY_STATUS_WORDS:
+        if ((particle := QUERY_PARTICLE_SUFFIX.fullmatch(word))
+                and particle[1] in (*QUERY_STATUS_WORDS, *TOPIC_ASPECTS, *SHORT_QUERY_ASPECTS)):
             if is_query_particle(*particle.groups()):
                 return particle[1]
         return query_verb_stem(word)
@@ -478,7 +490,8 @@ def fixed_person_name(topic: str) -> str | None:
     if (person := PERSON_ROLE_QUERY.fullmatch(topic)) and not lexical_role_terms(topic):
         left, right = person.groups()
         for context, name in ((left, right), (right, left)):
-            if context.casefold() in PERSON_CONTEXT_WORDS and re.fullmatch(r'[가-힣]{2,4}', name):
+            if (context.casefold() in PERSON_CONTEXT_WORDS and re.fullmatch(r'[가-힣]{2,4}', name)
+                    and not is_non_person_entity(name)):
                 return name
     return None
 
@@ -809,7 +822,7 @@ def infer_person_context(topic: str, *, cache_only: bool = False) -> tuple[str, 
     phrase = re.fullmatch(r'([가-힣]{2,12})\s+([가-힣]{2,12})' + CONTEXT_SUFFIX, topic)
     if not phrase or context_words(topic) or query_entities(topic):
         return None
-    names = [word for word in phrase.groups() if len(word) <= 4]
+    names = [word for word in phrase.groups() if len(word) <= 4 and not is_non_person_entity(word)]
     if not names:
         return None
     key = (PROMPT_REVISION, os.environ.get('OLLAMA_URL', ''), llm_model(), llm_think(), phrase.groups())
@@ -973,7 +986,10 @@ def postprocess_question(raw: dict, lookup=keyword_frequencies) -> dict:
     ))
     forms = {word: web_word_forms(word) for word in short_terms} if len(short_terms) == 2 and not alias else {}
     frequency_words = [keyword for keyword in eligible if keyword not in lexical]
-    counts = lookup(list(dict.fromkeys([*frequency_words, *sorted(set().union(*forms.values()))])))
+    try:
+        counts = lookup(list(dict.fromkeys([*frequency_words, *sorted(set().union(*forms.values()))])))
+    except psycopg.errors.QueryCanceled:
+        counts = {}
     kept, broad = [], []
     for keyword in eligible:
         if keyword not in counts and keyword not in lexical:
@@ -1237,7 +1253,8 @@ def ground_query_term(word: str, source: str, names=()) -> str | None:
     restored = None
     for match in re.finditer(rf'(?<![가-힣A-Za-z0-9])({pattern})({ALIAS_PARTICLE})?(?![가-힣A-Za-z0-9])',
                              source, re.IGNORECASE):
-        if is_query_particle(match[1], match[2]):
+        if (is_query_particle(match[1], match[2])
+                or any(surface == match[0] and stem == match[1] for surface, stem, _ in question_nouns(source))):
             return word
         # 모델이나 이전 검색 조건이 잘라낸 이름은 질문에 실제로 있는 표기로 복원한다.
         restored = restored or match[0]
@@ -1282,9 +1299,48 @@ def local_event_terms(source: str) -> list[str]:
     return [*places, *actions] if places and actions else []
 
 
-def question_term_partition(raw: dict, params: dict, source: str, *, frequencies: dict[str, int] | None = None) -> dict:
+_question_analyzer_lock = Lock()
+
+
+@lru_cache(maxsize=1)
+def _question_analyzer():
+    from kiwipiepy import Kiwi
+
+    return Kiwi(num_workers=1)
+
+
+@lru_cache(maxsize=128)
+def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
+    """형태소를 원문 낱말 단위로 모아 고유명사·영문 약어가 섞인 이름도 보존한다."""
+    with _question_analyzer_lock:
+        analyzer = _question_analyzer()
+    tokens = analyzer.tokenize(source)
+    nouns = []
+    for match in TOPIC_WORD.finditer(source):
+        parts = [token for token in tokens if match.start() <= token.start < match.end()]
+        while parts and parts[-1].tag.startswith('J'):
+            parts.pop()
+        if (parts and parts[0].start == match.start()
+                and all(part.tag in {'NNP', 'NNG', 'NNB', 'SL', 'SN', 'XPN', 'XSN'} for part in parts)):
+            end = parts[-1].start + parts[-1].len
+            word = source[match.start():end]
+            if len(word) < 2 or (end != match.end() and not re.fullmatch(ALIAS_PARTICLE, source[end:match.end()])):
+                word = match[0]
+            named = any(part.tag == 'NNP' for part in parts) or bool(re.search(r'[A-Z]{2,}', word))
+            nouns.append((match[0], word, named))
+    return tuple(nouns)
+
+
+def question_term_partition(raw: dict, params: dict, source: str, *, frequencies: dict[str, int] | None = None,
+                            inferred_support=()) -> dict:
     """질문 표현을 검증하고 검색 대상과 등록 관점어를 필수어로 보정한다."""
-    normalized_source = normalize_query_term(source)
+    nouns = question_nouns(source)
+    stems = {surface: noun for surface, noun, _ in nouns if surface != noun}
+
+    def strip_particles(text):
+        return TOPIC_WORD.sub(lambda match: stems.get(match[0], match[0]), text)
+
+    normalized_source = normalize_query_term(strip_particles(source))
 
     def in_question(pattern, particles=ALIAS_PARTICLE):
         return re.search(rf'(?<!\w)(?:{pattern})(?:{particles})?(?!\w)', normalized_source, re.IGNORECASE)
@@ -1302,7 +1358,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         for word in words:
             if not isinstance(word, str) or not re.fullmatch(r'[가-힣A-Za-z0-9 ]{1,30}', word.strip()):
                 return None
-            word = without_query_context(word)
+            word = without_query_context(strip_particles(word))
             if not word:
                 continue
             if grounded := ground_query_term(word, source, names):
@@ -1319,11 +1375,12 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
             named_members.extend(matched)
             member_groups.extend(groups)
     non_people = (PERSON_CONTEXT_WORDS | PERSON_TITLE_WORDS | QUERY_DOMAIN_WORDS | QUERY_TIME_WORDS | QUERY_STATUS_WORDS
-                  | SEASON_CONTEXT_WORDS | PERSON_DESCRIPTORS | NON_PERSON_ENTITIES
+                  | SEASON_CONTEXT_WORDS | PERSON_DESCRIPTORS
                   | {'ai', '육군', '해군', '공군', '해병대', '경찰청'})
     people = [name for name in grounded_terms('person_names', named_members) or []
               if re.fullmatch(r'[가-힣]{1,5}|[A-Za-z][A-Za-z0-9]{0,29}', name)
-              and web_word_forms(name).isdisjoint(non_people) and name_in_question(name)]
+              and not is_non_person_entity(name) and web_word_forms(name).isdisjoint(non_people)
+              and name_in_question(name)]
     people.extend(name for name in sorted(TITLE_REQUIRED_PEOPLE) if name_in_question(name))
     if person := fixed_person_name(source):
         people.append(person)
@@ -1334,17 +1391,35 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
                  and {word.casefold() for word in required}.isdisjoint(word.casefold() for word in supporting)
                  and any(not TOPIC_MONTH.fullmatch(word) and not word.isdecimal() for word in required))
     legacy = {**params, 'q': grounded_topic(params['q'], source), 'person_names': people,
-              'keywords': [grounded for word in params['keywords'] if (grounded := ground_query_term(word, source, people))]}
+              'keywords': [grounded for word in params['keywords']
+                           if (grounded := ground_query_term(strip_particles(word), source, people))]}
     aspects = list(topic_aspects(normalized_source))
     aspects.extend(aspect for aspect in (*QUERY_EVENT_ASPECTS, *(PERSON_EVENT_ASPECTS if people else ()))
-                   if in_question(aspect))
+                   if aspect not in inferred_support and in_question(aspect))
     subjects = [*query_entities(source), *people, *(grounded_terms('subject_names', people) or [])]
+    modifiers_and_roles = (CORE_FILLER | QUERY_STATUS_WORDS | QUERY_TIME_WORDS | QUERY_DOMAIN_WORDS
+                           | PERSON_CONTEXT_WORDS | PERSON_TITLE_WORDS | PERSON_DESCRIPTORS | SEASON_CONTEXT_WORDS
+                           | set(inferred_support))
+    nouns = [(canonical_keyword(word), named) for _, word, named in nouns
+             if len(word) >= 2 and web_word_forms(word).isdisjoint(modifiers_and_roles)]
+    # 등록 사전 밖의 대상도 원문의 형태소와 어순으로 복원한다.
+    existing = {*subjects, *(required or [])}
+    geographic = {'한국', '미국'}
+    subjects.extend(word for word, named in nouns if named and word not in geographic and word not in aspects
+                    and (not LOCAL_PLACE_WORD.fullmatch(word) or word in NON_PLACE_WORDS)
+                    and COMPANY_ALIASES.get(word, word) not in existing)
+    if len(nouns) == 2 and required:
+        (subject, _), (aspect, _) = nouns
+        # 보통명사로 분석되는 서비스·제도명도 짧은 ‘대상 + 쟁점’에서 확인한다.
+        if (set(required) == {aspect} and subject != aspect and aspect not in people
+                and not LOCAL_PLACE_WORD.fullmatch(subject) and COMPANY_ALIASES.get(subject, subject) not in existing):
+            subjects.append(subject)
     # 관점어만 모델에 남았어도 질문에서 유일한 대상을 복원한다.
     short_aspects = [*aspects, *(word for word in SHORT_QUERY_ASPECTS if in_question(word))]
     primary_subject = None
     if short_aspects:
         topic_terms = core_terms({**legacy, 'q': source, 'keywords': []})
-        non_aspects = topic_terms.keys() - short_aspects
+        non_aspects = topic_terms.keys() - set(short_aspects) - set(inferred_support)
         if len(non_aspects) == 1 and len(topic_terms) > 1:
             primary_subject = next(iter(non_aspects))
             subjects.append(primary_subject)
@@ -1394,7 +1469,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
     required = [*(required if valid else core_terms(legacy)), *protected]
     supporting = supporting if valid else []
     # 시기·형식·장소를 명시하는 문법이 확인되면 모델이 생략한 보조어도 복원한다.
-    context = [*affiliations, *locations]
+    context = [*affiliations, *locations, *inferred_support]
     generic = QUERY_TIME_WORDS.copy()
     if cyber_rekka:
         generic.add('처벌')
@@ -1499,6 +1574,9 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     question = standardize_question(ask)
     keep_month = question_topic_month(ask)
     source = ' '.join(without_question_dates(question, keep_month=keep_month).split()).strip(' ·,~-')
+    # 의역은 주제 임베딩과 순위에만 사용한다. 원문에 같은 표현이 있으면 기존 필수어 판정을 유지한다.
+    inferred_support = ('하락',) if ('하락' in TOPIC_WORD.findall(source)
+                                    and not re.search(r'(?<!\w)하락', ask)) else ()
     if (period := explicit_question_period(ask, today)) and period[0] <= today.isoformat():
         if news_digest_category(source) is not None:
             digest = ground_question_filters({"keywords": [], "q": source[:200] or '뉴스', "removed_keywords": []}, ask, today)
@@ -1516,7 +1594,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
         names = [question]
     if names and not QUESTION_DATE_CUE.search(ask):
         params = {"keywords": names, "q": '' if bare_person else grounded_topic(None, question)[:200]}
-        return {**params, **question_term_partition({}, params, question), "removed_keywords": [],
+        return {**params, **question_term_partition({}, params, question, inferred_support=inferred_support),
+                "removed_keywords": [],
                 "date_from": None, "date_to": None, "publisher": None, "llm_ms": 0, "cached": False,
                 "web_query": None, "web_reason": "등록된 대상"}
     api_key = tavily_api_key()
@@ -1614,7 +1693,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     if (result['date_from'] or result['date_to']) and news_digest_category(topic) is not None:
         result.update(required_terms=[], supporting_terms=[], person_names=[], term_source='legacy')
     else:
-        result.update(question_term_partition(raw, interpreted, source, frequencies=frequencies))
+        result.update(question_term_partition(raw, interpreted, source, frequencies=frequencies,
+                                              inferred_support=inferred_support))
         required = result['required_terms']
         required_by_key = {word.casefold(): word for word in required}
         keywords = [required_by_key[word.casefold()] for word in required_keyword_terms(result, result['supporting_terms'])
@@ -1624,6 +1704,9 @@ def convert_question(ask: str, today: date | None = None) -> dict:
         if not keywords or 'ai' in required_by_key:
             # 보정한 주제도 응답 키워드에 남겨 검색 조건과 핵심 기사 집계가 같은 주제를 가리키게 한다.
             keywords = list(dict.fromkeys([*keywords, *required]))[:3]
+        if len(required) == 2 and '실적' in required:
+            # 넓은 실적 키워드 대신 대상 후보에 실적 조건을 적용한다.
+            keywords = [word for word in required if word != '실적']
         result['keywords'] = keywords
     category = raw.get('person_category')
     if (category in MAJOR_CATEGORIES and len(result['person_names']) == 1 and not names and not context_words(topic)
@@ -3387,6 +3470,10 @@ def start_model_warmup() -> Thread:
                     _ollama_message(messages, schema=ASK_SCHEMA, num_predict=1)
                 except Exception:
                     logger.warning('Ollama 질문 해석 모델 워밍업 실패')
+                try:
+                    question_nouns('검색 모델 준비')
+                except Exception:
+                    logger.warning('질문 형태소 분석 모델 워밍업 실패')
             worker = Thread(target=warmup, name="search-model-warmup", daemon=True)
             worker.start()
             _warmup_thread = worker
@@ -3715,7 +3802,7 @@ def core_keyword_forms(word: str) -> list[str]:
 
 def core_person_names(params: dict, role: str | None) -> set[str]:
     return {name for name in (*params.get('person_names', ()), *TITLE_REQUIRED_PEOPLE, role)
-            if name and web_word_forms(name).isdisjoint(NON_PERSON_ENTITIES)}
+            if name and not is_non_person_entity(name)}
 
 
 def core_terms(params: dict) -> dict[str, tuple[str, bool]]:
@@ -3756,7 +3843,7 @@ def core_terms(params: dict) -> dict[str, tuple[str, bool]]:
             words = [word for word in words if word in params['keywords'] or word in subjects]
     sports = national_team_sports(topic, params['keywords'])
     focus = topic_title_focus(topic)
-    if focus and not params['keywords']:
+    if focus and not params['keywords'] and not params.get('required_terms'):
         subject, context, _, detail = focus
         if '관세' in words:
             terms = {next(word for word in words if word in {'트럼프', '한미'}): (subject, False),
@@ -3804,7 +3891,7 @@ def selected_core_terms(params: dict, legacy: dict, people: set) -> dict[str, tu
     if '경질' in terms:
         # ‘이승엽 절친 아베 감독 경질 위기’처럼 친분 소개에만 나온 이름을 제외한다.
         for name in names:
-            terms[name] = (rf'(?:{terms[name][0]})(?!\s*(?:의\s*)?절친)', True)
+            terms[name] = (f'(?:{terms[name][0]}){DISMISSAL_FRIEND_EXCLUSION}', True)
     if '전역' in terms:
         # 지역 범위를 뜻하는 '서울 전역' 등의 단독 표기는 군 복무 종료의 근거가 아니다.
         name_pattern = '|'.join(terms[name][0] for name in names)
@@ -3859,12 +3946,17 @@ def title_scan_check(word: str, pattern: str, *, aliases=None) -> tuple[str, tup
     if aliases is None and (word in COMPANY_ALIASES or word == '꽃값'):
         forms = core_keyword_forms(word)
     compact = [''.join(form.split()) for form in forms]
-    if all(re.fullmatch(r'[가-힣A-Za-z0-9]{2,30}', form) for form in compact) and pattern in (
-            title_entity_pattern(forms, ignore_spacing=True), title_entity_pattern(forms)):
+    spaced_pattern = title_entity_pattern(forms, ignore_spacing=True)
+    spaced = pattern in (spaced_pattern, f'(?:{spaced_pattern}){DISMISSAL_FRIEND_EXCLUSION}')
+    if (all(re.fullmatch(r'[가-힣A-Za-z0-9]{2,30}', form) for form in compact)
+            and (spaced or pattern == title_entity_pattern(forms))):
         # SK하이닉스처럼 한글이 섞인 별칭은 한글만으로 먼저 좁혀 대소문자 변환 비용을 줄인다.
         hangul = [''.join(re.findall(r'[가-힣]', form)) for form in compact]
         op, literals = ('LIKE', hangul) if all(hangul) else ('ILIKE', [form.lower() for form in compact])
-        likes = list(dict.fromkeys('%' + '%'.join(form) + '%' for form in literals))
+        if not spaced:
+            literals = [re.sub(r'[^가-힣]+', '%', form).strip('%') if op == 'LIKE'
+                        else '%'.join(form.lower().split()) for form in forms]
+        likes = list(dict.fromkeys('%' + ('%'.join(form) if spaced else form) + '%' for form in literals))
         if len(likes) == 1:
             return f'CASE WHEN a.title NOT {op} %s THEN FALSE ELSE a.title ~* %s END', (likes[0], pattern)
         return f'CASE WHEN a.title {op} ANY(%s::text[]) THEN a.title ~* %s ELSE FALSE END', (likes, pattern)
@@ -3971,14 +4063,26 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
         context += ' AND a.title !~* %s'
         context_values += ('|'.join(exclusions),)
     if len(terms) > 1 and all(required for _, required in terms.values()):
+        scans = {word: title_scan_check(word, pattern) for word, (pattern, _) in terms.items()}
+        anchor = min(scans, key=lambda word: (scans[word][0] == 'a.title ~* %s', word == '실적',
+                                              word not in params['keywords']))
+        title_scan, title_scan_values = scans[anchor]
+        if title_scan != 'a.title ~* %s' or '실적' in terms:
+            remaining_checks = ' AND '.join('a.title ~* %s' for word in terms if word != anchor)
+            # 나머지 관점과 제외 조건은 진입 대상과 일치한 제목에만 적용한다.
+            title_checks = f'CASE WHEN {title_scan} THEN ({remaining_checks}{context}) ELSE FALSE END'
+            title_values = (*title_scan_values, *(pattern for word, (pattern, _) in terms.items() if word != anchor))
+            return (f'SELECT a.id, true AS title_core FROM articles a WHERE {title_checks} {conditions}',
+                    (*title_values, *context_values, *scope))
+        title_values = tuple(pattern for pattern, _ in terms.values())
         title_checks = ' AND '.join('a.title ~* %s' for _ in terms)
         return (f'SELECT a.id, true AS title_core FROM articles a WHERE {title_checks} {conditions} {context}',
-                (*(pattern for pattern, _ in terms.values()), *scope, *context_values))
+                (*title_values, *scope, *context_values))
     # 제목은 진입 키워드 하나로 조회하고 나머지 공백 무시 비교는 후보 기사에만 적용한다.
     anchor, (anchor_pattern, title_required) = min(
-        terms.items(), key=lambda item: not item[1][1] and item[0] not in params['keywords'])
-    source_scope, source_scope_values = article_filter(params, correlated_publisher=True, dedupe=False)
+        terms.items(), key=lambda item: (item[0] == '실적', not item[1][1], item[0] not in params['keywords']))
     title_scan, title_scan_values = title_scan_check(anchor, anchor_pattern)
+    source_scope, source_scope_values = article_filter(params, correlated_publisher=True, dedupe=False)
     if len(terms) == 1:
         # 제목과 키워드의 일치 여부는 각 조회에서 이미 확인하므로 합친 뒤 다시 검사하지 않는다.
         source = f'SELECT a.id, true AS title_core FROM articles a WHERE {title_scan} {source_scope} {context}'
@@ -4006,7 +4110,7 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
     keyword_join, keyword_values = '', ()
     other_terms = {word: term for word, term in terms.items() if word != anchor}
     for word, (pattern, required) in other_terms.items():
-        if len(other_terms) == 1 and not required and not source_scope:
+        if len(other_terms) == 1 and not required and not source_scope and word != '실적':
             # 넓은 검색의 두 번째 키워드는 후보마다 인덱스를 탐색하지 않고 한 번에 조인한다.
             keyword_join = '''LEFT JOIN (
                 SELECT DISTINCT article_id FROM article_keywords WHERE keyword=ANY(%s::text[])
@@ -4045,6 +4149,22 @@ def find_core_articles(conn, params: dict, vector: str | None, terms: dict) -> d
         return {}
     sql, values = core_article_query(params, vector, terms)
     return {row['id']: row['title_core'] for row in conn.execute(sql, values).fetchall()}
+
+
+def prefer_named_core_articles(conn, params: dict, core: dict[int, bool], terms: dict) -> dict[int, bool]:
+    """짧은 대상 질의는 이름이 제목에 나온 핵심 기사를 먼저 확정한다."""
+    for _, word, named in question_nouns(params['q']):
+        word = canonical_keyword(word)
+        if word in terms and (named or word in ENTITY_ALIASES or word in COMPANY_ALIASES):
+            pattern, title_required = terms[word]
+            if title_required:
+                return core
+            direct = {row['id']: core[row['id']] for row in conn.execute("""
+                SELECT a.id FROM articles a WHERE a.id=ANY(%s::bigint[]) AND a.title ~* %s
+            """, (sorted(core), pattern)).fetchall()}
+            # 제목에서 못 찾으면 정확한 기사 키워드·별칭으로 판정한 핵심 결과를 유지한다.
+            return direct or core
+    return core
 
 
 def can_share_core_keyword_candidates(params: dict, terms: dict) -> bool:
@@ -4126,9 +4246,12 @@ def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, cor
         source, values = (keyword_source(params["keywords"]) if candidate_ids is None
                           else ("SELECT article_id FROM unnest(%s::bigint[]) c(article_id)", (candidate_ids,)))
         score = "NULL::double precision"
-        if national_team_sports(params.get('q', ''), params['keywords']):
-            context_flag, select_values = required_title_flag(params)
+        context_flag, select_values = required_title_flag(params)
+        if context_flag:
             extra = f', COALESCE({context_flag}, FALSE) AS person_context_match'
+        if category_sql:
+            extra += f', {category_sql} AS {category_column}'
+            select_values += category_values
     elif params["mode"] == "combined":
         # OFFSET 0과 MATERIALIZED로 후보 ID의 PK 조회를 먼저 확정한다.
         # 외부 CTE의 거리 정렬에는 HNSW를 사용할 수 없어 후보 전체의 정확 거리다.
@@ -4910,6 +5033,25 @@ def passes_result_filter(row: dict, min_cos: float, *, use_context_penalty: bool
     return score >= max(-1., min_cos - (TITLE_MATCH_COS_MARGIN if named else 0))
 
 
+def search_stage(conn, params, incomplete, stage, operation, fallback, *, limit_ms=10000, reserve_ms=0):
+    deadline = params.get('_search_deadline')
+    if deadline is None:
+        return operation()
+    budget = min(limit_ms, int((deadline - perf_counter()) * 1000) - reserve_ms)
+    if budget > 0:
+        try:
+            with conn.transaction():
+                # statement_timeout으로 중단된 단계만 savepoint까지 되돌린다.
+                conn.execute("SELECT set_config('statement_timeout', %s, true)", (str(budget),))
+                result = operation()
+                conn.execute("SET LOCAL statement_timeout = '10s'")
+            return result
+        except psycopg.errors.QueryCanceled:
+            logger.warning('검색 SQL 시간 초과 단계: %s', stage)
+    incomplete.append(stage)
+    return fallback
+
+
 def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *, count_only: bool = False,
                sort: str | None = None, cover_months: bool = False, stats_mode: str = 'full') -> dict:
     conditions, filter_values = article_filter(params)
@@ -4920,15 +5062,28 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
     candidate_ids = None
     keyword_count = None
     timings = {}
+    incomplete = []
+
+    def load_rows(stage, sql, values, *, limit_ms=10000, reserve_ms=1100):
+        return search_stage(conn, params, incomplete, stage, lambda: conn.execute(sql, values).fetchall(), [],
+                            limit_ms=limit_ms, reserve_ms=reserve_ms)
+
     started = perf_counter()
     terms = core_terms(params) if params['mode'] != 'digest' else {}
     if not (timeline or count_only or stats_mode == 'only') and can_share_core_keyword_candidates(params, terms):
         sql, values = core_article_query(params, vector, terms, share_keyword_candidates=True)
-        matches = conn.execute(sql, values).fetchall()
+        matches = load_rows('core', sql, values, limit_ms=5200)
         core = {row['id']: row['title_core'] for row in matches if row['title_core'] is not None}
-        candidate_ids = [row['id'] for row in matches]
+        if not incomplete:
+            candidate_ids = [row['id'] for row in matches]
     else:
-        core = find_core_articles(conn, params, vector, terms)
+        core = search_stage(conn, params, incomplete, 'core', lambda: find_core_articles(conn, params, vector, terms),
+                            {}, limit_ms=5200, reserve_ms=1400)
+    if (core and len(terms) == 2 and params.get('required_terms') and not all(core.values())
+            and not (params.get('excluded_categories') or params.get('target_category') or required_title_flag(params)[0])):
+        core = search_stage(conn, params, incomplete, 'subject_titles',
+                            lambda: prefer_named_core_articles(conn, params, core, terms),
+                            core, limit_ms=1000, reserve_ms=1400)
     timings['core_ms'] = (perf_counter() - started) * 1000
     if stats_mode == 'only' and (core or params['mode'] == 'digest'):
         started = perf_counter()
@@ -4936,13 +5091,19 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         timings['monthly_ms'] = (perf_counter() - started) * 1000
         return {'stats': stats, 'timings': timings}
     started = perf_counter()
-    compound = compound_related_terms(conn, params, terms) if not core else {}
-    lexical = related_article_ids(conn, params, compound or related_terms(params, terms)) if terms and not core else []
+    compound, lexical = {}, []
+    if terms and not core:
+        compound = search_stage(conn, params, incomplete, 'compound',
+                                lambda: compound_related_terms(conn, params, terms), {}, limit_ms=1000, reserve_ms=1400)
+        lexical = search_stage(conn, params, incomplete, 'related',
+                               lambda: related_article_ids(conn, params, compound or related_terms(params, terms)),
+                               [], limit_ms=3700, reserve_ms=1400)
     timings['lexical_ms'] = (perf_counter() - started) * 1000
     started = perf_counter()
     if params["keywords"]:
         if candidate_ids is None:
-            candidate_ids = keyword_candidate_ids(conn, params)
+            candidate_ids = search_stage(conn, params, incomplete, 'keywords',
+                                         lambda: keyword_candidate_ids(conn, params), [], limit_ms=3500, reserve_ms=1400)
         keyword_count = len(candidate_ids)
         candidate_ids = list(dict.fromkeys((*candidate_ids, *core)))
     timings['keyword_candidates_ms'] = (perf_counter() - started) * 1000
@@ -4953,19 +5114,19 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
     focus = topic_title_focus(params['q'])
     if params['mode'] == 'topic' and focus:
         subject, context, _, detail = focus
-        focused_ids = [row['id'] for row in conn.execute(f'''
+        focused_ids = [row['id'] for row in load_rows('focused', f'''
             SELECT a.id FROM articles a WHERE a.title ~* %s AND a.title ~* %s {conditions}
             ORDER BY (a.title ~* %s) DESC, a.published_date DESC NULLS LAST, a.id DESC LIMIT %s
-        ''', (subject, context, *filter_values, detail, VECTOR_CANDIDATES)).fetchall()]
+        ''', (subject, context, *filter_values, detail, VECTOR_CANDIDATES), limit_ms=2800)]
         if focused_ids:
             candidate_ids = focused_ids
             ranking_params = {**params, 'mode': 'combined'}
     if params['mode'] == 'topic' and (alias := params.get('web_alias')):
         pattern = title_entity_pattern((alias['term'], alias['canonical']))
-        exact_ids = [row['id'] for row in conn.execute(f'''
+        exact_ids = [row['id'] for row in load_rows('alias', f'''
             SELECT a.id FROM articles a WHERE a.title ~* %s {conditions}
             ORDER BY a.published_date DESC NULLS LAST, a.id DESC LIMIT %s
-        ''', (pattern, *filter_values, VECTOR_CANDIDATES)).fetchall()]
+        ''', (pattern, *filter_values, VECTOR_CANDIDATES), limit_ms=2800)]
         if exact_ids:
             exact_alias_match = True
             candidate_ids = exact_ids
@@ -4983,23 +5144,29 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
             else:
                 semantic_started = perf_counter()
                 sql, values = candidate_query(params, vector)
-                candidate_ids = [row['id'] for row in conn.execute(sql, values).fetchall()]
+                candidate_ids = [row['id'] for row in load_rows('semantic', sql, values, limit_ms=3300)]
                 timings['semantic_candidates_ms'] += (perf_counter() - semantic_started) * 1000
         candidate_ids = list(dict.fromkeys((*candidate_ids, *core)))
         ranking_params = {**params, 'mode': 'combined'}
     sql, values = candidate_query(ranking_params, vector, candidate_ids, core=core, lexical=bool(lexical or compound),
                                   partial_terms=compound or None)
     ranking_started = perf_counter()
-    rows = conn.execute(sql, values).fetchall()
+    rows = load_rows('ranking', sql, values, limit_ms=5100, reserve_ms=1500)
+    if 'ranking' in incomplete and (core or lexical):
+        # 순위 계산이 중단되어도 검증된 일치 후보는 최근 기사 순으로 반환한다.
+        ids = sorted(core or lexical, key=lambda article_id: (core.get(article_id, False), article_id),
+                     reverse=True)[:VECTOR_CANDIDATES * 3]
+        sql, values = candidate_query({**params, 'mode': 'keyword'}, None, ids, partial_terms=compound or None)
+        rows = load_rows('lexical_ranking', sql, values, limit_ms=900, reserve_ms=650)
     timings['ranking_ms'] = (perf_counter() - ranking_started) * 1000
     if (not compound and vector and params['mode'] in ('topic', 'combined')
             and (('required_terms' in params and core)
-                 or (ranking_params['mode'] == 'combined' and not core and len(lexical) < 20))
+                 or (ranking_params['mode'] == 'combined' and not core and len(lexical) < 20 and 'related' not in incomplete))
             and not (sports or params.get('target_category') or params.get('excluded_categories'))):
         semantic_started = perf_counter()
         sql, values = candidate_query({**params, 'mode': 'topic'}, vector)
         existing = {row['id'] for row in rows}
-        rows.extend(row for row in conn.execute(sql, values).fetchall() if row['id'] not in existing)
+        rows.extend(row for row in load_rows('semantic', sql, values, limit_ms=3300) if row['id'] not in existing)
         timings['semantic_candidates_ms'] += (perf_counter() - semantic_started) * 1000
     for row in rows:
         row['tier'] = 'core' if row['id'] in core or params['mode'] == 'digest' else 'related'
@@ -5011,7 +5178,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
     min_cos = result_min_cos()
     if params.get('target_category') and params['mode'] == 'topic':
         for row in rows:
-            if row.get('rank_score') is None:
+            if row.get('rank_score') is None and row['score'] is not None:
                 row['rank_score'] = row['score'] - CATEGORY_RANK_PENALTY * row['category_mismatch']
     if vector:
         for row in rows:
@@ -5054,7 +5221,6 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
     events = fold_events(result_rows, params["mode"])
     if count_only:
         return {'event_count': min(len(events), params['limit'])}
-    started = perf_counter()
     absence = date_window_absence(params, terms) if not core and not result_rows and stats_mode != 'only' else {}
     related_ids = None
     if not core and (lexical or result_rows) and params['mode'] != 'digest':
@@ -5067,23 +5233,28 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
     monthly_started = perf_counter()
     stats = None
     monthly = []
+    timings['stats_ms'] = 0.0
     if stats_mode != 'deferred':
         stats_params, stats_core, stats_terms, stats_options = stats_plan
         stats = collect_core_stats(conn, stats_params, stats_core, stats_terms, **stats_options,
                                    **({'cover_months': True} if cover_months else {}))
+        timings['stats_ms'] = (perf_counter() - monthly_started) * 1000
         monthly_candidates = stats.pop('monthly_event_candidates', [])
         if monthly_selection:
             monthly = stats['monthly']
-    elif monthly_selection and len(events) > params['limit']:
-        monthly = monthly_counts_for_selection(conn, related_ids if related_ids is not None else core)
+    elif monthly_selection and any(sum(event['tier'] == tier for event in events) > params['limit']
+                                   for tier in ('core', 'related')):
+        # 표시 한도를 넘는 등급이 있을 때만 사건 배분용 월별 건수를 읽는다.
+        monthly = search_stage(conn, params, incomplete, 'monthly',
+                               lambda: monthly_counts_for_selection(conn, related_ids if related_ids is not None else core),
+                               [], limit_ms=2000, reserve_ms=1100)
     timings['monthly_ms'] = (perf_counter() - monthly_started) * 1000
-    timings['stats_ms'] = timings['core_ms'] + timings['lexical_ms'] + (perf_counter() - started) * 1000
     if stats_mode == 'only':
         return {'stats': stats, 'timings': timings}
     started = perf_counter()
     group_ids = [e["group_id"] for e in events if e["grouped"]]
     # 전체 article_groups를 집계하지 않고 반환할 사건만 group_id 인덱스로 일괄 조회.
-    summaries = conn.execute(f"""
+    summaries = load_rows('groups', f"""
         SELECT wanted.group_id, summary.* FROM unnest(%s::bigint[]) AS wanted(group_id)
         CROSS JOIN LATERAL (
             SELECT count(*) AS article_count, max(g.summary) AS summary,
@@ -5096,7 +5267,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
             LEFT JOIN article_sources s ON s.article_id=a.id
             WHERE g.group_id=wanted.group_id {conditions}
         ) summary
-    """, (group_ids, *filter_values)).fetchall() if group_ids else []
+    """, (group_ids, *filter_values), limit_ms=2000, reserve_ms=800) if group_ids else []
     timings['group_lookup_ms'] = (perf_counter() - started) * 1000
     by_group = {s["group_id"]: s for s in summaries}
     for event in events:
@@ -5137,13 +5308,21 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
                  {m["id"] for e in events for m in e["matches"]} |
                  {row["id"] for row in excluded_rows + other_rows} |
                  {event["representative_id"] for event in monthly_candidates})
-    details = conn.execute(f"""
+    details = load_rows('details', f"""
         SELECT a.id, a.title, a.published_date, a.url, s.publisher, {article_evidence_column()},
                ARRAY(SELECT DISTINCT ({NORMALIZED_MAJOR_SQL}) || COALESCE(' > ' || NULLIF(btrim(c.minor), ''), '')
                      FROM article_categories c WHERE c.article_id=a.id ORDER BY 1) AS categories
         FROM articles a LEFT JOIN article_sources s ON s.article_id=a.id
         WHERE a.id=ANY(%s::bigint[])
-    """, (ids,)).fetchall() if ids else []
+    """, (ids,), limit_ms=2400, reserve_ms=650) if ids else []
+    if 'details' in incomplete:
+        details = load_rows('basic_details', """
+            SELECT a.id, a.title, a.published_date, a.url, s.publisher, ARRAY[]::text[] AS categories
+            FROM articles a LEFT JOIN article_sources s ON s.article_id=a.id
+            WHERE a.id=ANY(%s::bigint[])
+        """, (ids,), limit_ms=600, reserve_ms=50)
+        if not details:
+            return {**empty_search_result('응답 시간 제한'), 'timings': timings, 'incomplete': incomplete}
     supporting = params.get('supporting_terms', [])
     for article in details:
         basis = 'date_scope' if params['mode'] == 'digest' else 'required_terms' if article['id'] in core else 'semantic'
@@ -5168,7 +5347,8 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         })
     if not timeline:
         event_articles_started = perf_counter()
-        reports = event_articles(conn, events, params, vector)
+        reports = search_stage(conn, params, incomplete, 'reports',
+                               lambda: event_articles(conn, events, params, vector), {}, limit_ms=2400)
         timings['event_articles_ms'] = (perf_counter() - event_articles_started) * 1000
         for event in events:
             event['articles'] = reports.get((event['grouped'], event['group_id'])) or event['matches']
@@ -5193,6 +5373,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
             article['relevance_score'] = search_relevance(article)
     timings["details_ms"] = (perf_counter() - started) * 1000
     return {"events": primary, "related_events": related,
+            **({'incomplete': incomplete} if incomplete else {}),
             **({'monthly_event_selection': True} if timeline and monthly_selection else {}),
             **({'timeline_month_candidates': month_candidates} if cover_months else {}),
             "candidate_count": len(rows), "excluded_candidate_count": len(rows) - similarity_count,
@@ -5241,9 +5422,16 @@ def person_result_branches(conn, params: dict) -> list[dict]:
 
 
 def search_snapshot_results(conn, params, vector, *, timeline, sort, cover_months, include_followups, stats_mode):
-    if coverage := missing_article_coverage(conn, params):
+    incomplete = []
+    scope, _ = article_filter(params, dedupe=False)
+    coverage = search_stage(conn, params, incomplete, 'coverage', lambda: missing_article_coverage(conn, params),
+                            None, limit_ms=1100, reserve_ms=1800) if scope else None
+    if coverage:
         result = {**empty_search_result('지정 발행일·언론사 조건'), 'data_absence': coverage,
-                  **article_coverage_notice(conn, params)}
+                  **search_stage(conn, params, incomplete, 'coverage_notice',
+                                 lambda: article_coverage_notice(conn, params), {}, limit_ms=1100)}
+        if incomplete:
+            result['incomplete'] = incomplete
         if aspects := stats_aspects(params):
             result['stats']['aspects'] = list(aspects)
         return result
@@ -5259,8 +5447,13 @@ def search_snapshot_results(conn, params, vector, *, timeline, sort, cover_month
             with conn.transaction():
                 occupied = {article['id'] for field in ('excluded_articles', 'other_articles')
                             for article in result.get(field, [])}
-                followups = event_followups(conn, events, params, vector=vector, occupied_ids=occupied)
+                followups = search_stage(conn, params, incomplete, 'followups',
+                                         lambda: event_followups(conn, events, params, vector=vector,
+                                                                 occupied_ids=occupied),
+                                         None, limit_ms=5500, reserve_ms=150)
         except psycopg.Error:
+            followups = None
+        if followups is None:
             result['followups_error'] = '후속 기사를 불러오지 못했습니다.'
         else:
             for event in events:
@@ -5276,6 +5469,8 @@ def search_snapshot_results(conn, params, vector, *, timeline, sort, cover_month
         else:
             if branches:
                 result['person_branches'] = branches
+    if incomplete:
+        result['incomplete'] = [*incomplete, *result.get('incomplete', [])]
     return result
 
 
@@ -5323,7 +5518,9 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
                                                              'term_source', 'target_category') if key in converted}
         if term_partition is not None:
             source = params['q'] or ' '.join(params['keywords'])
-            people = term_partition.get('person_names', ())
+            people = [name for name in term_partition.get('person_names', ()) if not is_non_person_entity(name)]
+            if 'person_names' in term_partition:
+                term_partition = {**term_partition, 'person_names': people}
             if 'supporting_terms' in term_partition:
                 supporting = dict.fromkeys(' '.join(QUERY_ACTION_FILLER.sub(' ', word).split())
                                            for word in term_partition['supporting_terms'])
@@ -5401,15 +5598,23 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
                         vector = query_embedding(params["q"]) if params["q"] and params['mode'] != 'digest' else None
                         embedding_ms = (perf_counter() - embedding_start) * 1000
                         duplicates_start = perf_counter()
-                        scoped = with_article_duplicates(conn, search_params, unbounded=include_followups,
-                                                         reuse_snapshot=True, snapshot_key=duplicate_key)
+                        early_incomplete = []
+                        if 'conversion' in metadata and stats_mode == 'deferred' and not timeline:
+                            search_params = {**search_params, '_search_deadline': start + 14.7}
+                        scoped = search_stage(
+                            conn, search_params, early_incomplete, 'duplicates',
+                            lambda: with_article_duplicates(conn, search_params, unbounded=include_followups,
+                                                            reuse_snapshot=True, snapshot_key=duplicate_key),
+                            search_params, reserve_ms=3650)
                         duplicates_ms = (perf_counter() - duplicates_start) * 1000
                         result = search_snapshot_results(
                             conn, scoped, vector, timeline=timeline, sort=sort, cover_months=cover_months,
                             include_followups=include_followups, stats_mode=stats_mode)
+                        if early_incomplete:
+                            result['incomplete'] = [*early_incomplete, *result.get('incomplete', [])]
                     stats_plan = result.pop('_stats_plan', None)
                     branch_failed = result.pop('_branch_failed', False)
-                    if use_cache and not branch_failed and 'followups_error' not in result:
+                    if use_cache and not branch_failed and 'followups_error' not in result and 'incomplete' not in result:
                         cache_search_result((*cache_key, stats_mode), result, stats_plan)
         result["timings"].update(embedding_ms=embedding_ms, connection_ms=connection_ms,
                                  duplicates_ms=duplicates_ms, conversion_ms=conversion_ms, context_ms=context_ms,

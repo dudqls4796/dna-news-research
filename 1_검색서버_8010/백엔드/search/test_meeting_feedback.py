@@ -526,6 +526,7 @@ def test_dismissal_is_required_with_the_person_even_when_demoted_by_model(conver
     assert not re.search(terms['이승엽'][0], '이승엽 절친 일본 요미우리 아베 감독 경질 위기')
 
 
+@pytest.mark.parametrize('search_keyword', ['이승엽', '경질'])
 @pytest.mark.parametrize(('title', 'keywords', 'expected'), [
     ('요미우리 아베 감독 경질 위기', ['이승엽', '경질'], ['경질']),
     ('이승엽 감독의 경기 소감', ['경질'], ['이승엽']),
@@ -534,12 +535,13 @@ def test_dismissal_is_required_with_the_person_even_when_demoted_by_model(conver
     ('경질된 이승엽 전 감독, 선수단에 작별 인사', [], ['이승엽', '경질']),
     ('이승엽 감독 경질 발표', [], ['이승엽', '경질']),
 ])
-def test_person_aspect_core_requires_evidence_in_one_title(title, keywords, expected):
-    params = {**engine.validate_params({'keywords': '이승엽', 'q': '이승엽 감독 경질'}),
+def test_person_aspect_core_requires_evidence_in_one_title(title, keywords, expected, search_keyword):
+    params = {**engine.validate_params({'keywords': search_keyword, 'q': '이승엽 감독 경질'}),
               'person_names': ['이승엽'], 'required_terms': ['이승엽', '경질'], 'supporting_terms': ['감독']}
     terms = engine.core_terms(params)
     sql, values = engine.core_article_query(params, None, terms)
-    assert 'WHERE a.title ~* %s AND a.title ~* %s' in sql
+    assert 'WHERE CASE WHEN CASE WHEN a.title NOT LIKE %s' in sql
+    assert values == ('%이%승%엽%', terms['이승엽'][0], terms['경질'][0])
     assert 'article_keywords' not in sql and sql.count('%s') == len(values)
     evidence = engine.article_match_reason({'title': title, 'evidence_keywords': keywords}, terms, [])
     assert evidence['title'] == expected and evidence['keywords'] == []
@@ -553,8 +555,9 @@ def test_transfer_core_exclusion_only_applies_to_the_persons_successor(convert_w
     terms = engine.core_terms(params)
     assert all(title_required for _, title_required in terms.values())
     sql, values = engine.core_article_query(params, None, terms)
-    assert 'WHERE a.title ~* %s AND a.title ~* %s' in sql and 'article_keywords' not in sql
-    assert 'a.title !~* %s' in sql
+    assert 'WHERE CASE WHEN CASE WHEN a.title NOT LIKE %s' in sql and 'article_keywords' not in sql
+    assert values[:-1] == ('%손%흥%민%', terms['손흥민'][0], terms['이적'][0])
+    assert 'THEN (a.title ~* %s AND a.title !~* %s) ELSE FALSE END' in sql
     exclusion = values[-1]
     for title in ('손흥민의 미국 이적 발표', 'LAFC, 손흥민 영입 발표', '손흥민이 새 팀과 계약'):
         assert all(re.search(pattern, title) for pattern, _ in terms.values())
@@ -1465,6 +1468,94 @@ def test_question_restores_subject_from_original_terms(question, subject, aspect
         for other in ('유튜브 먹통', '정부 시스템 먹통', '카카오뱅크 먹통'):
             evidence = engine.article_match_reason({'title': other, 'evidence_keywords': [subject]}, terms, [])
             assert evidence['title'] == ['먹통'] and evidence['keywords'] == []
+
+
+@pytest.mark.parametrize(('question', 'subject', 'aspect', 'title'), [
+    ('LG에너지솔루션 배터리', 'LG에너지솔루션', '배터리', 'LG엔솔, 배터리 기술 공개'),
+    ('국민연금 개혁', '국민연금', '개혁', '국민연금공단 개혁 논의'),
+    ('삼성 갤럭시', '삼성', '갤럭시', '삼성, 갤럭시 공개'),
+    ('토스 송금', '토스', '송금', '토스 송금 기능 확대'),
+    ('구글 반독점', '구글', '반독점', '구글, 반독점 소송'),
+    ('트럼프 관세', '트럼프', '관세', '트럼프, 관세 발표'),
+    ('기아 전기차', '기아', '전기차', '기아 전기차 출시'),
+    ('포스코 철강', '포스코', '철강', '포스코 철강 투자'),
+    ('카카오뱅크 대출', '카카오뱅크', '대출', '카뱅 대출 확대'),
+    ('KT 요금제', 'KT', '요금제', 'KT, 요금제 출시'),
+    ('솔라랩 배터리', '솔라랩', '배터리', '솔라랩 배터리 공개'),
+])
+def test_question_recovers_unlisted_subject_and_uses_alias_evidence(question, subject, aspect, title):
+    params = {'keywords': [aspect], 'q': question}
+    raw = {'required_terms': [aspect], 'supporting_terms': [subject], 'subject_names': []}
+    partition = engine.question_term_partition(raw, params, question)
+    assert set(partition['required_terms']) == {subject, aspect}
+    terms = engine.core_terms({**params, **partition})
+    assert set(engine.article_match_reason({'title': title}, terms, [])['title']) == set(terms) == {subject, aspect}
+    unrelated = engine.article_match_reason({'title': f'미국, {aspect} 소식'}, terms, [])
+    assert subject not in unrelated['title']
+
+
+@pytest.mark.parametrize(('ask', 'required', 'supporting', 'model_terms'), [
+    ('테슬라 주가가 왜 떨어졌어?', ['테슬라', '주가'], ['하락'], ['테슬라', '주가가', '하락']),
+    ('요즘 쿠팡 분위기는 어때?', ['쿠팡'], ['분위기'], ['분위기는', '쿠팡']),
+    ('기아가 전기차를 공개했어?', ['기아', '전기차'], [], ['기아가', '전기차를']),
+])
+def test_question_keeps_noun_stems_and_uses_inferred_words_only_for_ranking(
+        convert_with_model, ask, required, supporting, model_terms):
+    result = convert_with_model(ask, keywords=model_terms, required_terms=model_terms, supporting_terms=[])
+    assert result['required_terms'] == required
+    assert result['supporting_terms'] == supporting
+    assert list(engine.core_terms(result)) == required
+
+
+@pytest.mark.parametrize('title_ids', [[2], []])
+def test_named_core_prefers_title_evidence_but_retains_exact_keyword_fallback(title_ids):
+    params = {'q': '반독점 구글', 'keywords': ['반독점'], 'required_terms': ['반독점', '구글']}
+    terms = engine.core_terms(params)
+    conn = Mock(**{'execute.return_value.fetchall.return_value': [{'id': article_id} for article_id in title_ids]})
+    core = {1: False, 2: True} if title_ids else {1: False, 2: False}
+
+    result = engine.prefer_named_core_articles(conn, params, core, terms)
+
+    assert result == ({2: True} if title_ids else core)
+    assert conn.execute.call_args.args[1] == ([1, 2], terms['구글'][0])
+
+
+@pytest.mark.parametrize('subject', ['이마트', '롯데마트', '카카오'])
+def test_earnings_core_query_looks_up_company_before_broad_aspect(subject):
+    params = engine.validate_params({'q': f'{subject} 실적', 'keywords': ['실적']})
+    terms = engine.core_terms(params)
+    sql, values = engine.core_article_query(params, None, terms)
+    assert sql.count('%s') == len(values)
+    assert terms[subject][0] in values[:2]
+    assert 'second_term' not in sql
+    assert 'k.article_id=a.id' in sql
+    assert engine.core_keyword_forms('실적') in values
+    # 이전에 저장된 분할에서 상호가 인명으로 표시돼도 같은 SQL을 사용한다.
+    params['person_names'] = [subject]
+    corrected = engine.core_terms(params)
+    assert corrected == terms
+    assert engine.core_article_query(params, None, corrected) == (sql, values)
+
+
+@pytest.mark.parametrize(('name', 'aspect'), [('테슬라', '주가'), ('카카오', '먹통'), ('한전', '실적'),
+                                            ('카뱅', '대출'), ('NVIDIA', '실적')])
+def test_company_is_removed_from_people_without_losing_required_subject(convert_with_model, name, aspect):
+    result = convert_with_model(f'{name} {aspect}', keywords=[name], required_terms=[name, aspect],
+                                supporting_terms=[], subject_names=[name], person_names=[name])
+    subject = engine.canonical_keyword(name)
+    assert result['person_names'] == []
+    assert set(result['required_terms']) == {subject, aspect}
+
+
+@pytest.mark.parametrize('aspect', ['실적', '주가'])
+def test_title_only_core_checks_aspect_after_matching_anchor(aspect):
+    params = engine.validate_params({'q': f'김민수 {aspect}', 'keywords': ['김민수']})
+    params['person_names'] = ['김민수']
+    terms = engine.core_terms(params)
+    sql, values = engine.core_article_query(params, None, terms)
+    assert all(title_only for _, title_only in terms.values())
+    assert 'CASE WHEN CASE WHEN a.title' in sql and 'THEN (a.title ~* %s) ELSE FALSE END' in sql
+    assert sql.count('%s') == len(values) and values == ('%김%민%수%', terms['김민수'][0], terms[aspect][0])
 
 
 def test_split_controls_query_evidence_and_core_ranking():

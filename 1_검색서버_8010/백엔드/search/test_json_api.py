@@ -2,8 +2,9 @@
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import date
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -309,6 +310,52 @@ def readonly_search_connection(monkeypatch):
     return connection
 
 
+def test_resolved_search_removes_stale_company_person_name(client, monkeypatch, readonly_search_connection):
+    def snapshot(conn, params, vector, **options):
+        assert options['stats_mode'] == 'deferred'
+        terms = engine.core_terms(params)
+        assert params['person_names'] == []
+        assert all(not title_required for _, title_required in terms.values())
+        return engine.empty_search_result('정상 처리')
+
+    monkeypatch.setattr(engine, 'search_snapshot_results', snapshot)
+    partition = {'required_terms': ['테슬라', '주가'], 'supporting_terms': ['하락'],
+                 'person_names': ['테슬라'], 'term_source': 'model'}
+    response = client.get('/api/search', params={
+        'ask': '테슬라 주가가 왜 떨어졌어?', 'q': '테슬라 주가 하락 원인', 'kw': '테슬라',
+        'resolved': 1, 'term_partition': json.dumps(partition), 'followups': 1, 'stats': 0,
+    })
+    assert response.status_code == 200
+    assert response.json()['term_partition'] == {**partition, 'person_names': []}
+
+
+@pytest.mark.parametrize('core_ids', [{1}, {1, 2}])
+def test_deferred_keyword_search_reads_monthly_counts_only_to_limit_a_tier(monkeypatch, core_ids):
+    params = engine.validate_params({'keywords': ['반도체'], 'limit': 1})
+    articles = [{'id': ident, 'title': f'반도체 기사 {ident}', 'publisher': '동아일보',
+                 'published_date': f'2026-10-0{ident}'} for ident in (1, 2)]
+    candidates = [{**article, 'group_id': None, 'score': None, 'partial_match': True} for article in articles]
+    conn = Mock()
+    conn.execute.side_effect = [Mock(**{'fetchall.return_value': rows}) for rows in (candidates, articles)]
+    monkeypatch.setattr(engine, 'find_core_articles', lambda *_: dict.fromkeys(core_ids, True))
+    monkeypatch.setattr(engine, 'keyword_candidate_ids', lambda *_: [1, 2])
+    monkeypatch.setattr(engine, 'event_articles', lambda *_: {})
+    monthly = Mock(return_value=[])
+    collect = Mock()
+    monkeypatch.setattr(engine, 'monthly_counts_for_selection', monthly)
+    monkeypatch.setattr(engine, 'collect_core_stats', collect)
+
+    result = engine._search_db(conn, params, None, stats_mode='deferred')
+
+    assert 'stats' not in result and result['timings']['stats_ms'] == 0
+    assert len(result['events']) == 1 and len(result['related_events']) == 2 - len(core_ids)
+    collect.assert_not_called()
+    if len(core_ids) > params['limit']:
+        monthly.assert_called_once_with(conn, dict.fromkeys(core_ids, True))
+    else:
+        monthly.assert_not_called()
+
+
 @pytest.mark.parametrize(('query', 'raw_terms', 'required', 'supporting', 'period'), [
     ('요즘 반도체 업황이 어때?', ['요즘', '업황이'], '반도체', ['업황'], (None, None)),
     ('다음 달 누리호', ['다음 달', '다음', '달'], '누리호', [], (None, None)),
@@ -395,6 +442,78 @@ def test_search_logs_original_exception_without_exposing_it(client, monkeypatch,
     assert response.json() == {'error': '검색 실패: 로컬 모델 캐시·CUDA·DB 연결·읽기 권한을 확인하세요.'}
     assert any(record.name == engine.__name__ and record.exc_info and record.exc_info[1] is error
                for record in caplog.records)
+
+
+@pytest.mark.parametrize('slow_stage', ['core', 'related', 'semantic', 'ranking', 'coverage', 'details', 'followups'])
+def test_ask_returns_available_events_after_a_subquery_timeout(client, monkeypatch, slow_stage):
+    query_error = engine.psycopg.errors.QueryCanceled
+    rollbacks = []
+    article = {'id': 1, 'title': '이마트 매출 증가', 'published_date': '2026-11-30', 'publisher': '동아일보'}
+    candidate = {**article, 'group_id': None, 'score': .98, 'partial_match': True}
+
+    @contextmanager
+    def transaction():
+        try:
+            yield
+        except query_error:
+            rollbacks.append(True)
+            raise
+
+    def execute(sql, _values=None):
+        if sql == slow_stage or (slow_stage == 'details' and 'AS evidence_keywords' in sql):
+            raise query_error()
+        rows = []
+        if sql == 'ranking':
+            rows = [candidate.copy()]
+        elif sql == 'lexical_ranking':
+            rows = [{**candidate, 'score': None, 'category_mismatch': False}]
+        elif 'WHERE a.id=ANY' in sql:
+            rows = [article.copy()]
+        return Mock(**{'fetchall.return_value': rows, 'fetchone.return_value': {'transaction_read_only': 'on'}})
+
+    def candidates(params, *_args, **kwargs):
+        if params['mode'] == 'keyword':
+            return 'lexical_ranking', ()
+        stage = 'ranking' if kwargs else 'semantic'
+        return stage, ()
+
+    conn = Mock(execute=Mock(side_effect=execute))
+    conn.transaction.side_effect = transaction
+    monkeypatch.setattr(engine.psycopg, 'connect', lambda **_: nullcontext(conn))
+    monkeypatch.setattr(engine, 'connection_options', lambda _: {})
+    monkeypatch.setattr(engine, 'article_data_snapshot', lambda _: (None, None))
+    monkeypatch.setattr(engine, 'with_article_duplicates', lambda _, params, **__: params)
+    monkeypatch.setattr(engine, 'missing_article_coverage', Mock(side_effect=query_error if slow_stage == 'coverage' else None,
+                                                               return_value=None))
+    monkeypatch.setattr(engine, 'convert_question', lambda _: {
+        'keywords': ['이마트'], 'q': '이마트 실적', 'required_terms': ['이마트', '실적'], 'supporting_terms': [],
+        **({'keywords': [], 'target_category': '경제'} if slow_stage == 'ranking' else {}),
+        **({'date_from': '2026-11-01'} if slow_stage == 'coverage' else {}),
+    })
+    monkeypatch.setattr(engine, 'query_embedding', lambda _: '[1]')
+    monkeypatch.setattr(engine, 'find_core_articles', Mock(
+        side_effect=query_error if slow_stage == 'core' else None,
+        return_value={} if slow_stage in {'core', 'related'} else {1: True},
+    ))
+    monkeypatch.setattr(engine, 'related_article_ids', Mock(
+        side_effect=query_error if slow_stage == 'related' else None, return_value=[1],
+    ))
+    monkeypatch.setattr(engine, 'keyword_candidate_ids', lambda *_: [1])
+    monkeypatch.setattr(engine, 'candidate_query', candidates)
+    monkeypatch.setattr(engine, 'event_articles', lambda *_: {})
+    monkeypatch.setattr(engine, 'event_followups', Mock(side_effect=query_error if slow_stage == 'followups' else None,
+                                                      return_value={}))
+
+    response = client.get('/api/search', params={'ask': '이마트 실적', 'followups': 1, 'stats': 0})
+    assert response.status_code == 200
+    data = response.json()
+    assert data['incomplete'] == [slow_stage]
+    assert 'stats' not in data and data['timings']['stats_ms'] == 0
+    assert rollbacks == [True]
+    events = data['related_events'] if slow_stage in {'core', 'related'} else data['events']
+    assert [event['representative']['title'] for event in events] == [article['title']]
+    if slow_stage == 'followups':
+        assert data['followups_error']
 
 
 def test_followups_use_current_read_only_search_and_keep_results_on_timeout(monkeypatch, news_result):
