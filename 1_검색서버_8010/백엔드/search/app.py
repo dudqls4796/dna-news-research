@@ -108,6 +108,7 @@ if (toolbar) {
         const filtering = Object.values(filters).some(Boolean);
         const shown = new Set();
         let count = 0;
+        let coreCount = 0;
         for (const card of cards) {
             const rows = Array.from(card.querySelectorAll('[data-csv]'));
             const matching = rows.filter(row => {
@@ -124,6 +125,7 @@ if (toolbar) {
                 row.dataset.date > latest ? row.dataset.date : latest, '') : card.dataset.originalLatest;
             if (card.hidden) continue;
             count++;
+            if (card.dataset.core === 'true') coreCount += matching.length;
             matching.forEach(row => shown.add(row.dataset.csv));
             const original = card.querySelector('.card-original');
             const heading = card.querySelector('.matched-heading');
@@ -143,7 +145,7 @@ if (toolbar) {
         const other = document.getElementById('other-results');
         if (other) other.hidden = filtering;
         const csv = document.getElementById('download-csv');
-        if (csv) csv.disabled = count === 0;
+        if (csv) csv.disabled = coreCount === 0;
     }
     function applyOrder() {
         results.append(...(order.value === 'latest' ? cards.slice().sort(dateOrder) : cards));
@@ -212,7 +214,7 @@ if (toolbar) {
         };
         const rows = [['날짜', '언론사', '제목', '링크', '유사도']];
         const seen = new Set();
-        for (const row of results.querySelectorAll('[data-csv]')) {
+        for (const row of results.querySelectorAll('[data-core="true"] [data-csv]')) {
             if (row.hidden) continue;
             const data = row.dataset;
             if (seen.has(data.csv)) continue;
@@ -406,13 +408,13 @@ def render_article_list(articles: list[dict], *, export: bool = False, after: da
     return f'<ol class="article-list">{"".join(rows)}</ol>'
 
 
-def render_card(event: dict, index: int) -> str:
+def render_card(event: dict, index: int, *, core: bool = True) -> str:
     rep = event["representative"]
     reports = unique_articles([*(event.get('articles') or event['matches']), rep])
     ranking = similarity_label(event['score'])
     latest = event.get('latest_match') or rep['published_date']
     latest_label = f' · 최신 일치 {esc(latest)}' if latest != rep['published_date'] else ''
-    return f'''<article class="card" data-rank="{index}" data-latest="{esc(latest)}"
+    return f'''<article class="card" data-core="{str(core).lower()}" data-rank="{index}" data-latest="{esc(latest)}"
 data-original-latest="{esc(latest)}" data-representative="{esc(rep.get('id', ''))}">
 <div class="card-original">
 <div class="eyebrow">{ranking.removeprefix(' · ')}</div>
@@ -801,7 +803,7 @@ def render_page(values: dict, result=None, error=None) -> str:
                    else "후보 상한 미적용")
             body += (f'<p class="hint">필수 키워드 일치 {result["keyword_candidate_count"]:,}건 · '
                      f'정확 거리 평가 {result["ranked_candidate_count"]:,}건 · {cap}</p>')
-        csv_button = '<button type="button" id="download-csv">CSV 다운로드</button>' if events else ''
+        csv_button = '<button type="button" id="download-csv">CSV 다운로드</button>' if result['events'] else ''
         body += f'''<div class="result-actions" id="result-actions" data-url="{esc(result_url({**values, 'sort': sort}))}" data-label="{esc(label)}">
 <label for="result-sort">정렬</label><select id="result-sort">
 <option value="similarity"{' selected' if sort == 'similarity' else ''}>{'주요 사건순' if digest else '유사도순'}</option>
@@ -818,7 +820,7 @@ def render_page(values: dict, result=None, error=None) -> str:
         if sort == 'latest':
             ranked.sort(key=lambda entry: (entry[1].get('tier') == 'core', entry[1].get('latest_match', '')),
                         reverse=True)
-        body += '<div id="results">' + "".join(render_card(e, i) for i, e in ranked) + '</div>'
+        body += '<div id="results">' + "".join(render_card(e, i, core=i <= len(result['events'])) for i, e in ranked) + '</div>'
         if data_absence:
             body += f'<div class="panel empty" role="status">{esc(data_absence)}</div>'
         elif not count and not no_context_match:

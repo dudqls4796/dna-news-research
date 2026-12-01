@@ -294,6 +294,7 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
     return [...new Set([...names, ...filters.within_publisher])].sort((a, b) => a.localeCompare(b, 'ko'))
   }, [allEvents, events, otherArticles, filters.within_publisher])
   const visibleArticles = uniqueArticles(rows.flatMap(event => [event.representative, ...event.articles]))
+  const exportArticles = uniqueArticles(core.flatMap(event => [event.representative, ...event.articles]))
   const updateFilter = (key, value) => onDisplayChange({ ...filters, [key]: value }, sort)
   const articleResult = monthView ? monthData : result
   const pending = monthView && !monthData && !monthView.error
@@ -311,7 +312,7 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
   function savePdf() {
     const { kw, q, publisher } = searchConditions(result.params)
     const { date_from: from, date_to: to } = scope || result.params
-    saveArticlesAsPdf(visibleArticles, {
+    saveArticlesAsPdf(exportArticles, {
       name: question || [q, kw].filter(Boolean).join(' '),
       heading: 'DNA 관련 기사',
       details: [
@@ -346,8 +347,9 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
       <div className="actions flex flex-wrap gap-1.5">
         <button type="button" className={outline} disabled={!saveable.length || actions.busy} aria-pressed={saveable.length > 0 && allSaved}
           onClick={() => allSaved ? actions.onRemoveMany(saveable) : actions.onSaveMany(saveable)}><Bookmark filled={saveable.length > 0 && allSaved} /> {saveable.length > 0 && allSaved ? '북마크 해제' : '북마크'}</button>
-        <button type="button" className={outline} disabled={!visibleArticles.length} onClick={() => { downloadArticles(visibleArticles); setNote(`표시된 기사 ${number(visibleArticles.length)}건을 CSV로 다운로드합니다.`) }}>↓ CSV</button>
-        <button type="button" className={outline} disabled={!visibleArticles.length} onClick={savePdf}>↓ PDF</button>
+        <button type="button" className={outline} disabled={!exportArticles.length} onClick={() => { downloadArticles(exportArticles); setNote(`핵심 결과 기사 ${number(exportArticles.length)}건을 CSV로 다운로드합니다.`) }}>↓ CSV</button>
+        <button type="button" className={outline} disabled={!exportArticles.length} onClick={savePdf}>↓ PDF</button>
+        <span className="self-center text-sm">저장 대상 {number(exportArticles.length)}건</span>
         <button type="button" className={outline} onClick={copyLink}>↗ 링크</button>
       </div></div>
     {actions.notice && <p className="notice" role="status">{actions.notice}</p>}

@@ -314,6 +314,22 @@ def test_full_reports_followups_and_csv_metadata():
     assert 'title="AI가 산정한 참고용 유사도' in card and '기사 본문' not in card + panel
 
 
+def test_csv_marks_only_core_cards_even_after_latest_sort():
+    article = dict(id=1, title='핵심', published_date='2026-01-01', publisher='언론사', categories=[])
+    event = dict(representative=article, matches=[article], score=.9,
+                 date_from='2026-01-01', date_to='2026-01-01', latest_match='2026-01-01')
+    related_article = dict(article, id=2, title='연관', published_date='2026-02-01')
+    related = dict(event, representative=related_article, matches=[related_article],
+                   latest_match='2026-02-01', tier='related')
+    result = dict(events=[event], related_events=[related], params=dict(mode='topic', keywords=[], q='주제'),
+                  candidate_count=2, elapsed_ms=1, result_min_cos=.85, timings={}, stats=dict(monthly=[], basis=''))
+    html = app.render_page({'sort': 'latest'}, result)
+    assert 'data-core="true" data-rank="1"' in html
+    assert 'data-core="false" data-rank="2"' in html
+    assert '[data-core="true"] [data-csv]' in html
+    assert 'id="download-csv"' not in app.render_page({}, dict(result, events=[]))
+
+
 def test_followup_gap_and_other_publishers_use_each_event_end_date():
     rep = dict(id=1, title='김도영 기사', publisher='동아일보')
     second = dict(id=2, title='김도영 다른 사건', publisher='동아일보')
