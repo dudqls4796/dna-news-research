@@ -120,6 +120,7 @@ QUERY_EVENT_ASPECTS = (
     '이적', '전당대회', '지지율', '불화설', '순위', '개인정보', '유출', '피해', '하락', '급락',
     '협상', '일정', '외압', '구조조정', '이혼', '부상', '투약', '경질', '열애',
 )
+SHORT_QUERY_ASPECTS = ('먹통', '수수료', '정원')
 PERSON_EVENT_ASPECTS = ('전역',)
 POLITICAL_ROLES = r'(?:국회|[시도군구])?의원|장관|도지사|(?!(?:해외|국내|주식|금융)시장)[가-힣]{2,}시장'
 POLITICAL_PARTIES = r'[가-힣]{2,}당|국민의힘'
@@ -250,7 +251,6 @@ _model_lock = Lock()
 _warmup_lock = Lock()
 _warmup_thread = None
 _warmup_done = Event()
-_warmup_failed = False
 # ponytail: Ollama 호출은 프로세스별 전역 잠금으로 직렬화한다. 다중 워커 간 공유하지 않는다.
 _llm_lock = Lock()
 _web_conversion_lock = Lock()
@@ -1339,6 +1339,16 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
     aspects.extend(aspect for aspect in (*QUERY_EVENT_ASPECTS, *(PERSON_EVENT_ASPECTS if people else ()))
                    if in_question(aspect))
     subjects = [*query_entities(source), *people, *(grounded_terms('subject_names', people) or [])]
+    # 관점어만 모델에 남았어도 질문에서 유일한 대상을 복원한다.
+    short_aspects = [*aspects, *(word for word in SHORT_QUERY_ASPECTS if in_question(word))]
+    primary_subject = None
+    if short_aspects:
+        topic_terms = core_terms({**legacy, 'q': source, 'keywords': []})
+        non_aspects = topic_terms.keys() - short_aspects
+        if len(non_aspects) == 1 and len(topic_terms) > 1:
+            primary_subject = next(iter(non_aspects))
+            subjects.append(primary_subject)
+            aspects = short_aspects
     # 모델이 복합 대상에서 빠뜨리기 쉬운 등록 상호와 그룹명은 원문에서 확인한다.
     # 약칭 사전에 등록된 기업·기관명은 모델이 보조어로 분류해도 대상(필수어)으로 고정한다.
     # 정식명·약칭 쌍은 하나만 남긴다(모델 필수어 '한국전력' + 질문 '한전' → '한국전력').
@@ -1356,6 +1366,8 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         technology.append('교육')
     affiliation_keys = ({word.casefold() for word in affiliations}
                         - {word.casefold() for word in (*people, *aspects, *technology)})
+    if primary_subject:
+        affiliation_keys.discard(primary_subject.casefold())
     if JOINT_QUERY_SUBJECTS.issubset(named_entities):
         affiliation_keys.difference_update(JOINT_QUERY_SUBJECTS)
     if not any(word.casefold() not in affiliation_keys for word in subjects):
@@ -1456,7 +1468,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         specific, general = sorted(frequencies, key=frequencies.__getitem__)
         specific_key, general_key = specific.casefold(), general.casefold()
         selected = {word.casefold() for word in normalized}
-        protected_general = {word.casefold() for word in (*people, *aspects, *named_entities, *technology)}
+        protected_general = {word.casefold() for word in protected}
         if (0 < frequencies[specific] * 10 <= frequencies[general] and frequencies[general] >= 25000
                 and general_key in selected and selected <= {specific_key, general_key}
                 and general_key not in protected_general and specific_key not in context_keys):
@@ -3358,28 +3370,32 @@ def _encode_query(q: str) -> str:
 
 
 def start_model_warmup() -> Thread:
-    """모델과 첫 CUDA 추론을 백그라운드에서 준비한다. 중복 시작은 하지 않는다."""
+    """임베딩과 Ollama 질문 해석을 백그라운드에서 한 번 준비한다."""
     global _warmup_thread
     with _warmup_lock:
         if _warmup_thread is None:
             def warmup():
-                global _warmup_failed
                 try:
                     _encode_query("검색 모델 준비")
                 except Exception:
-                    _warmup_failed = True
+                    logger.warning('검색 임베딩 모델 워밍업 실패')
                 finally:
                     _warmup_done.set()
-            _warmup_thread = Thread(target=warmup, name="search-model-warmup", daemon=True)
-            _warmup_thread.start()
+                try:
+                    data = {'question': '누리호', 'search_date': search_date().isoformat()}
+                    messages = _chat_messages(prompts.QUERY_CONVERSION, data)
+                    _ollama_message(messages, schema=ASK_SCHEMA, num_predict=1)
+                except Exception:
+                    logger.warning('Ollama 질문 해석 모델 워밍업 실패')
+            worker = Thread(target=warmup, name="search-model-warmup", daemon=True)
+            worker.start()
+            _warmup_thread = worker
         return _warmup_thread
 
 
 def query_embedding(q: str) -> str:
     if _warmup_thread is not None:
         _warmup_done.wait()
-        if _warmup_failed:
-            raise SearchError("주제 모델 사전 로드 실패: 로컬 모델 캐시·CUDA를 확인하고 서버를 재시작하세요.")
     return _encode_query(q)
 
 
@@ -3674,6 +3690,8 @@ CORE_KEYWORD_ALIASES = {
     '실적': ('매출', '영업이익', '영업익', '순이익'), '지지율': ('국정지지율', '국정평가'),
     '국민의힘': ('국힘',), '국힘': ('국민의힘',), '전당대회': ('전당 대회', '당권 경쟁'),
     '꽃값': ('꽃 값', '꽃가격', '꽃 가격'),
+    '카카오': ENTITY_ALIASES['카카오톡'], '카카오톡': ('카카오',),
+    '배달앱': ('배달 앱', '배달'), '의대': ('의과대학', '의과 대학'),
 }
 COMPANY_ALIASES = {
     '한국전력': '한전', '현대자동차': '현대차', '삼성전자': '삼전', 'SK텔레콤': 'SKT',
@@ -3772,6 +3790,10 @@ def selected_core_terms(params: dict, legacy: dict, people: set) -> dict[str, tu
         if required:
             terms = {word: (legacy[word][0] if word in legacy else term_title_pattern(word, person=word in people),
                             word in people) for word in required}
+    if '먹통' in terms and len(terms) == 2:
+        # 다른 장애 기사에서 과거 사례로 언급된 서비스는 이번 장애의 핵심 기사에서 제외한다.
+        subject, = terms.keys() - {'먹통'}
+        terms[subject] = (terms[subject][0], True)
     names = [word for word in terms if word in people]
     if not names:
         return terms
@@ -3814,7 +3836,7 @@ def term_title_pattern(word: str, *, person: bool = False) -> str:
     if word in COMPANY_ALIASES or word == '꽃값':
         return title_entity_pattern(core_keyword_forms(word), ignore_spacing=True)
     return TOPIC_ASPECTS.get(word) or CORE_CUES.get(word) or title_entity_pattern(
-        ENTITY_ALIASES.get(word, (word,)), ignore_spacing=True)
+        (*ENTITY_ALIASES.get(word, (word,)), *CORE_KEYWORD_ALIASES.get(word, ())), ignore_spacing=True)
 
 
 def supporting_title_pattern(word: str) -> str:
@@ -3833,7 +3855,7 @@ def article_term_check(word: str, pattern: str, title_required: bool) -> tuple[s
 
 def title_scan_check(word: str, pattern: str, *, aliases=None) -> tuple[str, tuple]:
     # 리터럴 패턴은 필요한 글자를 먼저 검사하고 공백·조사·경계는 기존 정규식으로 확인한다.
-    forms = aliases if aliases is not None else ENTITY_ALIASES.get(word, (word,))
+    forms = aliases if aliases is not None else (*ENTITY_ALIASES.get(word, (word,)), *CORE_KEYWORD_ALIASES.get(word, ()))
     if aliases is None and (word in COMPANY_ALIASES or word == '꽃값'):
         forms = core_keyword_forms(word)
     compact = [''.join(form.split()) for form in forms]
@@ -5955,7 +5977,7 @@ def self_test() -> None:
     sql, values = candidate_query(validate_params({"keywords": "a"}), None, ids)
     assert "unnest(%s::bigint[])" in sql and values[0] == ids
     assert "AS partial_match" in sql and sql.count("%s") == len(values) and values[-1] == ROUTINE_TITLE
-    # 준비 중 요청의 대기·중복 로드 방지·실패 안내를 실제 모델 없이 확인한다.
+    # 준비 중 요청의 대기·중복 로드 방지·실패 후 재시도를 실제 모델 없이 확인한다.
     from concurrent.futures import ThreadPoolExecutor
     from unittest.mock import patch
 
@@ -5974,7 +5996,7 @@ def self_test() -> None:
         return query_embedding("주제")
 
     with patch.dict(globals(), _warmup_thread=None, _warmup_done=Event(),
-                    _warmup_failed=False, _encode_query=fake_encode):
+                    _encode_query=fake_encode, _ollama_message=MagicMock()):
         worker = start_model_warmup()
         assert entered.wait(5) and start_model_warmup() is worker
         with ThreadPoolExecutor(max_workers=1) as executor:
@@ -5986,16 +6008,12 @@ def self_test() -> None:
             assert pending.result(timeout=5) == "[1]"
         worker.join(timeout=5)
         assert not worker.is_alive() and calls == ["검색 모델 준비", "주제"]
+        _ollama_message.assert_called_once()
 
-    def fail_encode(_q):
-        raise RuntimeError("비공개 원본 오류")
-
+    encode = MagicMock(side_effect=[RuntimeError('비공개 원본 오류'), '[1]'])
+    warm_ollama = MagicMock(side_effect=LLMUnavailable('로컬 AI 연결 실패'))
     with patch.dict(globals(), _warmup_thread=None, _warmup_done=Event(),
-                    _warmup_failed=False, _encode_query=fail_encode):
+                    _encode_query=encode, _ollama_message=warm_ollama):
         start_model_warmup().join(timeout=5)
-        try:
-            query_embedding("주제")
-        except SearchError as exc:
-            assert "사전 로드 실패" in str(exc) and "비공개" not in str(exc)
-        else:
-            raise AssertionError("준비 실패를 표시하지 않음")
+        assert query_embedding('주제') == '[1]'
+        warm_ollama.assert_called_once()

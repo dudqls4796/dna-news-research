@@ -6,6 +6,17 @@ from fastapi.testclient import TestClient
 from search import app, engine
 
 
+def test_lifespan_continues_if_a_warmup_thread_cannot_start(monkeypatch):
+    def fail_to_start():
+        raise RuntimeError('스레드 시작 실패')
+
+    start_cache = MagicMock()
+    monkeypatch.setattr(app, 'start_model_warmup', fail_to_start)
+    monkeypatch.setattr(app, 'start_duplicate_warmup', start_cache)
+    with TestClient(app.app):
+        start_cache.assert_called_once_with()
+
+
 def test_warmup_endpoint_local_only_and_single_worker(monkeypatch):
     entered, release = threading.Event(), threading.Event()
     calls = []

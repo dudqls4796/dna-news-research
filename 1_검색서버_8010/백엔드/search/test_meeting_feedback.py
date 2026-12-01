@@ -1439,6 +1439,34 @@ def test_subjects_and_registered_aspects_cannot_be_demoted(question, subject, as
     assert terms[subject][1] == (subject == '김도영')
 
 
+@pytest.mark.parametrize('term_source', ['model', 'legacy'])
+@pytest.mark.parametrize(('question', 'subject', 'aspects', 'title'), [
+    ('테슬라 주가', '테슬라', ['주가'], '테슬라 주식 급등'),
+    ('엔비디아 실적', '엔비디아', ['실적'], '엔비디아 영업이익 증가'),
+    ('카카오 먹통', '카카오', ['먹통'], '카톡 먹통으로 이용자 불편'),
+    ('카카오톡 먹통', '카카오톡', ['먹통'], '카카오 먹통 사태'),
+    ('카톡 먹통', '카카오톡', ['먹통'], '카카오톡 먹통 사태'),
+    ('배달앱 수수료', '배달앱', ['수수료'], '배달 수수료 인상'),
+    ('의대 정원', '의대', ['정원'], '의과대학 정원 발표'),
+    ('쿠팡 개인정보 유출', '쿠팡', ['개인정보', '유출'], '쿠팡 개인정보 유출 조사'),
+    ('한빛연구소 실적', '한빛연구소', ['실적'], '한빛연구소 매출 증가'),
+])
+def test_question_restores_subject_from_original_terms(question, subject, aspects, title, term_source):
+    raw = {'required_terms': aspects, 'supporting_terms': [question.split()[0]]} if term_source == 'model' else {}
+    params = {'q': question, 'keywords': aspects}
+    partition = engine.question_term_partition(raw, params, question)
+    assert partition['term_source'] == term_source
+    assert set(partition['required_terms']) == {subject, *aspects}
+    assert partition['supporting_terms'] == []
+    terms = engine.core_terms({**params, **partition})
+    assert set(engine.article_match_reason({'title': title}, terms, [])['title']) == set(terms)
+    if subject.startswith('카카오'):
+        assert terms[subject][1]
+        for other in ('유튜브 먹통', '정부 시스템 먹통', '카카오뱅크 먹통'):
+            evidence = engine.article_match_reason({'title': other, 'evidence_keywords': [subject]}, terms, [])
+            assert evidence['title'] == ['먹통'] and evidence['keywords'] == []
+
+
 def test_split_controls_query_evidence_and_core_ranking():
     params = engine.validate_params({'keywords': '솔로 크리스마스', 'q': '솔로를 위한 크리스마스'})
     params.update(required_terms=['크리스마스'], supporting_terms=['솔로'])

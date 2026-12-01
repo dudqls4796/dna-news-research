@@ -7,7 +7,7 @@ COMMON = (
     '근거가 없으면 스키마와 역할에서 허용하는 빈 값이나 판정값을 쓴다. '
 )
 
-QUERY_ALIASES = {'국대': '국가대표', '삼전': '삼성전자', '한은': '한국은행'}
+QUERY_ALIASES = {'국대': '국가대표', '삼전': '삼성전자', '한은': '한국은행', '카톡': '카카오톡'}
 _ALIAS_EXAMPLES = ', '.join(f'{old} → {new}' for old, new in QUERY_ALIASES.items())
 
 QUERY_CONVERSION = COMMON + (
@@ -58,7 +58,8 @@ QUERY_CONVERSION += (
     'supporting_terms는 없어도 주제가 성립하는 꾸밈말이다. 여행 시기, 행사 장소, 독자층, 세부 형식이 해당한다. '
     '주제를 특정하는 키워드는 required_terms에 넣는다. 분야(유통), 시기(계절·연말·연초·이사철·시즌·기간), 인물 직함(의원·회장·대표·감독·장관·대통령·선수·작가)은 '
     '별도 대상이나 사건을 꾸미면 supporting_terms에 적는다. 발행일·언론사 및 끝나고·할 일 같은 요청 표현은 두 배열에서 제외한다. '
-    '검색 대상인 고유명사는 required_terms와 subject_names에 적는다. '
+    '질문이 직접 다루는 회사·서비스·기관·제품·작품·인물과 그 밖의 핵심 대상은 required_terms와 subject_names에 적는다. '
+    '기업의 주가·실적이나 서비스 장애를 묻는 질문에는 해당 기업이나 서비스 이름을 반드시 남긴다. '
     '다른 검색 대상을 소개하는 소속 그룹·팀·기관이나 상위 조직은 affiliation_terms와 supporting_terms에 적는다. '
     '그룹과 소속 멤버 이름이 나란히 나오면 멤버를 검색 대상으로, 그룹을 소속으로 분류한다. '
     '두 대상의 관계나 공동 활동 자체를 묻는 질문은 두 이름을 모두 required_terms와 subject_names에 적는다. '
@@ -73,6 +74,7 @@ QUERY_CONVERSION += (
     '올해 최적의 겨울 여행 코스 → {"required_terms":["여행"],"supporting_terms":["겨울","코스"],"subject_names":[]}. '
     '서울에서 열리는 마라톤 대회 → {"required_terms":["마라톤"],"supporting_terms":["서울","대회"],"subject_names":[]}. '
     '해병대 수사 외압 → {"required_terms":["해병대","외압"],"supporting_terms":["수사"],"person_names":[]}. '
+    '테슬라 주가 → {"required_terms":["테슬라","주가"],"supporting_terms":[],"subject_names":["테슬라"]}. '
     '사이버 렉카 처벌 → {"required_terms":["사이버렉카"],"supporting_terms":["처벌"]}. '
     '군 가혹행위 → {"required_terms":["가혹행위"],"supporting_terms":["군"]}. '
     '수능 끝나고 할 일 → {"required_terms":["수능"],"supporting_terms":[]}. '

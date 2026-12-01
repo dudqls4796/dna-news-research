@@ -10,6 +10,7 @@ import hmac
 import hashlib
 from html import escape
 import json
+import logging
 from mimetypes import guess_type
 import os
 from pathlib import Path
@@ -1091,8 +1092,7 @@ def start_duplicate_warmup() -> bool:
             try:
                 warm_duplicate_snapshot()
             except Exception:
-                import logging
-                logging.getLogger(__name__).exception("Duplicate cache warmup failed")
+                logging.getLogger(__name__).warning('중복 기사 캐시 워밍업 실패')
             finally:
                 with _duplicate_warmup_lock:
                     _duplicate_warmup_running = False
@@ -1106,8 +1106,11 @@ def start_duplicate_warmup() -> bool:
 
 @asynccontextmanager
 async def lifespan(_app):
-    start_model_warmup()
-    start_duplicate_warmup()
+    for start in (start_model_warmup, start_duplicate_warmup):
+        try:
+            start()
+        except RuntimeError:
+            logging.getLogger(__name__).warning('워밍업 스레드 시작 실패 (%s)', start.__name__)
     yield
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
