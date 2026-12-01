@@ -104,6 +104,15 @@ export function eventReports(event) {
   return uniqueArticles([event.representative, ...(event.articles?.length ? event.articles : event.matches || [])])
 }
 
+export function relevanceScore(article) {
+  return article.relevance_score ?? article.score ?? 0
+}
+
+export function compareArticleRelevance(a, b) {
+  return relevanceScore(b) - relevanceScore(a) ||
+    (b.published_date || '').localeCompare(a.published_date || '')
+}
+
 export function articleMatchesFilters(filters, scope) {
   const words = value => value.toLocaleLowerCase('ko').trim().split(/\s+/).filter(Boolean)
   const include = words(filters.within)
@@ -127,7 +136,6 @@ export function filterEvents(events, filters, sort, scope) {
   const matches = articleMatchesFilters(filters, scope)
   const hasFilters = scope || filters.within.trim() || filters.within_publisher.length || filters.within_from || filters.within_to
   const newest = (a, b) => (b.published_date || '').localeCompare(a.published_date || '')
-  const byScore = (a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity)
   const rows = []
   for (const event of events) {
     const rep = event.representative
@@ -137,11 +145,15 @@ export function filterEvents(events, filters, sort, scope) {
     if (!preferred.length) continue
     const latest = hasFilters ? preferred[0].published_date : event.latest_match
     const representative = reports.find(article => articleKey(article) === articleKey(rep)) ||
-      (sort === 'similarity' ? preferred.sort(byScore)[0] : preferred[0])
-    const scored = articleKey(representative) === articleKey(rep) ? { ...representative, score: event.score } : representative
+      (sort === 'similarity' ? preferred.sort(compareArticleRelevance)[0] : preferred[0])
+    const displayedScore = articleKey(representative) === articleKey(rep)
+      ? { ...representative, score: event.score, relevance_score: event.relevance_score ?? representative.relevance_score }
+      : representative
+    const scored = sort === 'similarity' ? { ...displayedScore, score: relevanceScore(displayedScore) } : displayedScore
     rows.push({ ...event, representative: scored, articles: reports, followups, latest })
   }
-  return sort === 'similarity' ? rows : rows.sort((a, b) => (b.latest || '').localeCompare(a.latest || ''))
+  return rows.sort((a, b) => (sort === 'similarity' ? relevanceScore(b.representative) - relevanceScore(a.representative) : 0) ||
+    (b.latest || '').localeCompare(a.latest || ''))
 }
 
 export function downloadArticles(articles) {

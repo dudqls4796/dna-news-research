@@ -1939,6 +1939,91 @@ def event_coverage(event: dict) -> dict:
     return {'publisher_count': publisher_count, 'importance': importance}
 
 
+def unique_articles(articles: list[dict]) -> list[dict]:
+    seen = set()
+    unique = []
+    for article in articles:
+        key = article.get('id')
+        if key is None:
+            key = tuple(article.get(k) for k in ('url', 'published_date', 'publisher', 'title'))
+        if key not in seen:
+            seen.add(key)
+            unique.append(article)
+    return unique
+
+
+def normalized_title(value: str) -> str:
+    return ''.join(ch for ch in value.casefold() if ch.isalnum())
+
+
+def consolidate_result_events(events: list[dict]) -> list[dict]:
+    """표시 순서의 첫 사건을 대표로 삼아 제목과 날짜가 인접한 보도를 합친다."""
+    by_title = {}
+    clusters = []
+    for index, event in enumerate(events):
+        title = re.sub(r'^\s*(?:(?:\[[^\[\]]+\]|\([^()]+\)|【[^【】]+】)\s*)+', '',
+                       unicodedata.normalize('NFKC', event['representative']['title']))
+        key = normalized_title(title)
+        if key:
+            by_title.setdefault(key, []).append(index)
+        else:
+            clusters.append([index])
+    for indices in by_title.values():
+        end = None
+        for index in sorted(indices, key=lambda i: str(events[i]['date_from'])):
+            event = events[index]
+            start = date.fromisoformat(str(event['date_from']))
+            if end is None or (start - end).days > MERGE_GAP_DAYS:
+                clusters.append([])
+            clusters[-1].append(index)
+            end = max(end or start, date.fromisoformat(str(event['date_to'])))
+
+    merged = []
+    for indices in sorted(clusters, key=min):
+        sources = [events[i] for i in sorted(indices)]
+        event = dict(sources[0])
+        if len(sources) > 1:
+            event.update(articles=unique_articles([article for source in sources for article in source['articles']]),
+                         matches=unique_articles([article for source in sources for article in source.get('matches', [])]),
+                         summary=None)
+            if 'latest_match' in event:
+                event['latest_match'] = max(source['latest_match'] for source in sources)
+            if 'followups' in event:
+                event['followups'] = unique_articles([article for source in sources for article in source['followups']])
+        merged.append((event, len(sources) > 1))
+
+    # 대표의 ID를 먼저 확보해 앞선 사건의 동일 보도가 뒤 사건의 대표를 가리지 않게 한다.
+    representatives = {event['representative'].get('id') for event, _ in merged} - {None}
+    seen = set()
+    result = []
+    for event, combined in merged:
+        rep = event['representative']
+        rep_id = rep.get('id')
+        original = unique_articles([*event['articles'], rep])
+        articles = [article for article in original if article.get('id') is None or
+                    (article['id'] not in seen and (article['id'] == rep_id or article['id'] not in representatives))]
+        if not articles:
+            continue
+        if rep_id in seen:
+            rep = articles[0]
+            event.update(representative=rep, representative_id=rep['id'], score=rep.get('score'),
+                         relevance_score=search_relevance(rep), summary=None)
+        ids = {article.get('id') for article in articles} - {None}
+        seen.update(ids)
+        if combined or articles != original:
+            articles.sort(key=lambda article: (str(article.get('published_date') or ''), article.get('id') or 0), reverse=True)
+            publishers = sorted({article['publisher'] for article in articles if article.get('publisher')})
+            event.update(article_count=len(articles), publishers=publishers)
+            dates = [str(article['published_date']) for article in articles if article.get('published_date')]
+            if dates:
+                event.update(date_from=min(dates), date_to=max(dates))
+            event.update(event_coverage(event))
+        event['articles'] = articles
+        event['matches'] = [article for article in event.get('matches', []) if article.get('id') in ids]
+        result.append(event)
+    return result
+
+
 def timeline_importance_rank(event: dict) -> tuple:
     return event.get('relevance', 0), event_coverage(event)['importance']
 
@@ -4168,8 +4253,23 @@ def result_min_cos() -> float:
     return value if math.isfinite(value) and -1 <= value <= 1 else RESULT_MIN_COS
 
 
+def search_relevance(article: dict) -> float:
+    # 임베딩이 없는 기사에는 제목·키워드의 검색 근거를 참고값으로 제공한다.
+    if (score := article.get('score')) is not None:
+        return round(score, 4)
+    reason = article.get('match_reason') or {}
+    if article.get('title_core') or reason.get('title'):
+        return .8
+    if article.get('tier') == 'core' or article.get('partial_match') or reason.get('keywords'):
+        return .7
+    return 0.
+
+
 def sort_result_events(events: list[dict], mode: str, *, similarity: bool = False,
-                       importance_tiebreak: bool = True) -> list[dict]:
+                       importance_tiebreak: bool = True, by_display_score: bool = False) -> list[dict]:
+    if by_display_score and mode != 'digest':
+        return sorted(events, key=lambda event: (event['relevance_score'], str(event['latest_match'])),
+                      reverse=True)
     if mode == 'digest':
         return sorted(events, key=lambda e: (not e['matches'][0]['routine_title'], event_coverage(e)['importance'],
                       not e['matches'][0]['short_title'], e['latest_match'], e['group_id']), reverse=True)
@@ -4592,10 +4692,14 @@ def followup_targets(title: str, keywords: list[str], params: dict) -> tuple[lis
     return targets, AUTO_CONTEXT if teams else ''
 
 
-def event_followups(conn, events: list[dict], params: dict) -> dict:
+def event_followups(conn, events: list[dict], params: dict, *, vector: str | None = None,
+                    occupied_ids=()) -> dict:
     representatives = {followup_key(event): event['representative']['title'] for event in events}
     if not representatives:
         return {}
+    occupied = set(occupied_ids)
+    occupied.update(event['representative']['id'] for event in events)
+    occupied.update(article['id'] for event in events for article in event.get('articles', []))
     ids = sorted({article_id for article_id, _ in representatives})
     keyword_rows = conn.execute('''
         SELECT article_id, array_agg(keyword ORDER BY mention_count DESC, keyword COLLATE "C") AS keywords
@@ -4630,11 +4734,13 @@ def event_followups(conn, events: list[dict], params: dict) -> dict:
     '''
     mismatch, mismatch_values = category_mismatch_flag(params)
     unique, unique_values = duplicate_filter(params, 'a.id')
-    scored = '1-(e.embedding <=> w.embedding) AS score' if mismatch else '1'
-    rank_order = f'{category_rank_sql("scored.score", mismatch)} DESC NULLS LAST, ' if mismatch else ''
+    rank_order = f'{category_rank_sql("scored.event_similarity", mismatch)} DESC NULLS LAST, ' if mismatch else ''
+    query_score = ', 1-(e.embedding <=> (SELECT embedding FROM topic)) AS query_similarity' if vector else ''
+    topic = 'topic AS (SELECT %s::vector AS embedding), ' if vector else ''
     similar = f'''
         CROSS JOIN LATERAL (
-            SELECT {scored} FROM article_embeddings e
+            SELECT 1-(e.embedding <=> w.embedding) AS event_similarity{query_score}
+            FROM article_embeddings e
             WHERE e.article_id=a.id AND e.embedding <=> w.embedding <= 1.0 - %s
             OFFSET 0
         ) scored
@@ -4653,20 +4759,21 @@ def event_followups(conn, events: list[dict], params: dict) -> dict:
                 SELECT embedding FROM article_embeddings WHERE article_id=w.article_id OFFSET 0
             ) rep
             WHERE w.start_after < w.last_date
-        ), donga_articles AS MATERIALIZED (
+        ), {topic}blocked AS (SELECT %s::bigint[] AS ids), donga_articles AS MATERIALIZED (
             SELECT a.id, a.published_date, a.title, a.url, s.publisher
             FROM article_sources s
             CROSS JOIN LATERAL (
                 SELECT id, published_date, title, url FROM articles WHERE id=s.article_id OFFSET 0
             ) a
             WHERE s.publisher=%s
+              AND a.id <> ALL((SELECT ids FROM blocked)::bigint[])
               AND a.published_date > (SELECT min(start_after) FROM wanted)
               AND a.published_date <= (SELECT max(last_date) FROM wanted)
         ), donga AS MATERIALIZED (
             SELECT w.article_id AS representative_id, w.end_date, later.*
             FROM wanted w
             CROSS JOIN LATERAL (
-                SELECT a.*
+                SELECT a.*, scored.*, row_number() OVER (ORDER BY {rank_order}a.published_date, a.id) AS candidate_rank
                 FROM (
                     SELECT a.* FROM donga_articles a
                     WHERE a.published_date > w.start_after AND a.published_date <= w.last_date
@@ -4675,8 +4782,6 @@ def event_followups(conn, events: list[dict], params: dict) -> dict:
                     ORDER BY a.published_date, a.id
                 ) a
                 {similar}
-                ORDER BY {rank_order}a.published_date, a.id
-                LIMIT %s
             ) later
         ), missing AS (
             SELECT * FROM wanted w WHERE NOT EXISTS (
@@ -4693,6 +4798,7 @@ def event_followups(conn, events: list[dict], params: dict) -> dict:
                 FROM articles a
                 WHERE a.published_date >= lower(w.days)
                   AND a.published_date < upper(w.days)
+                  AND a.id <> ALL((SELECT ids FROM blocked)::bigint[])
                   AND {title_filter}
                   {unique}
                 OFFSET 0
@@ -4704,7 +4810,7 @@ def event_followups(conn, events: list[dict], params: dict) -> dict:
             SELECT w.article_id AS representative_id, w.end_date, later.*
             FROM missing w
             CROSS JOIN LATERAL (
-                SELECT a.*
+                SELECT a.*, scored.*, row_number() OVER (ORDER BY {rank_order}a.published_date, a.id) AS candidate_rank
                 FROM (
                     SELECT id, published_date, title, url, publisher FROM title_matches
                     WHERE terms=w.terms AND patterns=w.patterns AND wrong_context=w.wrong_context
@@ -4712,23 +4818,37 @@ def event_followups(conn, events: list[dict], params: dict) -> dict:
                     ORDER BY published_date, id
                 ) a
                 {similar}
-                ORDER BY {rank_order}a.published_date, a.id
-                LIMIT %s
             ) later
         )
         SELECT later.*, {article_evidence_column('later')} FROM followups later
         ORDER BY representative_id, end_date, published_date, id
     ''', (params.get('date_from'), FOLLOWUP_WINDOW_DAYS, params.get('date_to'),
-          json.dumps(requests, ensure_ascii=False), '동아일보', *context_values, *unique_values,
-          FOLLOWUP_MIN_COS, *mismatch_values, FOLLOWUP_DONGA_LIMIT, *context_values, *unique_values, '동아일보',
-          FOLLOWUP_MIN_COS, *mismatch_values, FOLLOWUP_OTHER_LIMIT)).fetchall()
-    by_event = {}
+          json.dumps(requests, ensure_ascii=False), *((vector,) if vector else ()), sorted(occupied),
+          '동아일보', *mismatch_values, *context_values, *unique_values, FOLLOWUP_MIN_COS,
+          *context_values, *unique_values, '동아일보', *mismatch_values, FOLLOWUP_MIN_COS)).fetchall()
+    assigned = {}
     terms = core_terms(params) if params.get('mode') != 'digest' else {}
     supporting = params.get('supporting_terms', [])
     for row in rows:
+        if row['id'] in occupied:
+            continue
         key = (row.pop('representative_id'), str(row.pop('end_date')))
-        row['match_reason'] = article_match_reason(row, terms, supporting, basis='followup')
-        by_event.setdefault(key, []).append(row)
+        gap = (date.fromisoformat(str(row['published_date'])) - date.fromisoformat(key[1])).days
+        rank = (row.pop('event_similarity', -math.inf), -gap)
+        previous = assigned.get(row['id'])
+        if previous is None or rank > previous[0]:
+            assigned[row['id']] = (rank, key, row)
+    by_event = {}
+    for _, key, row in sorted(assigned.values(), key=lambda item: item[2].get('candidate_rank', 0)):
+        articles = by_event.setdefault(key, [])
+        limit = FOLLOWUP_DONGA_LIMIT if row.get('publisher') == '동아일보' else FOLLOWUP_OTHER_LIMIT
+        if len(articles) < limit:
+            row.pop('candidate_rank', None)
+            row['match_reason'] = article_match_reason(row, terms, supporting, basis='followup')
+            row['relevance_score'] = search_relevance({**row, 'score': row.pop('query_similarity', row.get('score'))})
+            articles.append(row)
+    for articles in by_event.values():
+        articles.sort(key=lambda article: (article['published_date'], article['id']))
     return _json_values(by_event)
 
 
@@ -4750,7 +4870,8 @@ def timeline_articles(items: list[dict], params: dict) -> tuple[dict, dict]:
             reports = event_articles(conn, members, params, vector, timeline=True,
                                      **({'scoped_ids': scoped_ids} if scoped_ids else {}))
             followup_items = [item for item in items if not item.get('_timeline_additional')]
-            followups = event_followups(conn, followup_items + members, params)
+            occupied = {article['id'] for articles in reports.values() for article in articles}
+            followups = event_followups(conn, followup_items + members, params, occupied_ids=occupied)
     return reports, followups
 
 
@@ -4966,11 +5087,17 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         event.update(event_coverage(event))
         if event['representative_id'] != first['id']:
             event.update(representative_id=first['id'], summary=None)
-    events = sort_result_events(events, params["mode"], similarity=True, importance_tiebreak=sort != 'latest')
+    by_display_score = sort == 'similarity' and not timeline and params['mode'] != 'digest'
+    if not timeline:
+        for event in events:
+            event['relevance_score'] = search_relevance(event['matches'][0])
+    events = sort_result_events(events, params["mode"], similarity=True, importance_tiebreak=sort != 'latest',
+                                by_display_score=by_display_score)
     # 핵심 사건은 보조어 근거와 제목 근거를 반영한다. 연관 사건도 같은 한도로 제공한다.
     primary = [event for event in events if event['tier'] == 'core']
-    primary.sort(key=lambda event: (event['matches'][0].get('support_matches', 0),
-                                    event['matches'][0].get('title_core', False)), reverse=True)
+    if not by_display_score:
+        primary.sort(key=lambda event: (event['matches'][0].get('support_matches', 0),
+                                        event['matches'][0].get('title_core', False)), reverse=True)
     related = [event for event in events if event['tier'] == 'related']
     limit = params['limit']
     if monthly_selection:
@@ -5022,7 +5149,26 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         reports = event_articles(conn, events, params, vector)
         timings['event_articles_ms'] = (perf_counter() - event_articles_started) * 1000
         for event in events:
-            event['articles'] = reports.get((event['grouped'], event['group_id']), [])
+            event['articles'] = reports.get((event['grouped'], event['group_id'])) or event['matches']
+            for article in [*event['articles'], *event['matches']]:
+                article['relevance_score'] = (event['relevance_score'] if article['id'] == event['representative_id']
+                                              else search_relevance(article))
+            event['representative'] = {**event['representative'], 'relevance_score': event['relevance_score']}
+        events = consolidate_result_events(events)
+        if by_display_score:
+            for event in events:
+                event['score'] = event['relevance_score']
+                event['representative']['score'] = event['score']
+            events = sort_result_events(events, params['mode'], by_display_score=True)
+        primary = [event for event in events if event['tier'] == 'core']
+        related = [event for event in events if event['tier'] == 'related']
+        occupied = {article['id'] for event in events
+                    for article in [event['representative'], *event['articles'], *event['matches']]}
+        excluded_articles = [article for article in unique_articles(excluded_articles) if article['id'] not in occupied]
+        occupied.update(article['id'] for article in excluded_articles)
+        other_articles = [article for article in unique_articles(other_articles) if article['id'] not in occupied]
+        for article in excluded_articles + other_articles:
+            article['relevance_score'] = search_relevance(article)
     timings["details_ms"] = (perf_counter() - started) * 1000
     return {"events": primary, "related_events": related,
             **({'monthly_event_selection': True} if timeline and monthly_selection else {}),
@@ -5089,7 +5235,9 @@ def search_snapshot_results(conn, params, vector, *, timeline, sort, cover_month
         started = perf_counter()
         try:
             with conn.transaction():
-                followups = event_followups(conn, events, params)
+                occupied = {article['id'] for field in ('excluded_articles', 'other_articles')
+                            for article in result.get(field, [])}
+                followups = event_followups(conn, events, params, vector=vector, occupied_ids=occupied)
         except psycopg.Error:
             result['followups_error'] = '후속 기사를 불러오지 못했습니다.'
         else:

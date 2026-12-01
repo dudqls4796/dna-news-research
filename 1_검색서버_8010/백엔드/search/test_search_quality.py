@@ -56,6 +56,97 @@ def test_named_title_threshold_and_context_adjusted_sort():
     assert engine.sort_result_events(events, 'combined') == events[::-1]
 
 
+def test_similarity_search_ranks_by_displayed_score_before_the_result_limit(monkeypatch):
+    params = engine.validate_params({'keywords': '누리호', 'q': '누리호', 'limit': 3})
+    rows = [
+        dict(id=1, published_date='2026-10-09', score=None, rank_score=1.1),
+        dict(id=2, published_date='2026-10-07', score=.86, rank_score=.9),
+        dict(id=3, published_date='2026-10-08', score=.86, rank_score=.87),
+        dict(id=4, published_date='2026-10-06', score=.85, rank_score=.85),
+    ]
+    details = [dict(id=row['id'], published_date=row['published_date'],
+                    title=f"누리호 위성 {row['id']}호", publisher='동아일보') for row in rows]
+    monkeypatch.setattr(engine, 'can_share_core_keyword_candidates', lambda *_: False)
+    monkeypatch.setattr(engine, 'find_core_articles', lambda *_: {1: True, 2: False, 3: False, 4: False})
+    monkeypatch.setattr(engine, 'keyword_candidate_ids', lambda *_: [1, 2, 3, 4])
+    monkeypatch.setattr(engine, 'event_articles', lambda *_: {})
+
+    def search(sort):
+        conn = Mock()
+        conn.execute.side_effect = [
+            Mock(**{'fetchall.return_value': [dict(row, group_id=None, ranked_candidate_count=4) for row in rows]}),
+            Mock(**{'fetchall.return_value': [dict(article) for article in details]}),
+        ]
+        return engine._search_db(conn, params, '[1]', sort=sort, stats_mode='deferred')['events']
+
+    ranked = search('similarity')
+    assert [(item['representative']['id'], item['score']) for item in ranked] == [(3, .86), (2, .86), (4, .85)]
+    params['limit'] = 4
+    assert search('similarity')[-1]['representative']['score'] == .8
+    monkeypatch.setattr(app, 'search', lambda *_args, **_options: {'params': params, 'events': search('latest')})
+    result, status = app.handle_query('kw=test&q=test&sort=latest&stats=0', as_json=True)
+    assert status == 200
+    latest = result['events']
+    assert [item['representative']['id'] for item in latest] == [1, 3, 2, 4]
+    assert latest[0]['score'] is None
+
+
+def test_response_merges_nearby_normalized_titles_and_recounts_unique_reports():
+    title = '더 완벽해진 누리호 위성 14기 우주 배송'
+
+    def report(ident, day, publisher, headline):
+        return dict(id=ident, title=headline, published_date=f'2026-10-{day:02d}', publisher=publisher)
+
+    first = report(1, 8, '동아일보', title)
+    duplicate = report(2, 11, '동아일보', '[종합] 더 완벽해진 누리호 위성 14기 ‘우주배송’')
+    shared = report(3, 9, '한국일보', '누리호 탑재 위성 14기')
+    unique = report(4, 11, '한겨레', '누리호 위성이 우주로')
+    distant = report(5, 15, '동아일보', title)
+    unrelated = report(6, 12, '동아일보', '누리호 발사장 점검')
+    overlapping = report(7, 10, '경향신문', '(현장) 더 완벽해진 누리호 위성 14기 “우주 배송”')
+
+    def event(rep, reports, tier='core'):
+        dates = [article['published_date'] for article in reports]
+        return dict(group_id=rep['id'], grouped=True, representative=rep, articles=reports, matches=[rep],
+                    article_count=len(reports), publishers=[article['publisher'] for article in reports],
+                    date_from=min(dates), date_to=max(dates), latest_match=max(dates), tier=tier)
+
+    sources = [event(first, [first, shared]), event(distant, [distant]),
+               event(duplicate, [duplicate, unique], 'related'), event(overlapping, [overlapping, shared], 'related'),
+               event(unrelated, [unrelated, first])]
+    merged = engine.consolidate_result_events(sources)
+    assert [event['representative']['id'] for event in merged] == [1, 5, 6]
+    first_event = merged[0]
+    assert (first_event['date_from'], first_event['date_to'], first_event['latest_match']) == (
+        '2026-10-08', '2026-10-11', '2026-10-11')
+    assert first_event['article_count'] == 5 and first_event['publisher_count'] == 4
+    assert [item['id'] for item in merged[2]['articles']] == [6]
+    assert merged[2]['article_count'] == 1 and merged[2]['date_from'] == '2026-10-12'
+    ids = [article['id'] for event in merged for article in event['articles']]
+    assert len(ids) == len(set(ids)) == 7
+
+
+def test_timeline_uses_the_merged_report_list_for_monthly_counts():
+    day = '2026-10-08'
+    first = dict(id=1, title='누리호 위성 배송', published_date=day, publisher='동아일보')
+    second = dict(first, id=2, title='[단독] 누리호 위성 ‘배송’', published_date='2026-10-11', publisher='한국일보')
+    shared = dict(first, id=3, title='누리호 위성 운송')
+    later = dict(first, id=4, title='누리호 후속 소식', published_date='2026-10-13')
+    items = [dict(group_id=i, grouped=True, date_from=day, date_to=rep['published_date'], date_label=day,
+                  representative=rep, matches=[rep], article_count=2, publishers=[rep['publisher']],
+                  sub_events=[dict(group_id=i, grouped=True, representative=rep, date_to=rep['published_date'])])
+             for i, rep in enumerate((first, second), 1)]
+    reports = {(True, 1): [first, shared], (True, 2): [second, shared]}
+    followups = {engine.followup_key(items[1]): [shared, later]}
+    params = engine.validate_params({'keywords': '누리호'})
+    result = app.timeline_json({'items': items}, params, reports, followups)
+    event, = result['items']
+    assert event['article_count'] == 3 and event['publisher_count'] == 2
+    assert {article['id'] for article in event['articles']} == {1, 2, 3}
+    assert event['followups'] == [later]
+    assert [(m['event_count'], m['article_count']) for m in result['months']] == [(1, 3)]
+
+
 @pytest.mark.parametrize(('query', 'title', 'unrelated'), [
     ('AI', '생성형 ai가 바꾼 업무', 'OpenAI와 AIG'),
     ('BTS', 'BTS의 새 음반', 'XBTS2 출시'),
@@ -304,7 +395,7 @@ def test_followup_lookup_batches_representatives_and_keeps_distinct_end_dates():
     results = engine.event_followups(conn, [first, second, dict(first, date_to='2026-06-09'), first], params)
     assert conn.execute.call_count == 2
     _, (ids,) = conn.execute.call_args_list[0].args
-    sql, (first_day, window, last_day, payload, publisher, *limits) = conn.execute.call_args.args
+    sql, (first_day, window, last_day, payload, occupied, publisher, *criteria) = conn.execute.call_args.args
     assert ids == [1, 2]
     assert [(r['article_id'], r['end_date'], r['terms'], r['patterns']) for r in json.loads(payload)] == [
         (1, '2026-06-07', ['%김도영%'], []), (2, '2026-06-10', ['%이의리%'], []),
@@ -312,12 +403,43 @@ def test_followup_lookup_batches_representatives_and_keeps_distinct_end_dates():
     condition, context_values = engine.timeline_context_filter(params)
     assert context_values[0] == ['경제'] and sql.count(condition) == 2
     assert first_day is last_day is None and window == 60 and publisher == '동아일보'
-    assert limits == [*context_values, .85, 10, *context_values, '동아일보', .85, 5]
-    assert sql.count('%s') == 5 + len(limits)
+    assert occupied == [1, 2]
+    assert criteria == [*context_values, .85, *context_values, '동아일보', .85]
+    assert sql.count('%s') == 6 + len(criteria)
     assert 'published_date > w.start_after' in sql and 'published_date <= w.last_date' in sql
     assert 'AS evidence_keywords FROM followups later' in sql
     assert results[(1, '2026-06-09')][0]['published_date'] == '2026-06-10'
     assert results[(2, '2026-06-10')][0]['id'] == 5
+
+
+def test_followups_assign_each_article_to_highest_similarity_then_nearest_event(monkeypatch):
+    params = engine.validate_params({'keywords': '누리호'})
+    events = [dict(representative=dict(id=ident, title='누리호 발사'), date_to=f'2026-10-{day:02d}', articles=reports)
+              for ident, day, reports in ((1, 1, [{'id': 8}]), (2, 3, []), (3, 7, []))]
+
+    def candidate(event, ident, similarity):
+        rep, end = engine.followup_key(event)
+        return dict(representative_id=rep, end_date=end, id=ident, event_similarity=similarity,
+                    title='누리호 위성 배송', published_date='2026-10-08', query_similarity=.86,
+                    candidate_rank=2 if ident == 11 else 1)
+
+    monkeypatch.setattr(engine, 'FOLLOWUP_OTHER_LIMIT', 1)
+    conn = Mock()
+    conn.execute.side_effect = [
+        Mock(**{'fetchall.return_value': []}),
+        Mock(**{'fetchall.return_value': [candidate(event, ident, score)
+                 for event, ident, score in ((events[0], 10, .96), (events[1], 10, .9), (events[2], 10, .93),
+                                             (events[0], 11, .9), (events[1], 11, .9), (events[2], 11, .9),
+                                             (events[0], 2, .95), (events[2], 8, .97), (events[2], 9, .99))]}),
+    ]
+    result = engine.event_followups(conn, events, params, vector='[1]', occupied_ids=[9])
+    assert {key: [article['id'] for article in articles] for key, articles in result.items()} == {
+        engine.followup_key(events[0]): [10], engine.followup_key(events[2]): [11],
+    }
+    assert all(article['relevance_score'] == .86 for articles in result.values() for article in articles)
+    sql, values = conn.execute.call_args.args
+    assert 'event_similarity' in sql and sql.count('%s') == len(values)
+    assert values[4:6] == ('[1]', [1, 2, 3, 8, 9])
 
 
 @pytest.mark.parametrize('first_day, last_day', [
@@ -530,7 +652,7 @@ def test_qwen_context_uses_only_fixed_categories_and_penalizes(monkeypatch):
     assert ' - 0.12 * ' in sql and values[-1] == ['사회', '미분류'] and sql.count('%s') == len(values)
     engine.event_followups(conn, [event], params)
     sql, values = conn.execute.call_args.args
-    assert sql.count('scored.score - 0.12 * ') == 2 and values.count(['사회', '미분류']) == 2
+    assert sql.count('scored.event_similarity - 0.12 * ') == 2 and values.count(['사회', '미분류']) == 2
     assert sql.count('%s') == len(values)
 
 

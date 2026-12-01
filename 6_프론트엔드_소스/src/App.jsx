@@ -5,6 +5,7 @@ import { printArticles } from './articlePrint.js'
 import {
   articleKey, articleMatchesFilters, articleUrl, downloadArticles, emptyConditions, emptyFilters, eventReports, filterEvents,
   monthDateRange, queryString, readApi, readSearchUrl, resolvedCriteria, searchConditions, searchQuery, uniqueArticles, writeSearchUrl,
+  compareArticleRelevance, relevanceScore,
 } from './search.js'
 import './index.css'
 
@@ -97,10 +98,11 @@ function SaveButton({ article, actions }) {
     <CopyLinkButton article={article} /></span>
 }
 
-function ReportDetails({ label, rows, actions }) {
+function ReportDetails({ label, rows, actions, sort }) {
+  const reports = sort === 'similarity' ? [...rows].sort(compareArticleRelevance) : rows
   return <details className="event-detail"><summary>{label} 보기 <span>{number(rows.length)}건　⌄</span></summary>
-    {rows.length ? <ul>{rows.map(article => <li key={articleKey(article)}>
-      <ArticleLink article={article} /><small>{articleMeta(article)}{article.score != null && ` · 관련도 ${article.score.toFixed(2)}`}</small>
+    {reports.length ? <ul>{reports.map(article => <li key={articleKey(article)}>
+      <ArticleLink article={article} /><small>{articleMeta(article)}{sort === 'similarity' ? ` · 관련도 ${relevanceScore(article).toFixed(4)}` : article.score != null && ` · 관련도 ${article.score.toFixed(2)}`}</small>
       <span className="mt-1 block"><SaveButton article={article} actions={actions} /></span>
     </li>)}</ul> : <p>기사가 없습니다.</p>}
   </details>
@@ -245,13 +247,13 @@ function ArticleCard({ event, index, actions, sort }) {
   const saved = actions.savedIds.has(article.id)
   return <article className="article flex gap-5 [overflow-wrap:anywhere]"><div className="article-index">{String(index + 1).padStart(2, '0')}</div>
     <div className="article-main min-w-0 flex-1">
-      <div className="article-meta flex flex-wrap items-center gap-2.5">{sort === 'latest' ? <span className="score">{(event.latest || article.published_date || '날짜 미상').slice(0, 10)}</span> : article.score != null && <span className="score">관련도 {article.score.toFixed(2)}</span>}
-        <span>{articleMeta(article)}{event.publisher_count > 0 && ` · 언론사 ${number(event.publisher_count)}곳`}{sort === 'latest' ? article.score != null && ` · 관련도 ${article.score.toFixed(2)}` : event.latest && event.latest !== article.published_date && ` · 최신 일치 ${event.latest}`}</span></div>
+      <div className="article-meta flex flex-wrap items-center gap-2.5">{sort === 'latest' ? <span className="score">{(event.latest || article.published_date || '날짜 미상').slice(0, 10)}</span> : <span className="score">관련도 {article.score.toFixed(4)}</span>}
+        <span>{articleMeta(article)}{event.publisher_count > 0 && ` · 언론사 ${number(event.publisher_count)}곳`}{sort === 'latest' ? article.score != null && ` · 관련도 ${article.score.toFixed(2)}` : event.latest && event.latest !== article.published_date && ` · 최신 일치 ${event.latest}`}{sort === 'similarity' && event.tier === 'related' && ' · 연관 결과'}</span></div>
       <h3><ArticleLink article={article} /></h3>
       <MatchReason article={article} />
       {article.summary && <p>{article.summary}</p>}
-      <ReportDetails label="동일 보도" rows={event.articles} actions={actions} />
-      {event.followups.length > 0 && <ReportDetails label="후속 기사" rows={event.followups} actions={actions} />}
+      <ReportDetails label="동일 보도" rows={event.articles} actions={actions} sort={sort} />
+      {event.followups.length > 0 && <ReportDetails label="후속 기사" rows={event.followups} actions={actions} sort={sort} />}
     </div>
     <span className="flex shrink-0 flex-col items-center gap-1.5"><button type="button" className={'star ' + (saved ? 'on' : '')} aria-label={saved ? '북마크 삭제' : '북마크 추가'} aria-pressed={saved} disabled={actions.busy} onClick={() => actions.onToggle(article, saved)}><Bookmark filled={saved} /></button><CopyLinkButton article={article} /></span>
   </article>
@@ -282,9 +284,11 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
   const rows = useMemo(() => filterEvents(events, filters, sort, scope), [events, filters, sort, scope])
   const core = rows.filter(event => event.tier !== 'related')
   const related = rows.filter(event => event.tier === 'related')
+  const similarityOrder = sort === 'similarity'
   useEffect(() => setRelatedOpen(core.length === 0), [result, monthView?.month, monthView?.basis, core.length === 0])
   const otherArticles = useMemo(() => uniqueArticles([...(result.other_articles || []), ...(result.excluded_articles || [])]), [result])
   const visibleOther = monthView ? [] : otherArticles.filter(articleMatchesFilters(filters))
+  if (sort === 'similarity') visibleOther.sort(compareArticleRelevance)
   const publisherOptions = useMemo(() => {
     const names = [...new Set([...allEvents, ...events])].flatMap(event => [...eventReports(event), ...(event.followups || [])]).concat(otherArticles).map(a => a.publisher).filter(Boolean)
     return [...new Set([...names, ...filters.within_publisher])].sort((a, b) => a.localeCompare(b, 'ko'))
@@ -338,7 +342,7 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
     <div className="section-heading flex flex-wrap items-end justify-between gap-4"><div>
       <h2 id="article-list-heading" tabIndex={-1}>{monthView ? <>{monthLabel(monthView.month)} 기사 <span>{number(monthView.count)}</span></> : <>관련 기사 <span>{number(visibleArticles.length)}</span></>}</h2>
       {monthView && <p className="month-filter-label">그래프에서 선택한 달의 기사입니다. <button type="button" className="underline" onClick={monthView.onClear}>전체 기간 보기</button></p>}
-      <p>AI 관련도는 기사 제목과 검색 주제를 비교한 참고값이며 기사 신뢰도를 의미하지 않습니다.</p></div>
+      <p>관련도는 기사 제목과 검색 주제의 유사도 또는 제목·키워드 일치를 반영한 참고값입니다.</p></div>
       <div className="actions flex flex-wrap gap-1.5">
         <button type="button" className={outline} disabled={!saveable.length || actions.busy} aria-pressed={saveable.length > 0 && allSaved}
           onClick={() => allSaved ? actions.onRemoveMany(saveable) : actions.onSaveMany(saveable)}><Bookmark filled={saveable.length > 0 && allSaved} /> {saveable.length > 0 && allSaved ? '북마크 해제' : '북마크'}</button>
@@ -369,13 +373,15 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
     {articleResult?.followups_error && <p className={errorText} role="status">{articleResult.followups_error}</p>}
     {pending && <p className={`${muted} p-6`} role="status">이 달의 기사를 불러오고 있습니다.</p>}
     {monthView?.error && <div className="flex flex-wrap items-center gap-3 p-6"><p className={errorText} role="alert">{monthView.error}</p><button type="button" className={small} onClick={monthView.onRetry}>다시 시도</button></div>}
-    {core.length > 0 && <div className="articles-list overflow-hidden bg-white" aria-label="핵심 결과">{core.map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={i} actions={actions} sort={sort} />)}</div>}
+    {!similarityOrder && core.length > 0 && <div className="articles-list overflow-hidden bg-white" aria-label="핵심 결과">{core.map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={i} actions={actions} sort={sort} />)}</div>}
     {related.length > 0 && <div className="mt-6"><button type="button" className="text-left text-base font-bold" aria-expanded={relatedOpen} aria-controls="related-results" onClick={() => setRelatedOpen(open => !open)}>
       연관 결과 <span className="text-[#888]">사건 {number(related.length)}건</span> <span aria-hidden="true">{relatedOpen ? '▾' : '▸'}</span></button>
       <div id="related-results" hidden={!relatedOpen}><p className={`${muted} my-2`}>질문의 핵심 단어 중 하나 이상이 일치하거나 주제의 의미가 비슷한 기사입니다.</p>
-        <div className="articles-list overflow-hidden bg-white">{related.map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={core.length + i} actions={actions} sort={sort} />)}</div></div></div>}
+        {!similarityOrder && <div className="articles-list overflow-hidden bg-white">{related.map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={core.length + i} actions={actions} sort={sort} />)}</div>}</div></div>}
+    {similarityOrder && rows.length > 0 && <div className="articles-list overflow-hidden bg-white" aria-label="관련도순 결과">
+      {(relatedOpen ? rows : core).map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={i} actions={actions} sort={sort} />)}</div>}
     {articleResult && !rows.length && !visibleOther.length && !notice && <div className="empty">{events.length ? '결과 내 검색 조건에 맞는 기사가 없습니다.' : '조건에 맞는 기사가 없습니다.'}</div>}
-    {visibleOther.length > 0 && <details className="event-detail mt-6"><summary>다른 기사 보기 <span>{number(visibleOther.length)}건　⌄</span></summary><ul>{visibleOther.map(article => <li key={articleKey(article)}><ArticleLink article={article} /><small>{articleMeta(article)}</small><span className="mt-1 block"><SaveButton article={article} actions={actions} /></span></li>)}</ul></details>}
+    {visibleOther.length > 0 && <details className="event-detail mt-6"><summary>다른 기사 보기 <span>{number(visibleOther.length)}건　⌄</span></summary><ul>{visibleOther.map(article => <li key={articleKey(article)}><ArticleLink article={article} /><small>{articleMeta(article)}{sort === 'similarity' && ` · 관련도 ${relevanceScore(article).toFixed(4)}`}</small><span className="mt-1 block"><SaveButton article={article} actions={actions} /></span></li>)}</ul></details>}
   </div></section>
 }
 

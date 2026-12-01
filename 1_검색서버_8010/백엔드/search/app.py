@@ -23,6 +23,7 @@ try:
                          generate_timeline, ollama_available, llm_model,
                          clean_month_title, timeline_articles, timeline_month_input, match_timeline_months,
                          event_coverage, timeline_context_label, timeline_month_representative, timeline_params,
+                         unique_articles, normalized_title, consolidate_result_events,
                          PERSON_BRANCH_CONTEXTS, REGISTERED_PERSON_NAMES, MAJOR_CATEGORIES,
                          followup_key, FOLLOWUP_WINDOW_DAYS, list_publishers, major_publishers, OTHER_PUBLISHERS)
 except ImportError:
@@ -30,6 +31,7 @@ except ImportError:
                         generate_timeline, ollama_available, llm_model,
                         clean_month_title, timeline_articles, timeline_month_input, match_timeline_months,
                         event_coverage, timeline_context_label, timeline_month_representative, timeline_params,
+                        unique_articles, normalized_title, consolidate_result_events,
                         PERSON_BRANCH_CONTEXTS, REGISTERED_PERSON_NAMES, MAJOR_CATEGORIES,
                         followup_key, FOLLOWUP_WINDOW_DAYS, list_publishers, major_publishers, OTHER_PUBLISHERS)
 
@@ -380,19 +382,6 @@ def similarity_label(score) -> str:
             f'{SIMILARITY_LABEL} {score:.4f}</span>')
 
 
-def unique_articles(articles: list[dict]) -> list[dict]:
-    seen = set()
-    unique = []
-    for article in articles:
-        key = article.get('id')
-        if key is None:
-            key = tuple(article.get(k) for k in ('url', 'published_date', 'publisher', 'title'))
-        if key not in seen:
-            seen.add(key)
-            unique.append(article)
-    return unique
-
-
 def render_article_list(articles: list[dict], *, export: bool = False, after: date | None = None) -> str:
     rows = []
     for article in articles:
@@ -488,10 +477,6 @@ def render_stats(stats: dict, stats_ms: float = 0) -> str:
 <tbody>{''.join(rows)}</tbody></table></section>'''
 
 
-def normalized_title(value: str) -> str:
-    return ''.join(ch for ch in value.casefold() if ch.isalnum())
-
-
 def similar_title(left: str, right: str) -> bool:
     a, b = normalized_title(left), normalized_title(right)
     return bool(a and b and (a in b or b in a or SequenceMatcher(None, a, b).ratio() >= .88))
@@ -547,6 +532,23 @@ def timeline_followups(item: dict, followups: dict) -> tuple[list[dict], set]:
     return articles, keys
 
 
+def timeline_display_items(items: list[dict], reports: dict | None, followups: dict) -> list[dict]:
+    items = merge_timeline_items(items)
+    for item in items:
+        item['articles'] = (unique_articles(item['_articles']) if reports is None else timeline_reports(item, reports))
+        item['followups'], keys = timeline_followups(item, followups)
+        item['_followup_start'] = min((end for _, end in keys), default=None)
+    if reports is None:
+        return items
+    items = sorted(consolidate_result_events(items), key=lambda item: str(item['date_from']))
+    occupied = {article['id'] for item in items for article in item['articles'] if 'id' in article}
+    for item in items:
+        item['_publishers'] = set(item['publishers'])
+        item['followups'] = [article for article in item['followups'] if article.get('id') not in occupied]
+        occupied.update(article['id'] for article in item['followups'] if 'id' in article)
+    return items
+
+
 def timeline_period(items: list[dict], first: str | None, last: str | None) -> tuple[str | None, str | None]:
     if items and (not first or not last):
         return (min(str(i.get('date_from', i['date_label'])) for i in items),
@@ -592,7 +594,7 @@ def render_timeline(timeline: dict, keywords: list[str], reports: dict | None = 
                     requested_period: tuple[str | None, str | None] = (None, None)) -> str:
     relevance_notice = (f'관련성 판정으로 {timeline["relevance_excluded_count"]:,}건 제외'
                         if timeline.get('relevance_status') == '판정 완료' else '')
-    items = merge_timeline_items(timeline["items"])
+    items = timeline_display_items(timeline['items'], reports, followups or {})
     if not items:
         if timeline.get('relevance_status') == '판정 실패':
             return timeline_notice('관련성 판정을 완료하지 못했습니다. 잠시 후 다시 시도하세요.')
@@ -604,20 +606,20 @@ def render_timeline(timeline: dict, keywords: list[str], reports: dict | None = 
     monthly_events = {}
 
     def later_articles(event):
-        later, keys = timeline_followups(event, followups or {})
+        later = event['followups']
         notice = ''
         if not any(article['publisher'] == '동아일보' for article in later):
             notice = f'<p class="hint">이 기간(종료 후 {FOLLOWUP_WINDOW_DAYS}일) 동아일보 후속 보도 없음</p>'
             if later:
                 notice += '<p><strong>다른 언론사 보도</strong></p>'
-        return notice + (render_article_list(later, after=date.fromisoformat(min(end for _, end in keys))) if later else '')
+        return notice + (render_article_list(later, after=date.fromisoformat(event['_followup_start'])) if later else '')
 
     for item in items:
         rep = item['representative']
         start = str(item.get('date_from', item['date_label']))
         end = str(item.get('date_to', start))
         date_label = start if start == end else f'{start} ~ {end}'
-        articles = unique_articles(item['_articles']) if reports is None else timeline_reports(item, reports)
+        articles = item['articles']
         related_count = len(articles)
         details = f'<details><summary>동일 보도 보기</summary>{render_article_list(articles)}</details>'
         later = later_articles(item)
@@ -972,15 +974,12 @@ def read_term_partition(value: str) -> dict | None:
 def timeline_json(generated: dict, params: dict, reports: dict, followups: dict, *, notice: str = '') -> dict:
     items = []
     by_month = {}
-    for item in merge_timeline_items(generated['items']):
+    for item in timeline_display_items(generated['items'], reports, followups):
         start = str(item['date_from'])
-        reports_for_item = timeline_reports(item, reports)
-        later, _ = timeline_followups(item, followups)
         data = {key: value for key, value in item.items() if not key.startswith('_')}
         data['publishers'] = sorted(item['_publishers'])
         data.update(event_coverage(data))
-        data.update(date_label=start if start == str(item['date_to']) else f"{start} ~ {item['date_to']}",
-                    articles=reports_for_item, followups=later)
+        data.update(date_label=start if start == str(item['date_to']) else f"{start} ~ {item['date_to']}")
         items.append(data)
         by_month.setdefault(start[:7], []).append(data)
     summaries = {month['month']: month for month in generated.get('months', [])}
