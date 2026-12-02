@@ -13,36 +13,25 @@ const printStyles = `
   thead { display: table-header-group; }
   tr { break-inside: avoid; }
   th, td { padding: 5pt; border: 1px solid #bbb; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-  th:nth-child(1) { width: 7%; }
-  th:nth-child(2) { width: 38%; }
-  th:nth-child(3), th:nth-child(4) { width: 14%; }
-  td:last-child { font-size: 9pt; }
+  .article-print th:nth-child(1) { width: 7%; }
+  .article-print th:nth-child(2) { width: 38%; }
+  .article-print th:nth-child(3), .article-print th:nth-child(4) { width: 14%; }
+  .article-print td:last-child { font-size: 9pt; }
+  .report-print h3, .report-print h4 { break-after: avoid; }
+  .report-print li { break-inside: avoid; overflow-wrap: anywhere; }
   a { color: #0645ad; text-decoration: underline; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 `
 
-function renderPrintDocument(doc, articles, { name, heading, details }) {
-  const now = new Date()
-  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
-    .map(part => String(part).padStart(2, '0')).join('')
-  const label = name.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ')
-    .trim().replace(/\s+/g, '_').slice(0, 80) || '기사'
-  doc.documentElement.lang = 'ko'
-  doc.title = `DNA_${label}_${date}`
+function append(parent, tag, text) {
+  const node = parent.ownerDocument.createElement(tag)
+  node.textContent = text
+  parent.append(node)
+  return node
+}
 
-  function append(parent, tag, text) {
-    const node = doc.createElement(tag)
-    node.textContent = text
-    parent.append(node)
-    return node
-  }
-
-  append(doc.head, 'style', printStyles)
-  const header = append(doc.body, 'header', '')
-  append(header, 'h1', heading)
-  for (const detail of details.filter(Boolean)) append(header, 'p', detail)
-  append(header, 'p', `생성 시각 · ${now.toLocaleString('ko-KR')} / 기사 ${articles.length.toLocaleString('ko-KR')}건`)
-
+function renderArticleTable(doc, articles) {
   const table = append(doc.body, 'table', '')
+  table.className = 'article-print'
   const columns = table.createTHead().insertRow()
   for (const title of ['번호', '제목', '언론사', '발행일', '원문 URL']) append(columns, 'th', title).scope = 'col'
 
@@ -66,12 +55,38 @@ function renderPrintDocument(doc, articles, { name, heading, details }) {
   })
 }
 
-export async function printArticles(articles, options) {
+async function printDocument({ name, heading, details, count }, renderContent) {
   const popup = window.open('about:blank', '_blank')
   if (!popup) return false
   popup.opener = null
-  renderPrintDocument(popup.document, articles, options)
-  await popup.document.fonts.load('10pt Pretendard').catch(() => {})
+  const doc = popup.document
+  const now = new Date()
+  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map(part => String(part).padStart(2, '0')).join('')
+  const label = name.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ')
+    .trim().replace(/\s+/g, '_').slice(0, 80) || '기사'
+  doc.documentElement.lang = 'ko'
+  doc.title = `DNA_${label}_${date}`
+  append(doc.head, 'style', printStyles)
+  const header = append(doc.body, 'header', '')
+  append(header, 'h1', heading)
+  for (const detail of details.filter(Boolean)) append(header, 'p', detail)
+  const generatedAt = `생성 시각 · ${now.toLocaleString('ko-KR')}`
+  append(header, 'p', count === undefined ? generatedAt : `${generatedAt} / 기사 ${count.toLocaleString('ko-KR')}건`)
+  renderContent(doc)
+  await doc.fonts.load('10pt Pretendard').catch(() => {})
   if (!popup.closed) popup.print()
   return true
+}
+
+export function printArticles(articles, options) {
+  return printDocument({ ...options, count: articles.length }, doc => renderArticleTable(doc, articles))
+}
+
+export function printReport(content, options) {
+  return printDocument(options, doc => {
+    const report = doc.importNode(content, true)
+    report.classList.add('report-print')
+    doc.body.append(report)
+  })
 }

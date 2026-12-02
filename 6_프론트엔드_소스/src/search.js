@@ -62,15 +62,24 @@ export function monthDateRange(month, { date_from, date_to }) {
   }
 }
 
-export async function readApi(path, authorization, signal) {
+export async function readApi(path, authorization, signal, body) {
   const headers = authorization ? { Authorization: authorization } : {}
-  const response = await fetch(`/api/${path}`, { credentials: 'same-origin', headers, signal }).catch(error => {
+  const options = { credentials: 'same-origin', headers, signal }
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    Object.assign(options, { method: 'POST', body: JSON.stringify(body) })
+  }
+  const response = await fetch(`/api/${path}`, options).catch(error => {
     if (signal?.aborted) throw error
     throw new Error('서버에 연결하지 못했습니다. 잠시 후 다시 시도하세요.')
   })
   const data = await response.json().catch(() => null)
   if (!response.ok || !data) {
-    const error = new Error(data?.error || '서버 응답을 읽지 못했습니다. 잠시 후 다시 시도하세요.')
+    const isQuestionUnavailable = response.status === 503 && path.startsWith('search?') &&
+      new URLSearchParams(path.slice(path.indexOf('?') + 1)).has('ask')
+    const fallback = isQuestionUnavailable ? 'AI 질문 변환을 사용할 수 없습니다. 일반 검색을 이용하세요.'
+      : '서버 응답을 읽지 못했습니다. 잠시 후 다시 시도하세요.'
+    const error = new Error(data?.error || fallback)
     error.status = response.status
     error.basic = response.headers.has('www-authenticate')  // SEARCH_PASSWORD 공유 인증 요구(회원 세션 만료와 구분)
     throw error

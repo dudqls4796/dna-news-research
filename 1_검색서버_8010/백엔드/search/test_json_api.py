@@ -15,7 +15,7 @@ from urllib.error import URLError
 
 import pytest
 
-from search import llm_openai, app, engine
+from search import llm_openai, app, engine, report
 
 
 def test_frontend_dist_environment_variable(fixture_dir):
@@ -96,6 +96,143 @@ def test_search_ask_and_optional_followups(client, monkeypatch, news_result):
     assert data['events'][0]['followups'] == data['other_articles']
     assert data['stats']['monthly'][0]['top_keywords'][0]['keyword'] == '코스피'
     assert data['stats']['aspects'] == ['주가']
+
+
+@pytest.fixture
+def report_request(monkeypatch, news_result):
+    criteria = {'ask': '삼성전자 주가', 'kw': '삼성전자', 'q': '삼성전자 주가', 'resolved': '1',
+                'date_from': '2026-10-01', 'date_to': '2026-10-31', 'publisher': '동아일보'}
+    event = news_result['events'][0]
+    first, latest = event['articles']
+    first.update(match_reason={'title': ['삼성전자'], 'keywords': []}, content='전송하면 안 되는 본문')
+    latest.update(published_date='2026-10-05')
+    event.update(tier='core', date_to='2026-10-05', article_count=3)
+    result = {**news_result, 'related_events': [], 'timeline_month_candidates': {'2026-10': [event]}}
+    search = Mock(return_value=result)
+    monkeypatch.setattr(app, 'search', search)
+    monkeypatch.setattr(engine, 'timeline_centers', lambda *_: {})
+    monkeypatch.setattr(engine, 'timeline_keywords', lambda *_: {})
+    monkeypatch.setattr(engine, 'timeline_representative_vectors', lambda _: {})
+    monkeypatch.setattr(engine, 'query_embedding', lambda _: [1.0])
+    monkeypatch.setattr(engine, 'judge_timeline_relevance', Mock(side_effect=AssertionError('타임라인 AI 판정 호출')))
+    monkeypatch.setattr(engine, 'summarize_timeline', Mock(side_effect=AssertionError('타임라인 AI 요약 호출')))
+    monkeypatch.setattr(app, 'timeline_articles', lambda *_: ({(True, 1): [latest, first, latest]}, {}))
+    return {'criteria': criteria, 'outline': ['개요', '월별 보도 추이', '주요 사건 타임라인', '쟁점']}, search
+
+
+@pytest.mark.parametrize('missing', ['OPENAI_API_KEY', 'OPENAI_MODEL'])
+def test_report_builds_data_without_openai(client, monkeypatch, report_request, missing):
+    body, search = report_request
+    monkeypatch.setenv(missing, '')
+    generate = Mock()
+    monkeypatch.setattr(llm_openai, 'chat_json', generate)
+    response = client.post('/api/report', json=body)
+    assert response.status_code == 200
+    search.assert_called_once_with({'keywords': '삼성전자', 'q': '삼성전자 주가', 'date_from': '2026-10-01',
+                                    'date_to': '2026-10-31', 'publisher': '동아일보'}, timeline=True, cover_months=True)
+    data = response.json()
+    assert data['generation_status'] == 'configuration_required'
+    overview, monthly, timeline, issues = data['sections']
+    assert timeline['basis'] == '월별 대표 사건(보도 언론사 수 기준)'
+    assert overview['sentences'] == issues['sentences'] == []
+    assert monthly['months'] == [{'month': '2026-10', 'count': 2}]
+    event, = timeline['events']
+    assert (event['article_count'], event['publisher_count']) == (2, 2)
+    assert event['first_report']['url'] == 'https://example.com/5'
+    assert event['latest_report']['url'] == 'https://example.com/6'
+    assert '사실 판정' in data['coverage_note']
+    generate.assert_not_called()
+
+
+def test_report_selects_one_event_per_month_and_uses_it_for_generation(monkeypatch):
+    def event(group_id, day, publishers):
+        articles = [{'id': group_id * 100 + i, 'title': str(group_id), 'publisher': publisher,
+                     'published_date': day, 'url': f'https://example.com/{group_id}/{i}'}
+                    for i, publisher in enumerate(publishers)]
+        return {'group_id': group_id, 'representative': articles[0], 'articles': articles, 'followups': []}
+
+    items = [event(9, '2026-02-01', ['A']), event(8, None, ['A', 'B', 'C']),
+             event(7, '2026-01-01', ['A', 'B']), event(6, '2026-01-02', ['A', 'B', 'C']),
+             event(5, '2026-01-03', ['A', 'B', 'C', 'A']),
+             event(4, '2026-01-02', ['A', 'B', 'C', 'A']),
+             event(3, '2026-01-02', ['A', 'B', 'C', 'A'])]
+    generate = Mock(return_value=({'section_0': []}, 0))
+    monkeypatch.setattr(report.llm_openai, 'configuration_error', lambda: None)
+    monkeypatch.setattr(report.llm_openai, 'chat_json', generate)
+    result = report.build_report(['개요', '주요 사건 타임라인'], {}, items, lambda a: a['url'])
+    timeline = result['sections'][1]
+    assert timeline['basis'] == '월별 대표 사건(보도 언론사 수 기준)'
+    assert [e['title'] for e in timeline['events']] == ['3', '9']
+    assert [[a['title'] for a in group['articles']] for group in generate.call_args.args[1]['events']] == [
+        ['3'] * 4, ['9']]
+
+
+def test_report_ignores_blank_search_criteria(client, report_request):
+    body, search = report_request
+    body['criteria'] = {'kw': '삼성전자', 'q': '삼성전자 주가', 'mode': '', 'ask': '',
+                        'date_from': '', 'date_to': '', 'publisher': ''}
+    body['outline'] = ['월별 보도 추이']
+    response = client.post('/api/report', json=body)
+    assert response.status_code == 200
+    search.assert_called_once_with({'keywords': '삼성전자', 'q': '삼성전자 주가'}, timeline=True, cover_months=True)
+
+
+def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_sentences(client, monkeypatch, report_request):
+    body, _ = report_request
+    body['outline'] = ['개요', '기사 간 차이', '후속 취재 아이디어']
+    generate = Mock(return_value=({
+        'section_0': [{'text': '주가 상승을 보도했다.', 'article_ids': [5, 9999, 5]},
+                      {'text': '자료에 없는 문장', 'article_ids': [9999]}],
+        'section_1': [{'text': '한국일보도 상승 소식을 보도했다.', 'article_ids': [6]}],
+        'section_2': [{'text': '어떤 자료를 근거로 상승 원인을 설명했는가?', 'article_ids': [5]}],
+        'section_3': [{'text': '제외된 항목', 'article_ids': [5]}],
+    }, 1.2))
+    monkeypatch.setattr(llm_openai, 'chat_json', generate)
+    response = client.post('/api/report', json=body)
+    assert response.status_code == 200
+    data = response.json()
+    assert data['generation_status'] == 'complete'
+    assert [section['title'] for section in data['sections']] == body['outline']
+    overview, custom, followups = data['sections']
+    sentence, = overview['sentences']
+    assert sentence['text'] == '주가 상승을 보도했다.'
+    assert [source['url'] for source in sentence['sources']] == ['https://example.com/5']
+    assert custom['sentences'][0]['sources'][0]['url'] == 'https://example.com/6'
+    assert followups['sentences'][0]['sources'][0]['article_id'] == 5
+    generate.assert_called_once()
+    _, payload, schema = generate.call_args.args
+    assert set(schema['properties']) == {'section_0', 'section_1', 'section_2'}
+    articles = payload['events'][0]['articles']
+    assert {a['article_id'] for a in articles} == {5, 6}
+    assert all(set(a) == {'article_id', 'title', 'publisher', 'published_date', 'keywords'} for a in articles)
+    assert next(a for a in articles if a['article_id'] == 5)['keywords'] == ['삼성전자']
+
+
+def test_report_preserves_data_when_openai_fails_and_skips_call_for_data_only(client, monkeypatch, report_request):
+    body, _ = report_request
+    generate = Mock(side_effect=llm_openai.LLMUnavailable('모의 연결 오류'))
+    monkeypatch.setattr(llm_openai, 'chat_json', generate)
+    failed = client.post('/api/report', json=body).json()
+    generate.assert_called_once()
+    assert failed['generation_status'] == 'failed'
+    assert failed['sections'][0]['sentences'] == []
+    body['outline'] = ['월별 보도 추이', '주요 사건 타임라인']
+    data_only = client.post('/api/report', json=body).json()
+    assert data_only['generation_status'] == 'not_requested'
+    assert data_only['sections'] == failed['sections'][1:3]
+    generate.assert_called_once()
+
+
+def test_report_uses_search_authentication(client, monkeypatch, report_request):
+    body, search = report_request
+    monkeypatch.setenv('REQUIRE_LOGIN', '1')
+    monkeypatch.setattr(app, 'session_ok', lambda _: False)
+    assert client.post('/api/report', json=body).status_code == 401
+    monkeypatch.setattr(app, 'session_ok', lambda _: True)
+    monkeypatch.setenv('SEARCH_PASSWORD', 'fixture-password')
+    response = client.post('/api/report', json=body)
+    assert response.status_code == 401 and 'www-authenticate' in response.headers
+    search.assert_not_called()
 
 
 def test_stats_endpoint_and_fast_search_options(client, monkeypatch, news_result):

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import logoUrl from './assets/dice-logo-vector.svg'
 import { folderName, loadFavorites, memberApi } from './account.js'
 import { printArticles } from './articlePrint.js'
+import TrendReport from './TrendReport.jsx'
 import {
   articleKey, articleMatchesFilters, articleUrl, downloadArticles, emptyConditions, emptyFilters, eventReports, filterEvents,
   monthDateRange, queryString, readApi, readSearchUrl, resolvedCriteria, searchConditions, searchQuery, uniqueArticles, writeSearchUrl,
@@ -572,12 +573,12 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
   const clearNoticeAfterAction = useRef(false)
   const [withdrawOpen, setWithdrawOpen] = useState(false)
   const hasSearch = Boolean(criteria.ask || criteria.kw || criteria.q)
-  const result = search?.criteria === criteria ? search.data : null
+  const result = search?.criteria === criteria ? search.data ?? null : null
   const error = search?.criteria === criteria ? search.error : ''
   const monthSelection = selectedMonth?.result === result ? selectedMonth : null
   const monthResponse = monthSearch?.selection === monthSelection ? monthSearch : null
-  const timelineData = timeline?.result === result && timeline.retry === timelineRetry ? timeline : null
-  const statsResponse = stats?.result === result && stats.retry === statsRetry ? stats : null
+  const timelineData = timeline && timeline.result === result && timeline.retry === timelineRetry ? timeline : null
+  const statsResponse = stats && stats.result === result && stats.retry === statsRetry ? stats : null
   const trendStats = result?.stats || statsResponse?.data
   const effective = result ? resolvedCriteria(criteria, result) : criteria
   const favoriteQuery = (criteria.ask || [criteria.kw, criteria.q].filter(Boolean).join(' ')).trim().replace(/\s+/g, ' ').slice(0, 500)
@@ -907,6 +908,9 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
         onRemove={row => removeFavorites([row.id], 'id', '북마크를 삭제했습니다.')} /> : <>
         <SearchBox ask={ask} setAsk={setAsk} criteria={criteria} conditions={conditions} setConditions={setConditions} onSearch={submitSearch} publishers={publishers} status={status} showIntro={showIntro} />
         {hasResults && <>
+          <TrendReport key={queryString(criteria)} queryLabel={queryLabel}
+            criteria={{ ...effective, ...searchConditions(result.params), resolved: '1', mode: '' }}
+            authorization={authorization} onAuthRequired={onAuthRequired} />
           {hasCoreResults && <>
           <Timeline data={timelineData?.data} notice={absenceNotice} actions={actions} hasRelatedOnly={!result.events.length && Boolean(result.related_events?.length)}
             error={result.ai_error || timelineData?.error} onRetry={timelineData?.error ? () => setTimelineRetry(count => count + 1) : null} />

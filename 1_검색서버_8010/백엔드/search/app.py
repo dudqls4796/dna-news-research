@@ -20,6 +20,7 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit, urlencode
 
 try:
+    from .report import build_report, report_outline
     from .llm_openai import configuration_error, llm_model
     from .engine import (SearchError, LLMConfigurationError, LLMError, LLMUnavailable, QuestionConversionError, search, start_model_warmup, warm_duplicate_snapshot,
                          generate_timeline,
@@ -29,6 +30,7 @@ try:
                          PERSON_BRANCH_CONTEXTS, REGISTERED_PERSON_NAMES, MAJOR_CATEGORIES,
                          followup_key, FOLLOWUP_WINDOW_DAYS, list_publishers, major_publishers, OTHER_PUBLISHERS)
 except ImportError:
+    from report import build_report, report_outline
     from llm_openai import configuration_error, llm_model
     from engine import (SearchError, LLMConfigurationError, LLMError, LLMUnavailable, QuestionConversionError, search, start_model_warmup, warm_duplicate_snapshot,
                         generate_timeline,
@@ -1020,6 +1022,24 @@ def handle_publishers(_query: str) -> tuple[dict, int]:
                           + [{'value': OTHER_PUBLISHERS, 'label': '기타 언론사'}]}, 200
 
 
+def handle_report(body: dict) -> tuple[dict, int]:
+    criteria = body.get('criteria')
+    if not isinstance(criteria, dict) or not all(type(value) in (str, int) for value in criteria.values()):
+        return {'error': '검색 조건을 확인하세요.'}, 400
+    try:
+        outline = report_outline(body.get('outline'))
+    except ValueError as exc:
+        return {'error': str(exc)}, 400
+    result, status = handle_query(urlencode({key: value for key, value in criteria.items() if value != ''}),
+                                  as_json=True, timeline=True, cover_months=True)
+    if status != 200:
+        return result, status
+    generated = generate_timeline(result, data_only=True)
+    reports, followups = timeline_articles(generated['items'], timeline_params(result))
+    items = timeline_display_items(generated['items'], reports, followups)
+    return build_report(outline, result, items, article_url), 200
+
+
 def handle_timeline(query: str, *, as_json: bool = False) -> tuple[str | dict, int]:
     result, status = handle_query(query, as_json=True, timeline=True, cover_months=as_json)
     if status != 200:
@@ -1190,6 +1210,13 @@ def api_warmup():
 def api(request: Request):
     data, status = API_HANDLERS[request.url.path](request.url.query)
     return JSONResponse(data, status_code=status, headers=HEADERS)
+
+
+@app.post('/api/report')
+def api_report(body: dict):
+    data, status = handle_report(body)
+    return JSONResponse(data, status_code=status, headers=HEADERS)
+
 
 @app.get("/timeline", response_class=HTMLResponse)
 def timeline(request: Request):

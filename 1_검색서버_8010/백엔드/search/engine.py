@@ -2137,7 +2137,7 @@ def selected_timeline_events(result: dict) -> list[dict]:
     return select_timeline_events(result, timeline_candidates(result))
 
 
-def match_timeline(result: dict) -> dict:
+def match_timeline(result: dict, *, data_only: bool = False) -> dict:
     """항목 목록은 LLM 응답과 무관하게 서버 원본으로 구성한다."""
     selected = selected_timeline_events(result)
     items = []
@@ -2151,8 +2151,8 @@ def match_timeline(result: dict) -> dict:
                 'source_label': primary + (f' 외 {len(publishers)-1}개 언론사' if len(publishers) > 1 else ''),
                 'publishers': publishers}
         items.append(item)
-    return {'headline': selected[0]['representative']['title'] if selected else '',
-            'items': items, 'model': llm_model()}
+    return {'headline': selected[0]['representative']['title'] if selected else '', 'items': items,
+            **({} if data_only else {'model': llm_model()})}
 
 
 def timeline_summary_input(events: list[dict]) -> list[dict]:
@@ -2785,7 +2785,7 @@ def expand_timeline_months(approved: list[dict], month_candidates: dict[str, lis
     return sorted(display, key=lambda event: (event['date_from'], event['group_id'])), summaries
 
 
-def generate_timeline(result: dict) -> dict:
+def generate_timeline(result: dict, *, data_only: bool = False) -> dict:
     started = perf_counter()
     params = timeline_params(result)
     digest = params.get('mode') == 'digest'
@@ -2798,6 +2798,8 @@ def generate_timeline(result: dict) -> dict:
     month_candidates = result.get('timeline_month_candidates', {})
     if (not (result['events'] or result.get('related_events') or month_candidates)
             and (tiered or not params['keywords'] or result.get('data_absence'))):
+        if data_only:
+            return {'items': []}
         return {"items": [], "headline": "", "lead": "", "model": llm_model(), "llm_ms": 0, "cached": False,
                 "filter_relaxed": False, "no_relevant_events": has_query}
     candidates = (keyword_timeline_candidates(params) if params['keywords'] and not tiered
@@ -2818,7 +2820,7 @@ def generate_timeline(result: dict) -> dict:
     retrieved_count = len(candidates)
     query_min_cos = timeline_query_min_cos() if params['keywords'] and params['q'] else 0.85
     candidate_ms = (perf_counter() - started) * 1000
-    key = (TIMELINE_REVISION, llm_model(),
+    key = None if data_only else (TIMELINE_REVISION, llm_model(),
            tuple(sorted(params["keywords"])), params["q"], params["limit"],
            tuple(params.get('required_terms', ())), tuple(params.get('supporting_terms', ())),
            params.get('date_from'), params.get('date_to'), params.get('publisher'),
@@ -2826,7 +2828,7 @@ def generate_timeline(result: dict) -> dict:
            MERGE_GAP_DAYS, MERGE_MIN_COS, MERGE_MAX_SPAN_DAYS, MERGE_KEYWORD_LIMIT, TIMELINE_LIMIT, TIMELINE_CANDIDATES,
            query_min_cos, preserve_months,
            json.dumps([candidates, month_candidates], ensure_ascii=False, sort_keys=True))
-    cached = _cache_get(_timeline_cache, key)
+    cached = _cache_get(_timeline_cache, key) if key is not None else None
     if cached is not None:
         return {**cached, "cached": True, 'generation_ms': (perf_counter() - started) * 1000}
     retrieved = candidates
@@ -2850,6 +2852,8 @@ def generate_timeline(result: dict) -> dict:
         if not filter_relaxed:
             candidates = filtered
     if not candidates and not month_candidates:
+        if data_only:
+            return {'items': []}
         timeline = {'items': [], 'headline': '', 'lead': '', 'model': llm_model(),
                     'llm_ms': 0, 'llm_calls': 0, 'cached': False, 'months': [], 'month_fallback_count': 0,
                     'summary_status': '생략', 'summary_attempts': 0, 'summary_checks': [],
@@ -2865,6 +2869,14 @@ def generate_timeline(result: dict) -> dict:
     merge_ms = (perf_counter() - started) * 1000
     # 계층이 있는 검색은 원래 검색 순위를 동률 기준으로 유지한다.
     result = {**result, **({'timeline_candidates': retrieved} if params['keywords'] and not tiered else {})}
+    if data_only:
+        if cover_months:
+            approved = select_timeline_events({**result, 'monthly_event_selection': True}, merged,
+                                              month_limit=TIMELINE_MONTH_LIMIT)
+            result['timeline_events'], _ = expand_timeline_months(approved, month_candidates, [])
+        else:
+            result['timeline_events'] = select_timeline_events(result, merged)
+        return match_timeline(result, data_only=True)
     if cover_months:
         # 관련성 판정과 AI 요약의 입력 한도를 그대로 유지한다.
         result.pop('monthly_event_selection', None)

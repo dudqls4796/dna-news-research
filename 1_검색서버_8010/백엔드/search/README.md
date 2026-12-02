@@ -181,3 +181,20 @@ v0.1.84 실측(단위 ms, CLI 전체는 모델 준비 후 `elapsed_ms`, 집계�
 `elapsed_ms`는 요청 대기·임베딩·접속·SQL·사건 접기를 포함한다. `timings`에는 `embedding_ms`, `connection_ms`, `candidates_ms`, `stats_ms`, `groups_ms`, `details_ms`가 있다. `stats_ms`는 통계 CTE 실행·결과 수신을 포함하며, 키워드 검색에서는 재사용할 교집합 확정 시간도 포함한다. `candidates_ms`는 해당 ID의 검색·정렬 시간이다. 모델 준비 후 실측과 준비 중 요청은 구분한다.
 
 DB 연결은 기본 읽기 전용이며 `REPEATABLE READ READ ONLY`·`transaction_read_only=on`을 확인한다. SELECT·SHOW·트랜잭션 로컬 설정만 실행하고 **DB 쓰기·스키마 변경·인덱스 생성은 하지 않는다**. SQL당 제한 시간은 10초다. 제목 trgm GIN이 없어 제목 전체 스캔은 하지 않으며 추출 키워드 형태 차이·제목에만 있는 단어는 누락될 수 있다. 제목 임베딩 검색이므로 재판 결과·수상자 정답을 추출하지 않으며 관련·예상 보도가 상위일 수 있다.
+
+## 트렌드 분석 보고서
+
+`POST /api/report`는 JSON의 `criteria`에 `/api/search`와 같은 검색 조건을 받고, `outline`에 표시 순서대로 항목 이름을 받는다.
+
+```json
+{
+  "criteria": {"kw": "삼성전자", "q": "주가", "date_from": "2026-10-01", "date_to": "2026-10-31"},
+  "outline": ["개요", "월별 보도 추이", "주요 사건 타임라인", "쟁점", "후속 취재 아이디어", "추가 확인 사항"]
+}
+```
+
+DNA 화면에서는 검색 결과의 **보고서 만들기**에서 목차를 편집하고 **생성**을 누른다. 화면은 이미 적용된 검색 조건을 `resolved=1`과 함께 보내 질문을 다시 변환하는 호출을 피한다. **PDF 저장**은 기존 기사 내보내기와 같은 인쇄 창을 열어 보고서와 원문 링크를 출력한다.
+
+- `sections`는 요청한 목차 순서대로 반환된다. 월별 보도 추이의 `months`는 월별 기사 수이고, 타임라인의 `events`는 중복 제거한 동일 사건 보도 수, 언론사 수, 최초·최근 보도의 원문을 담는다. 기준을 설명하는 `coverage_note`도 반환한다.
+- 문장 항목은 보고서당 OpenAI 구조화 출력 요청 1회로 생성한다. 입력은 선택한 항목 이름과 기사 제목·키워드·언론사·발행일·식별자, 월별 건수와 사건 묶음이다. 응답에서 입력에 있는 기사 ID만 `sentences[].sources`의 원문 링크로 연결하고 유효한 근거가 없는 문장은 제외한다.
+- `generation_status`는 `complete`, `not_requested`, `configuration_required`, `failed`, `no_evidence` 중 하나다. OpenAI 설정 누락 또는 요청 오류 시에도 선택된 데이터 항목을 반환한다. 검색 API의 회원 세션, Basic 인증, 요청 제한을 적용한다.
