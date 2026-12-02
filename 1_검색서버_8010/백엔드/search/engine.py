@@ -21,14 +21,18 @@ import unicodedata
 from threading import Event, Lock, Thread
 from time import perf_counter, monotonic
 from urllib.request import Request, urlopen
-from urllib.error import URLError
 
 from dotenv import dotenv_values
 
 if __package__:
-    from . import prompts
+    from . import llm_openai, prompts
+    from .llm_openai import (LLM_TIMEOUT, LLMConfigurationError, LLMError, LLMUnavailable,
+                             chat_json, chat_message, chat_messages, llm_model, parse_json, remaining_time)
 else:
+    import llm_openai
     import prompts
+    from llm_openai import (LLM_TIMEOUT, LLMConfigurationError, LLMError, LLMUnavailable,
+                            chat_json, chat_message, chat_messages, llm_model, parse_json, remaining_time)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "db"))
 import psycopg
@@ -256,14 +260,11 @@ _model_lock = Lock()
 _warmup_lock = Lock()
 _warmup_thread = None
 _warmup_done = Event()
-# ponytail: Ollama 호출은 프로세스별 전역 잠금으로 직렬화한다. 다중 워커 간 공유하지 않는다.
-_llm_lock = Lock()
 _web_conversion_lock = Lock()
 _cache_lock = Lock()
 _ask_cache = OrderedDict()
 _category_cache = OrderedDict()
 _timeline_cache = OrderedDict()
-LLM_TIMEOUT = 60
 TAVILY_TIMEOUT = 5
 TAVILY_RESULTS = 4
 WEB_CONVERSION_TIMEOUT = 8
@@ -271,7 +272,9 @@ WEB_KNOWN_MIN_ARTICLES = 3
 WEB_TITLE_SAMPLE = 32
 WEB_SEARCH_TOOL = {"type": "function", "function": {
     "name": "web_search", "description": "미등록 줄임말·신조어·동명이인·고유명사의 뜻과 명칭 확인",
-    "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+    "strict": True,
+    "parameters": {"type": "object", "properties": {"query": {"type": "string"}},
+                   "required": ["query"], "additionalProperties": False},
 }}
 WEB_LOOKUP_SCHEMA = {
     "type": "object", "properties": {"query": {"type": ["string", "null"]}},
@@ -556,7 +559,7 @@ QUESTION_TERM_FIELDS = ('required_terms', 'supporting_terms', 'subject_names', '
 ASK_SCHEMA = {"type": "object", "properties": {
     "keywords": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
     **{field: {"type": "array", "items": {"type": "string"}, "maxItems": 8} for field in QUESTION_TERM_FIELDS},
-    "person_category": {"enum": [None, *MAJOR_CATEGORIES]},
+    "person_category": {"type": ["string", "null"], "enum": [None, *MAJOR_CATEGORIES]},
     "q": {"type": "string", "description": "질문의 핵심 대상과 행동을 모두 보존한 짧은 명사형 기사 제목. 질문형 금지."},
     "date_from": {"type": ["string", "null"], "description": "발행일 시작 YYYY-MM-DD, 조건 없으면 null"},
     "date_to": {"type": ["string", "null"], "description": "발행일 끝 YYYY-MM-DD(포함), 조건 없으면 null"},
@@ -569,24 +572,8 @@ ASK_WEB_SCHEMA = {**ASK_SCHEMA, "properties": {**ASK_SCHEMA["properties"], "reso
 }}, "required": [*ASK_SCHEMA["required"], "resolved_alias"]}
 
 
-class LLMError(Exception):
-    """로컬 AI 실패. 내부 응답이나 접속 정보는 공개하지 않는다."""
-
-
-class LLMUnavailable(LLMError):
-    """Ollama에 연결할 수 없다."""
-
-
 class QuestionConversionError(LLMError):
     """질문을 해석하지 못했고 대체 검색 조건도 없다."""
-
-
-def llm_model() -> str:
-    return os.environ.get("LLM_MODEL", "qwen3:4b")
-
-
-def llm_think() -> bool:
-    return os.environ.get("LLM_THINK", "").strip().lower() in {"1", "true"}
 
 
 def _cache_get(cache, key):
@@ -606,84 +593,6 @@ def _cache_put(cache, key, value):
             cache.popitem(last=False)
 
 
-def ollama_available() -> bool:
-    try:
-        with urlopen(os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/") + "/api/tags", timeout=1) as response:
-            models = json.load(response).get("models", [])
-        return any(m.get("name") == llm_model() or m.get("model") == llm_model() for m in models)
-    except Exception:
-        return False
-
-
-def _ollama_message(messages: list[dict], *, schema: dict | None = None,
-                    tools: list[dict] | None = None, deadline: float | None = None,
-                    num_predict: int | None = None) -> tuple[dict, float]:
-    started = monotonic()
-    web_attempt = deadline is not None
-    if deadline is None:
-        deadline = started + LLM_TIMEOUT
-    if not _llm_lock.acquire(timeout=max(0, deadline - started)):
-        if web_attempt:
-            raise TimeoutError()
-        raise LLMError("로컬 AI 대기 시간이 초과되었습니다. 잠시 후 다시 시도하세요.")
-    try:
-        payload = {"model": llm_model(), "stream": False, "think": llm_think(),
-                   "options": {"temperature": 0}, "messages": messages}
-        if schema is not None:
-            payload["format"] = schema
-        if tools:
-            payload["tools"] = tools
-            num_predict = 128 if num_predict is None else num_predict
-        if num_predict is not None:
-            payload["options"]["num_predict"] = num_predict
-        req = Request(os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/") + "/api/chat",
-                      data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"})
-        with urlopen(req, timeout=remaining_time(deadline)) as response:
-            envelope = json.loads(response.read(1_000_000))
-        message = envelope["message"]
-        if not isinstance(message, dict):
-            raise ValueError()
-        return message, round((monotonic() - started) * 1000, 1)
-    except (TimeoutError, URLError) as exc:
-        if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
-            if web_attempt:
-                raise TimeoutError() from None
-            raise LLMError("로컬 AI 응답 시간이 초과되었습니다. 잠시 후 다시 시도하세요.") from None
-        raise LLMUnavailable("로컬 AI 연결 안 됨 · 기존 필수 키워드와 자연어 주제로 검색하세요.") from None
-    except Exception:
-        raise LLMError("로컬 AI 응답을 처리하지 못했습니다. 잠시 후 다시 시도하세요.") from None
-    finally:
-        _llm_lock.release()
-
-
-def _chat_messages(system: str, data: dict | str) -> list[dict]:
-    return [{"role": "system", "content": system},
-            {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]
-
-
-def _chat_json(message: dict) -> dict:
-    try:
-        # Ollama는 생각 텍스트를 별도의 thinking 필드에 담는다.
-        output = json.loads(message["content"])
-        if isinstance(output, dict):
-            return output
-    except (KeyError, TypeError, ValueError):
-        pass
-    raise LLMError("로컬 AI 응답을 처리하지 못했습니다. 잠시 후 다시 시도하세요.")
-
-
-def ollama_chat(system: str, data: dict | str, schema: dict, deadline: float | None = None, *,
-                num_predict: int | None = None) -> tuple[dict, float]:
-    options = {'deadline': deadline} if deadline is not None else {}
-    if num_predict is not None:
-        options['num_predict'] = num_predict
-    try:
-        message, elapsed = _ollama_message(_chat_messages(system, data), schema=schema, **options)
-    except TimeoutError:
-        raise LLMError('로컬 AI 응답 시간이 초과되었습니다. 잠시 후 다시 시도하세요.') from None
-    return _chat_json(message), elapsed
-
-
 def tavily_api_key() -> str:
     if key := os.environ.get('TAVILY_API_KEY', '').strip():
         return key
@@ -692,13 +601,6 @@ def tavily_api_key() -> str:
         return (values.get('TAVILY_API_KEY') or '').strip()
     except (OSError, UnicodeError):
         return ''
-
-
-def remaining_time(deadline: float) -> float:
-    remaining = deadline - monotonic()
-    if remaining <= 0:
-        raise TimeoutError()
-    return remaining
 
 
 def tavily_search(query: str, api_key: str, *, timeout: float = TAVILY_TIMEOUT) -> list[dict]:
@@ -746,16 +648,17 @@ def web_query_conversion(data: dict, api_key: str, candidates: list[str]) -> tup
 
 def _web_query_conversion(data: dict, api_key: str, candidates: list[str],
                           deadline: float, abandoned: Event) -> tuple[dict | None, float, str | None]:
-    messages = _chat_messages(prompts.QUERY_WEB_LOOKUP, {**data, 'web_candidates': candidates})
-    message, elapsed = _ollama_message(messages, schema=WEB_LOOKUP_SCHEMA, tools=[WEB_SEARCH_TOOL], deadline=deadline)
+    messages = chat_messages(prompts.QUERY_WEB_LOOKUP, {**data, 'web_candidates': candidates})
+    message, elapsed = chat_message(messages, schema=WEB_LOOKUP_SCHEMA, tools=[WEB_SEARCH_TOOL], deadline=deadline)
     tool_calls = message.get('tool_calls')
     if tool_calls:
-        function = tool_calls[0]['function']
+        tool_call = tool_calls[0]
+        function = tool_call['function']
         if function['name'] != 'web_search':
             raise ValueError('알 수 없는 도구')
-        query = function['arguments']['query']
+        query = json.loads(function['arguments'])['query']
     else:
-        query = _chat_json(message)['query']
+        query = parse_json(message)['query']
         if query is None:
             return None, elapsed, None
     query = ' '.join(query.split())
@@ -773,13 +676,15 @@ def _web_query_conversion(data: dict, api_key: str, candidates: list[str],
     if not evidence:
         raise ValueError('웹 확인 결과 없음')
     messages[0]['content'] = prompts.QUERY_CONVERSION + ' ' + prompts.QUERY_WEB_RESULT
-    messages.extend([
-        {'role': 'assistant', 'content': '', 'tool_calls': [
-            {'function': {'name': 'web_search', 'arguments': {'query': query}}}]},
-        {'role': 'tool', 'tool_name': 'web_search', 'content': json.dumps(evidence, ensure_ascii=False)},
-    ])
-    message, final_ms = _ollama_message(messages, schema=ASK_WEB_SCHEMA, deadline=deadline)
-    raw = _chat_json(message)
+    if tool_calls:
+        messages.extend([
+            {'role': 'assistant', 'tool_calls': [tool_call]},
+            {'role': 'tool', 'tool_call_id': tool_call['id'], 'content': json.dumps(evidence, ensure_ascii=False)},
+        ])
+    else:
+        messages[1]['content'] = json.dumps({**data, 'web_search': evidence}, ensure_ascii=False)
+    message, final_ms = chat_message(messages, schema=ASK_WEB_SCHEMA, deadline=deadline)
+    raw = parse_json(message)
     if not (isinstance(raw.get('q'), str) and raw['q'].strip() and isinstance(raw.get('keywords'), list)
             and all(isinstance(word, str) for word in raw['keywords'])):
         raise ValueError('잘못된 검색 조건')
@@ -825,7 +730,7 @@ def infer_person_context(topic: str, *, cache_only: bool = False) -> tuple[str, 
     names = [word for word in phrase.groups() if len(word) <= 4 and not is_non_person_entity(word)]
     if not names:
         return None
-    key = (PROMPT_REVISION, os.environ.get('OLLAMA_URL', ''), llm_model(), llm_think(), phrase.groups())
+    key = (PROMPT_REVISION, llm_model(), phrase.groups())
     cached = _cache_get(_category_cache, key)
     if cached is not None:
         context = cached['context']
@@ -837,7 +742,7 @@ def infer_person_context(topic: str, *, cache_only: bool = False) -> tuple[str, 
         'category': {'enum': [None, *MAJOR_CATEGORIES]},
     }, 'required': ['name', 'category'], 'additionalProperties': False}
     try:
-        raw, elapsed = ollama_chat(
+        raw, elapsed = chat_json(
             prompts.PERSON_CONTEXT,
             {'question': ' '.join(phrase.groups()), 'categories': MAJOR_CATEGORIES}, schema)
     except LLMError:
@@ -964,7 +869,7 @@ def postprocess_question(raw: dict, lookup=keyword_frequencies) -> dict:
     words = raw.get("keywords")
     q = raw.get("q")
     if not isinstance(words, list) or not all(isinstance(w, str) for w in words) or not isinstance(q, str) or not q.strip():
-        raise LLMError("로컬 AI 검색 조건이 비어 있습니다. 수동 검색을 이용하세요.")
+        raise LLMError("OpenAI 검색 조건이 비어 있습니다. 수동 검색을 이용하세요.")
     candidates = list(dict.fromkeys(canonical_keyword(normalize_query_term(k)) for w in words[:3]
                                     for k in re.split(r"[,\s]+", w.strip()) if k))[:12]
     if alias := raw.get('resolved_alias'):
@@ -1599,7 +1504,7 @@ def convert_question(ask: str, today: date | None = None) -> dict:
                 "date_from": None, "date_to": None, "publisher": None, "llm_ms": 0, "cached": False,
                 "web_query": None, "web_reason": "등록된 대상"}
     api_key = tavily_api_key()
-    key = (QUERY_REVISION, today.isoformat(), os.environ.get("OLLAMA_URL", ""), llm_model(), llm_think(),
+    key = (QUERY_REVISION, today.isoformat(), llm_model(),
            ask, bool(api_key))
     cached = _cache_get(_ask_cache, key)
     if cached is not None:
@@ -1627,7 +1532,7 @@ def convert_question(ask: str, today: date | None = None) -> dict:
             web_reason, web_failed = '웹 확인 실패', True
         web_wait_ms = round((perf_counter() - started) * 1000, 1)
     if raw is None:
-        raw, elapsed = ollama_chat(prompts.QUERY_CONVERSION, data, ASK_SCHEMA)
+        raw, elapsed = chat_json(prompts.QUERY_CONVERSION, data, ASK_SCHEMA)
         elapsed = round(elapsed + web_wait_ms, 1)
     try:
         source_words = set(TOPIC_WORD.findall(source.casefold()))
@@ -2423,8 +2328,7 @@ def judge_timeline_relevance(events: list[dict], params: dict, *, first_number: 
         pattern = ','.join(f'{label}[012]' for label in labels)
         schema = {'type': 'object', 'properties': {'r': {'type': 'string', 'pattern': f'^{pattern}$'}},
                   'required': ['r'], 'additionalProperties': False}
-        options = {} if llm_think() else {'num_predict': 16 + 4 * len(events)}
-        raw, elapsed = ollama_chat(system, data, schema, deadline, **options)
+        raw, elapsed = chat_json(system, data, schema, deadline)
         packed = raw.get('r')
         if not isinstance(packed, str) or not re.fullmatch(pattern, packed) or set(raw) != {'r'}:
             raise LLMError('사건 관련성 판정 응답 형식이 잘못되었습니다.')
@@ -2434,7 +2338,7 @@ def judge_timeline_relevance(events: list[dict], params: dict, *, first_number: 
             raise LLMError('압축 관련성 판정에서 대부분의 후보에 같은 채택 여부가 반환되었습니다.')
     else:
         system += '번호마다 0, 1, 2 중 하나를 쓴다.'
-        decisions, elapsed = ollama_chat(system, data, schema, deadline)
+        decisions, elapsed = chat_json(system, data, schema, deadline)
         if any(type(decisions.get(number)) is not int or decisions[number] not in (0, 1, 2) for number in numbers):
             raise LLMError('사건 관련성 판정 응답 형식이 잘못되었습니다.')
         grades = [decisions[number] for number in numbers]
@@ -2843,9 +2747,7 @@ def summarize_timeline(month_inputs: list[dict], params: dict, deadline: float |
     data.update(required_keywords=params['keywords'], events=headlines, displayed_flow=displayed_flow)
     if flow:
         data['flow'] = groups
-    # 생각 모드에서는 같은 토큰 상한이 생각 텍스트에도 적용된다.
-    options = {} if llm_think() else {'num_predict': 136 + 36 * sum(map(len, flow.values())) + 12 * len(flow)}
-    raw, elapsed = ollama_chat(system, data, schema, deadline, **options)
+    raw, elapsed = chat_json(system, data, schema, deadline)
     flow_rows = raw.get('flows')
     months = ([{'month': month, 'steps': flow_rows.get(key)} for month, key in zip(flow, groups)]
               if isinstance(flow_rows, dict) else [])
@@ -2916,7 +2818,7 @@ def generate_timeline(result: dict) -> dict:
     retrieved_count = len(candidates)
     query_min_cos = timeline_query_min_cos() if params['keywords'] and params['q'] else 0.85
     candidate_ms = (perf_counter() - started) * 1000
-    key = (TIMELINE_REVISION, os.environ.get("OLLAMA_URL", ""), llm_model(), llm_think(),
+    key = (TIMELINE_REVISION, llm_model(),
            tuple(sorted(params["keywords"])), params["q"], params["limit"],
            tuple(params.get('required_terms', ())), tuple(params.get('supporting_terms', ())),
            params.get('date_from'), params.get('date_to'), params.get('publisher'),
@@ -2999,6 +2901,8 @@ def generate_timeline(result: dict) -> dict:
             relevance_calls += 1
             try:
                 eligible, elapsed = judge_timeline_relevance(pool, params, **options)
+            except LLMConfigurationError:
+                raise
             except LLMError:
                 relevance_ms = (perf_counter() - relevance_started) * 1000
             else:
@@ -3032,6 +2936,8 @@ def generate_timeline(result: dict) -> dict:
         try:
             raw, elapsed = summarize_timeline(month_inputs, params, deadline, aspect_subject=aspect_subject)
             llm_ms += elapsed
+        except LLMConfigurationError:
+            raise
         except LLMError:
             llm_ms += (perf_counter() - summary_started) * 1000
     result['timeline_events'] = summary_events
@@ -3453,7 +3359,7 @@ def _encode_query(q: str) -> str:
 
 
 def start_model_warmup() -> Thread:
-    """임베딩과 Ollama 질문 해석을 백그라운드에서 한 번 준비한다."""
+    """검색 임베딩과 질문 형태소 분석 모델을 백그라운드에서 준비한다."""
     global _warmup_thread
     with _warmup_lock:
         if _warmup_thread is None:
@@ -3464,12 +3370,6 @@ def start_model_warmup() -> Thread:
                     logger.warning('검색 임베딩 모델 워밍업 실패')
                 finally:
                     _warmup_done.set()
-                try:
-                    data = {'question': '누리호', 'search_date': search_date().isoformat()}
-                    messages = _chat_messages(prompts.QUERY_CONVERSION, data)
-                    _ollama_message(messages, schema=ASK_SCHEMA, num_predict=1)
-                except Exception:
-                    logger.warning('Ollama 질문 해석 모델 워밍업 실패')
                 try:
                     question_nouns('검색 모델 준비')
                 except Exception:
@@ -5497,9 +5397,7 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
                 metadata["conversion"] = conversion
             except LLMError as exc:
                 if fallback['mode'] == 'empty':
-                    raise QuestionConversionError(
-                        '질문을 해석하지 못했습니다. 질문 해석 모델(Ollama) 상태를 확인한 후 다시 시도하세요.'
-                    ) from None
+                    raise QuestionConversionError(f'질문을 해석하지 못했습니다. {exc}') from None
                 metadata["ai_error"] = str(exc)
             conversion_ms = (perf_counter() - conversion_start) * 1000
     params = validate_params(params)
@@ -5635,32 +5533,6 @@ def self_test() -> None:
     """DB/모델 없이 입력·순서·접기·정확/HNSW 경로를 점검한다."""
     from unittest.mock import MagicMock, patch
     from io import BytesIO
-
-    captured = []
-
-    def fake_http(request, timeout):
-        captured.append((json.loads(request.data), timeout))
-        return BytesIO(json.dumps({'message': {'content': '{"q":"주제","keywords":[]}',
-                                               'thinking': '검색 조건 검토'}}).encode())
-
-    with patch.dict(globals(), urlopen=fake_http), patch.dict(os.environ, LLM_THINK=''):
-        assert ollama_chat('지시', '질문', ASK_SCHEMA)[0]['q'] == '주제'
-        with patch.dict(os.environ, LLM_THINK='1'):
-            assert ollama_chat('지시', '질문', ASK_SCHEMA)[0]['q'] == '주제'
-    assert captured[0][0]['think'] is False and captured[0][0]['stream'] is False
-    assert captured[1][0]['think'] is True
-    assert captured[0][0]['options']['temperature'] == 0 and captured[0][1] <= LLM_TIMEOUT
-    assert captured[0][0]['messages'] == [
-        {'role': 'system', 'content': '지시'}, {'role': 'user', 'content': '"질문"'},
-    ]
-    for failure in (TimeoutError(), URLError('연결 거절'), ValueError('내부 응답')):
-        with patch.dict(globals(), urlopen=lambda *_a, **_kw: (_ for _ in ()).throw(failure)):
-            try:
-                ollama_chat('지시', '질문', ASK_SCHEMA)
-            except LLMError as exc:
-                assert '내부 응답' not in str(exc) and not _llm_lock.locked()
-            else:
-                raise AssertionError('LLM 오류를 허용함')
 
     converted = postprocess_question({"keywords": ["요즘 러브버그", "미확인", "대통령"], "q": "대량 발생"},
                                     lambda words: {"러브버그": 128, "대통령": 50001})
@@ -5836,34 +5708,34 @@ def self_test() -> None:
     assert timeline_summary_input(selected_timeline_events(dict(result, events=[event, second])))[0]['date_from'] == '2025-12-01'
     with patch.dict(globals(), _timeline_cache=OrderedDict(), timeline_centers=lambda _events: {},
                     timeline_keywords=lambda _events, _required: {}, keyword_timeline_candidates=lambda _p: [event]):
-        with patch.dict(globals(), ollama_chat=lambda *_a, **_kw: (raw, 1.2)):
+        with patch.dict(globals(), chat_json=lambda *_a, **_kw: (raw, 1.2)):
             assert not generate_timeline(result)['cached']
-        with patch.dict(globals(), ollama_chat=lambda *_a: (_ for _ in ()).throw(AssertionError('캐시 미사용'))):
+        with patch.dict(globals(), chat_json=lambda *_a: (_ for _ in ()).throw(AssertionError('캐시 미사용'))):
             assert generate_timeline(result)['cached']
     with patch.dict(globals(), _timeline_cache=OrderedDict(),
                     TIMELINE_RELEVANCE_BATCH=12,
                     timeline_centers=lambda es: {(e.get('grouped', True), e['group_id']): [1.0] for e in es},
                     query_embedding=lambda _q: '[1]',
-                    timeline_keywords=lambda _events, _required: {}, ollama_chat=lambda *_a: (raw, 1.2)):
+                    timeline_keywords=lambda _events, _required: {}, chat_json=lambda *_a: (raw, 1.2)):
         q_only = dict(events=[dict(e, score=.9) for e in ranked], params=dict(keywords=[], q='주제', limit=20))
         q_timeline = generate_timeline(q_only)
         assert [e['group_id'] for e in q_timeline['items']] == list(range(3, 13))
         assert q_timeline['relevance_status'] == '판정 실패' and q_timeline['llm_calls'] == 1
-        with patch(__name__ + '.ollama_chat', side_effect=LLMError('응답 시간 초과')) as chat:
+        with patch(__name__ + '.chat_json', side_effect=LLMError('응답 시간 초과')) as chat:
             q_only['events'] = conflicting
             fallback = generate_timeline(q_only)
             assert [e['group_id'] for e in fallback['items']] == [1, *range(4, 13)]
             assert fallback['relevance_status'] == '판정 실패' and fallback['llm_ms'] >= 0
             assert chat.call_count == 1 and not fallback['cached']
         decisions = {str(i): 0 for i in range(1, 13)}
-        with patch(__name__ + '.ollama_chat', return_value=(decisions, 2)) as chat:
+        with patch(__name__ + '.chat_json', return_value=(decisions, 2)) as chat:
             empty = generate_timeline(q_only)
             assert empty['items'] == [] and empty['no_relevant_events']
             assert empty['relevance_excluded_count'] == 12 and empty['llm_calls'] == 1 and chat.call_count == 1
             assert generate_timeline(q_only)['cached'] and chat.call_count == 1
         q_only['params']['q'] = '다른 주제'
         decisions = {**decisions, '1': 2, '999': 2, '-3': 1}
-        with patch(__name__ + '.ollama_chat', side_effect=[(decisions, 2), (raw, 1)]) as chat:
+        with patch(__name__ + '.chat_json', side_effect=[(decisions, 2), (raw, 1)]) as chat:
             judged = generate_timeline(q_only)
             assert [e['group_id'] for e in judged['items']] == [1] and judged['relevance_excluded_count'] == 11
             assert judged['llm_calls'] == 2 and judged['relevance_ms'] == 2 and judged['llm_ms'] >= 3
@@ -5937,35 +5809,6 @@ def self_test() -> None:
     for bad_summary in ('짧음', '가' * 251, None):
         summary = match_timeline_summary({'summary': bad_summary}, summary_inputs, [])
         assert summary['summary_status'] == '생략' and summary['lead'] is None and summary['summary_attempts'] == 1
-    # /api/chat JSON 파싱부터 월 문장·요약 검사까지 통합 경로를 확인한다. 실패해도 재호출하지 않는다.
-    context = '계좌 거래 내역'
-    grounded_lead = '강선우 공천헌금 사건의 주요 단서는 계좌 거래 내역을 추적하면서 확보한 것으로 보도됐다.'
-    combined_event = dict(event, date_from='2026-01-30', date_to='2026-03-01', summary=grounded_lead,
-                          representative=dict(event['representative'], title=' '.join(
-                              [summary_inputs[0]['title'], *summary_inputs[0]['other_titles']])))
-    combined_result = dict(result, events=[combined_event])
-    for summary_text, status in ((grounded_lead, '통과'), ('짧음', '생략')):
-        combined = {'lead': summary_text, 'context': context}
-
-        def combined_http(request, timeout):
-            payload = json.loads(request.data)
-            assert request.full_url.endswith('/api/chat')
-            assert set(payload['format']['properties']) == {'lead', 'context'}
-            assert 'num_predict' in payload['options'] or llm_think()
-            summary_input = json.loads(payload['messages'][1]['content'])
-            assert summary_input['events'] == [f'{combined_event["representative"]["title"]} — {grounded_lead}']
-            assert 'flow' not in summary_input
-            assert '날짜·기사 번호·인용은 쓰지 않는다' in payload['messages'][0]['content']
-            return BytesIO(json.dumps({'message': {'content': json.dumps(combined)}}).encode())
-
-        with patch.dict(globals(), _timeline_cache=OrderedDict(), timeline_centers=lambda _e: {},
-                        timeline_keywords=lambda *_a: {}, keyword_timeline_candidates=lambda _p: [combined_event]), \
-                patch(__name__ + '.urlopen', side_effect=combined_http) as http:
-            combined_timeline = generate_timeline(combined_result)
-        assert http.call_count == combined_timeline['llm_calls'] == 1
-        assert combined_timeline['summary_status'] == status and combined_timeline['summary_attempts'] == 1
-        assert combined_timeline['months'][0]['text'] == clean_month_title(combined_event['representative']['title'])
-        assert combined_timeline['months'][0]['source'] == '제목'
     sql, values = keyword_timeline_query({'keywords': ['강선우', '공천헌금'], 'q': ''}, None)
     assert 'INTERSECT' in sql and 'GROUP BY grouped, group_id' in sql
     assert 'ORDER BY publisher_count DESC, article_count DESC' in sql and 'article_embeddings' not in sql
@@ -6003,7 +5846,7 @@ def self_test() -> None:
                     timeline_representative_vectors=lambda _es: vectors,
                     timeline_centers=lambda _es: {}, timeline_keywords=lambda *_a: {},
                     query_embedding=lambda _q: '[1,0]',
-                    ollama_chat=lambda _s, _d, schema, _deadline, **_kw: (
+                    chat_json=lambda _s, _d, schema, _deadline, **_kw: (
                         {str(i): 2 for i in range(1, 5)} if '1' in schema['properties'] else
                         {'months': [], 'summary': ''}, 1)):
         relaxed = generate_timeline(combined_result)
@@ -6013,7 +5856,7 @@ def self_test() -> None:
     with patch.dict(globals(), _timeline_cache=OrderedDict(),
                     keyword_timeline_candidates=lambda _p: [],
                     timeline_representative_vectors=lambda _es: {}, query_embedding=lambda _q: '[1,0]'), \
-            patch(__name__ + '.ollama_chat') as llm_mock:
+            patch(__name__ + '.chat_json') as llm_mock:
         empty = generate_timeline(combined_result)
         assert empty['items'] == [] and empty['filter_relaxed'] and not llm_mock.called
     assert timeline_candidates(dict(events=[], timeline_candidates=many)) == many
@@ -6066,7 +5909,7 @@ def self_test() -> None:
     for i in range(101):
         _cache_put(cache, i, {'i': i})
     assert len(cache) == 100 and _cache_get(cache, 0) is None
-    with patch.dict(globals(), convert_question=lambda _a: (_ for _ in ()).throw(LLMUnavailable('로컬 AI 연결 안 됨'))):
+    with patch.dict(globals(), convert_question=lambda _a: (_ for _ in ()).throw(LLMUnavailable('OpenAI 연결 안 됨'))):
         try:
             search({'ask': '질문'})
             assert False, '질문 변환 실패를 알려야 함'
@@ -6201,7 +6044,7 @@ def self_test() -> None:
         return query_embedding("주제")
 
     with patch.dict(globals(), _warmup_thread=None, _warmup_done=Event(),
-                    _encode_query=fake_encode, _ollama_message=MagicMock()):
+                    _encode_query=fake_encode):
         worker = start_model_warmup()
         assert entered.wait(5) and start_model_warmup() is worker
         with ThreadPoolExecutor(max_workers=1) as executor:
@@ -6213,12 +6056,9 @@ def self_test() -> None:
             assert pending.result(timeout=5) == "[1]"
         worker.join(timeout=5)
         assert not worker.is_alive() and calls == ["검색 모델 준비", "주제"]
-        _ollama_message.assert_called_once()
 
     encode = MagicMock(side_effect=[RuntimeError('비공개 원본 오류'), '[1]'])
-    warm_ollama = MagicMock(side_effect=LLMUnavailable('로컬 AI 연결 실패'))
     with patch.dict(globals(), _warmup_thread=None, _warmup_done=Event(),
-                    _encode_query=encode, _ollama_message=warm_ollama):
+                    _encode_query=encode):
         start_model_warmup().join(timeout=5)
         assert query_embedding('주제') == '[1]'
-        warm_ollama.assert_called_once()
