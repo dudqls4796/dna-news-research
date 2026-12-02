@@ -176,8 +176,7 @@ def korean_month(month: str) -> str:
 
 
 def quoted_title(title: str) -> str:
-    return title if title.startswith(('‘', '’', '“', '”', "'", '"')) or title.endswith(
-        ('‘', '’', '“', '”', "'", '"')) else f'‘{title}’'
+    return f'「{title}」'
 
 
 def timeline_fallback(winners: dict) -> list[dict]:

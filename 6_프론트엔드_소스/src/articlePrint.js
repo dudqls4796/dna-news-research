@@ -75,13 +75,30 @@ async function printDocument({ name, heading, details, count }, renderContent, r
   doc.documentElement.lang = 'ko'
   doc.title = `DNA_${label}_${date}`
   append(doc.head, 'style', printStyles)
-  if (report) append(doc.head, 'style', '@page { size: A4; margin: 0; } @media print { body { padding: 15mm; } }')
-  const header = append(doc.body, 'header', '')
+  let container = doc.body
+  if (report) {
+    append(doc.head, 'style', `
+      @page { size: A4; margin: 0; }
+      @media print { body { padding: 0 15mm; } }
+      .report-page > thead { display: table-header-group; }
+      .report-page > tfoot { display: table-footer-group; }
+      .report-page > tbody > tr { break-inside: auto; }
+      .report-page > thead > tr > td, .report-page > tbody > tr > td,
+      .report-page > tfoot > tr > td { padding: 0; border: 0; }
+      .report-page-spacer { height: 15mm; }
+    `)
+    const page = append(doc.body, 'table', '')
+    page.className = 'report-page'
+    append(page.createTHead().insertRow().insertCell(), 'div', '').className = 'report-page-spacer'
+    append(page.createTFoot().insertRow().insertCell(), 'div', '').className = 'report-page-spacer'
+    container = page.createTBody().insertRow().insertCell()
+  }
+  const header = append(container, 'header', '')
   append(header, 'h1', heading)
   for (const detail of details.filter(Boolean)) append(header, 'p', detail)
   const generatedAt = `생성 시각 · ${now.toLocaleString('ko-KR')}`
   append(header, 'p', count === undefined ? generatedAt : `${generatedAt} / 기사 ${count.toLocaleString('ko-KR')}건`)
-  renderContent(doc)
+  renderContent(doc, container)
   await doc.fonts.load('10pt Pretendard').catch(() => {})
   if (!popup.closed) popup.print()
   return true
@@ -92,9 +109,9 @@ export function printArticles(articles, options) {
 }
 
 export function printReport(content, options) {
-  return printDocument(options, doc => {
+  return printDocument(options, (doc, container) => {
     const report = doc.importNode(content, true)
     report.classList.add('report-print')
-    doc.body.append(report)
+    container.append(report)
   }, true)
 }

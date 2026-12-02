@@ -144,10 +144,10 @@ def test_report_builds_data_without_openai(client, monkeypatch, report_request, 
     assert '삼성전자 · 삼성전자 주가 · 동아일보' in criteria['text']
     assert '2026-10-01 ~ 2026-10-31에 해당하는 기사는 총 2건' in criteria['text']
     assert '2026년 10월의 기사는 2건' in peak['text']
-    assert article == {'text': '그달 대표 기사는 ‘삼성전자 주가 상승’입니다.', 'citations': [1]}
+    assert article == {'text': '그달 대표 기사는 「삼성전자 주가 상승」입니다.', 'citations': [1]}
     assert timeline['sentences'] == [{
         'month': '2026-10',
-        'text': '2026년 10월에는 ‘삼성전자 주가 상승’ 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
+        'text': '2026년 10월에는 「삼성전자 주가 상승」 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
     }]
     assert not issues['sentences']
     assert data['footnotes'] == [{'number': 1, **representative['article']}]
@@ -230,14 +230,13 @@ def test_report_requires_all_keywords_in_a_title_and_uses_relevance_for_ties(mon
 
 
 @pytest.mark.parametrize('title', ['‘누리호’ 발사', '누리호 발사”', '"누리호"', "'누리호'", '누리호 발사'])
-def test_report_fallback_title_quotes_do_not_overlap(title):
+def test_report_fallback_title_quotes_preserve_title(title):
     article = {'article_id': 1, 'title': title, 'url': 'https://example.com/1'}
     indicators = {'article': article, 'publisher_count': 1, 'article_count': 1}
     timeline = report.timeline_fallback({'2026-01': (indicators, [])})[0]['text']
     overview = report.overview_fallback({}, [{'month': '2026-01', 'count': 1,
                                               'representative': indicators}])[-1]['text']
-    expected = title if title.startswith(('‘', '’', '“', '”', "'", '"')) or title.endswith(
-        ('‘', '’', '“', '”', "'", '"')) else f'‘{title}’'
+    expected = f'「{title}」'
     assert f'에는 {expected} 관련' in timeline
     assert f'기사는 {expected}입니다' in overview
 
@@ -324,9 +323,9 @@ def test_report_timeline_fills_only_missing_or_invalid_months(monkeypatch):
     assert [sentence['month'] for sentence in section['sentences']] == months
     assert [sentence['text'] for sentence in section['sentences']] == [
         '동아일보가 준비 소식을 보도했다.',
-        '2026년 2월에는 ‘2단계 준비’ 관련 보도가 2개 언론사에서 2건 나왔습니다.',
-        '2026년 3월에는 ‘3단계 준비’ 관련 보도가 2개 언론사에서 2건 나왔습니다.',
-        '2026년 4월에는 ‘4단계 준비’ 관련 보도가 2개 언론사에서 2건 나왔습니다.',
+        '2026년 2월에는 「2단계 준비」 관련 보도가 2개 언론사에서 2건 나왔습니다.',
+        '2026년 3월에는 「3단계 준비」 관련 보도가 2개 언론사에서 2건 나왔습니다.',
+        '2026년 4월에는 「4단계 준비」 관련 보도가 2개 언론사에서 2건 나왔습니다.',
         '이후 준비가 이어졌다고 한국일보가 보도했다.',
     ]
     assert [sentence['citations'] for sentence in section['sentences']] == [[1], [2], [3], [4], [5]]
@@ -347,7 +346,7 @@ def test_report_preserves_data_when_openai_fails_and_skips_call_for_data_only(cl
     assert overview['sentences']
     assert timeline['sentences'] == [{
         'month': '2026-10',
-        'text': '2026년 10월에는 ‘삼성전자 주가 상승’ 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
+        'text': '2026년 10월에는 「삼성전자 주가 상승」 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
     }]
     assert issues['sentences'] == []
     body['outline'] = ['월별 보도 추이']
