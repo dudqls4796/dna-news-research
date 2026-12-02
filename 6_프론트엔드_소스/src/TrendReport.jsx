@@ -51,8 +51,9 @@ function Citations({ numbers, footnotes }) {
     const article = footnotes[number - 1]
     const link = articleUrl(article.url)
     const marker = `[${number}]`
+    const title = [article.title, article.publisher, article.published_date].filter(Boolean).join(' · ')
     return <sup key={number} className="ml-0.5">{link
-      ? <a href={link} target="_blank" rel="noopener noreferrer" aria-label={`${marker} ${article.title}`} className="underline">{marker}</a>
+      ? <a href={link} target="_blank" rel="noopener noreferrer" title={title} aria-label={`${marker} ${title}`} className="underline">{marker}</a>
       : marker}</sup>
   })
 }
@@ -180,12 +181,6 @@ export default function TrendReport({ criteria, queryLabel, authorization, onAut
             <h3 className="font-bold">{section.title}</h3>
             <ReportSection section={section} status={report.generation_status} footnotes={report.footnotes} />
           </section>)}
-          {report.footnotes.length > 0 && <section className="space-y-2">
-            <h3 className="font-bold">근거 기사</h3>
-            <ol role="list" className="report-footnotes space-y-1 text-sm">
-              {report.footnotes.map(article => <li key={article.number}>[{article.number}] <Source article={article} /></li>)}
-            </ol>
-          </section>}
         </div>
       </div>}
     </div>

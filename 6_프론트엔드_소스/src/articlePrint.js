@@ -25,7 +25,6 @@ const printStyles = `
   .report-print .report-prose sup { margin-left: 1pt; }
   .report-print .report-timeline-row { break-inside: avoid; margin: 4pt 0; }
   .report-print .report-timeline-month { white-space: nowrap; }
-  .report-print .report-footnotes { padding: 0; list-style: none; }
   .report-print li { break-inside: avoid; overflow-wrap: anywhere; }
   a { color: #0645ad; text-decoration: underline; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 `
