@@ -62,7 +62,7 @@ function renderArticleTable(doc, articles) {
   })
 }
 
-async function printDocument({ name, heading, details, count }, renderContent) {
+async function printDocument({ name, heading, details, count }, renderContent, report = false) {
   const popup = window.open('about:blank', '_blank')
   if (!popup) return false
   popup.opener = null
@@ -75,6 +75,7 @@ async function printDocument({ name, heading, details, count }, renderContent) {
   doc.documentElement.lang = 'ko'
   doc.title = `DNA_${label}_${date}`
   append(doc.head, 'style', printStyles)
+  if (report) append(doc.head, 'style', '@page { size: A4; margin: 0; } @media print { body { padding: 15mm; } }')
   const header = append(doc.body, 'header', '')
   append(header, 'h1', heading)
   for (const detail of details.filter(Boolean)) append(header, 'p', detail)
@@ -95,5 +96,5 @@ export function printReport(content, options) {
     const report = doc.importNode(content, true)
     report.classList.add('report-print')
     doc.body.append(report)
-  })
+  }, true)
 }

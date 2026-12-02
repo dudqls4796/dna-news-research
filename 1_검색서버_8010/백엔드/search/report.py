@@ -1,14 +1,16 @@
 """검색 통계와 타임라인 자료를 목차에 맞춰 보고서로 구성한다."""
 
 from itertools import zip_longest
+import math
+import re
 
 try:
     from . import llm_openai, prompts
-    from .engine import unique_articles
+    from .engine import term_title_pattern, unique_articles
 except ImportError:
     import llm_openai
     import prompts
-    from engine import unique_articles
+    from engine import term_title_pattern, unique_articles
 
 
 SECTION_TYPES = {'개요': 'overview', '월별 보도 추이': 'monthly', '주요 사건 타임라인': 'timeline',
@@ -17,7 +19,7 @@ MAX_SECTIONS = 12
 MAX_TITLE_LENGTH = 80
 MAX_EVIDENCE = 60
 COVERAGE_NOTE = '취재 지원 지표는 수집된 보도를 비교하고 원문을 대조할 때 쓰는 참고 정보이며, 사실 판정에 사용하지 않습니다.'
-REPRESENTATIVE_BASIS = '대표 기사: 그달 보도 언론사 수가 가장 많은 사건'
+REPRESENTATIVE_BASIS = '대표 기사: 제목에 필수 키워드가 있는 사건 중 그달 보도 언론사 수가 가장 많은 사건'
 
 SENTENCE_SCHEMA = {'type': 'object', 'properties': {
     'text': {'type': 'string'},
@@ -43,8 +45,9 @@ def report_article(article: dict, article_url) -> dict:
             'published_date': article.get('published_date'), 'url': article_url(article)}
 
 
-def monthly_representatives(items: list[dict], article_url) -> dict:
+def monthly_representatives(items: list[dict], article_url, keywords=()) -> dict:
     winners = {}
+    patterns = [re.compile(term_title_pattern(word), re.IGNORECASE) for word in keywords]
     for item in items:
         by_month = {}
         for article in unique_articles(item['articles']):
@@ -52,14 +55,23 @@ def monthly_representatives(items: list[dict], article_url) -> dict:
                 by_month.setdefault(day[:7], []).append(article)
         for month, reports in by_month.items():
             reports.sort(key=lambda article: (article['published_date'], article.get('id') or 0))
+            eligible = [article for article in reports if all(pattern.search(article.get('title') or '')
+                                                               for pattern in patterns)]
+            if not eligible:
+                continue
             publishers = {a['publisher'] for a in reports if a.get('publisher')}
-            rank = (-len(publishers), -len(reports), reports[0]['published_date'], item['group_id'])
+            scores = [value for source in (item, *item.get('matches', []), *reports)
+                      for key in ('similarity', 'score', 'relevance_score')
+                      if isinstance((value := source.get(key)), (int, float)) and not isinstance(value, bool)
+                      and math.isfinite(value)]
+            rank = (-len(publishers), -len(reports), -max(scores, default=float('-inf')),
+                    reports[0]['published_date'], item['group_id'])
             if month in winners and rank >= winners[month][0]:
                 continue
             # 동아일보 기사가 있으면 기존 대표를 우선하고, 그달의 동아일보 보도 중 가장 이른 기사로 대체한다.
-            donga = [article for article in reports if article.get('publisher') == '동아일보']
+            donga = [article for article in eligible if article.get('publisher') == '동아일보']
             representative = (next((a for a in donga if a.get('id') == item['representative'].get('id')), donga[0])
-                              if donga else reports[0])
+                              if donga else eligible[0])
             indicators = {'article': report_article(representative, article_url),
                           'publisher_count': len(publishers), 'article_count': len(reports)}
             winners[month] = (rank, indicators, [representative, *(a for a in reports if a is not representative)])
@@ -163,11 +175,16 @@ def korean_month(month: str) -> str:
     return f'{year}년 {int(number)}월'
 
 
+def quoted_title(title: str) -> str:
+    return title if title.startswith(('‘', '’', '“', '”', "'", '"')) or title.endswith(
+        ('‘', '’', '“', '”', "'", '"')) else f'‘{title}’'
+
+
 def timeline_fallback(winners: dict) -> list[dict]:
     sentences = []
     for month, (indicators, _) in winners.items():
         article = indicators['article']
-        text = (f'{korean_month(month)}에는 ‘{article["title"]}’ 관련 보도가 '
+        text = (f'{korean_month(month)}에는 {quoted_title(article["title"])} 관련 보도가 '
                 f'{indicators["publisher_count"]:,}개 언론사에서 {indicators["article_count"]:,}건 나왔습니다.')
         sentences.append({'month': month, 'text': text, 'sources': [article]})
     return sentences
@@ -190,7 +207,7 @@ def overview_fallback(params: dict, monthly: list[dict]) -> list[dict]:
         sentences.append({'text': f'보도가 가장 많았던 {month}의 기사는 {busiest["count"]:,}건입니다.', 'sources': []})
         if representative := busiest['representative']:
             article = representative['article']
-            sentences.append({'text': f'그달 대표 기사는 ‘{article["title"]}’입니다.', 'sources': [article]})
+            sentences.append({'text': f'그달 대표 기사는 {quoted_title(article["title"])}입니다.', 'sources': [article]})
     return sentences
 
 
@@ -211,7 +228,7 @@ def number_footnotes(sections: list[dict]) -> list[dict]:
 
 def build_report(outline: list[str], result: dict, items: list[dict], article_url) -> dict:
     stats = result.get('stats', {})
-    selected = monthly_representatives(items, article_url)
+    selected = monthly_representatives(items, article_url, result.get('params', {}).get('keywords', ()))
     monthly, winners = [], {}
     for row in sorted(stats.get('monthly', []), key=lambda row: row['month']):
         month = row['month']

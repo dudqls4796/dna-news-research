@@ -134,7 +134,7 @@ def test_report_builds_data_without_openai(client, monkeypatch, report_request, 
     data = response.json()
     assert data['generation_status'] == 'configuration_required'
     overview, monthly, timeline, issues = data['sections']
-    assert monthly['representative_basis'] == '대표 기사: 그달 보도 언론사 수가 가장 많은 사건'
+    assert monthly['representative_basis'] == '대표 기사: 제목에 필수 키워드가 있는 사건 중 그달 보도 언론사 수가 가장 많은 사건'
     month, = monthly['months']
     representative = month['representative']
     assert (month['month'], month['count']) == ('2026-10', 2)
@@ -192,6 +192,54 @@ def test_report_selects_by_publication_month_and_breaks_ties_deterministically(m
     assert [sentence['citations'] for sentence in timeline['sentences']] == [[1], [2], [3]]
     assert [item['article_id'] for item in result['footnotes']] == [900, 300, 9101]
     generate.assert_not_called()
+
+
+def test_report_requires_all_keywords_in_a_title_and_uses_relevance_for_ties(monkeypatch):
+    def event(group_id, month, title, score, publisher='A'):
+        article = {'id': group_id, 'title': title, 'publisher': publisher,
+                   'published_date': f'2026-{month}-01', 'url': f'https://example.com/{group_id}'}
+        return {'group_id': group_id, 'representative': article, 'articles': [article], 'score': score}
+
+    unrelated = event(1, '01', '인사 소식', .99)
+    weak = event(2, '01', '누리호 발사 준비', .3, '동아일보')
+    strong = event(3, '01', '누리호 발사 성공', .8)
+    strong['articles'].append({**strong['articles'][0], 'id': 30, 'title': '다른 제목', 'publisher': 'A'})
+    weak['articles'].append({**weak['articles'][0], 'id': 20, 'title': '다른 제목', 'publisher': '동아일보'})
+    missing = event(4, '02', '누리호만 언급', .9)
+    generate = Mock(return_value=({'section_1': [], 'section_2': []}, 0))
+    monkeypatch.setattr(llm_openai, 'chat_json', generate)
+    stats = {'monthly': [{'month': '2026-01', 'count': 5}, {'month': '2026-02', 'count': 1}]}
+    result = report.build_report(['월별 보도 추이', '개요', '주요 사건 타임라인'],
+                                 {'stats': stats, 'params': {'keywords': ['누리호', '발사']}},
+                                 [unrelated, weak, strong, missing], lambda a: a['url'])
+    monthly, _, timeline = result['sections']
+    assert monthly['months'][0]['representative']['article']['article_id'] == 3
+    assert monthly['months'][1]['representative'] is None
+    assert [row['month'] for row in timeline['sentences']] == ['2026-01']
+    assert [row['month'] for row in generate.call_args.args[1]['events']] == ['2026-01']
+    assert 4 not in [a['article_id'] for e in generate.call_args.args[1]['events'] for a in e['articles']]
+    topic_only = report.monthly_representatives([missing], lambda a: a['url'], [])
+    assert topic_only['2026-02'][0]['article']['article_id'] == 4
+    mixed = event(5, '03', '관련 없는 소식', .5, '동아일보')
+    mixed['articles'].append({**mixed['articles'][0], 'id': 50, 'title': '누리호가 발사 성공', 'publisher': 'A'})
+    selected = report.monthly_representatives([mixed], lambda a: a['url'], ['누리호', '발사'])
+    assert selected['2026-03'][0]['article']['article_id'] == 50
+    mixed['articles'][1]['title'] = '누리호 소식'
+    mixed['articles'].append({**mixed['articles'][0], 'id': 51, 'title': '발사 소식'})
+    assert report.monthly_representatives([mixed], lambda a: a['url'], ['누리호', '발사']) == {}
+
+
+@pytest.mark.parametrize('title', ['‘누리호’ 발사', '누리호 발사”', '"누리호"', "'누리호'", '누리호 발사'])
+def test_report_fallback_title_quotes_do_not_overlap(title):
+    article = {'article_id': 1, 'title': title, 'url': 'https://example.com/1'}
+    indicators = {'article': article, 'publisher_count': 1, 'article_count': 1}
+    timeline = report.timeline_fallback({'2026-01': (indicators, [])})[0]['text']
+    overview = report.overview_fallback({}, [{'month': '2026-01', 'count': 1,
+                                              'representative': indicators}])[-1]['text']
+    expected = title if title.startswith(('‘', '’', '“', '”', "'", '"')) or title.endswith(
+        ('‘', '’', '“', '”', "'", '"')) else f'‘{title}’'
+    assert f'에는 {expected} 관련' in timeline
+    assert f'기사는 {expected}입니다' in overview
 
 
 def test_report_ignores_blank_search_criteria(client, report_request):
