@@ -9,67 +9,66 @@ const secondary = 'button outline rounded-lg px-4 py-2 text-sm font-bold disable
 const primary = 'button dark rounded-lg px-4 py-2 text-sm font-bold disabled:opacity-40'
 const emptyMessage = 'text-sm text-[#666]'
 const sentenceMessages = {
-  configuration_required: 'OpenAI 설정 필요',
-  failed: '문장 생성 실패',
+  configuration_required: 'OpenAI 설정 후 작성합니다.',
+  failed: 'OpenAI 설정 후 작성합니다.',
 }
 const countFormat = new Intl.NumberFormat('ko-KR')
 
-function Source({ article }) {
+function Source({ article, showMeta = true }) {
   const link = articleUrl(article.url)
   const meta = [article.publisher, article.published_date].filter(Boolean).join(' · ')
   return <>
     {link ? <a href={link} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">{article.title}</a> : article.title}
-    {meta && <span className="text-[#666]"> ({meta})</span>}
+    {showMeta && meta && <span className="text-[#666]"> ({meta})</span>}
   </>
 }
 
-function MonthlyCounts({ months, basis }) {
+function MonthlyCounts({ months, basis, representativeBasis }) {
   if (!months.length) return <p className={emptyMessage}>표시할 월별 기사 수가 없습니다.</p>
   return <>
     {basis === 'related' && <p className={emptyMessage}>연관 결과 기준</p>}
-    <table className="mt-2 w-full max-w-sm border-collapse text-left text-sm">
-      <thead><tr className="border-b border-[#ccc]"><th scope="col" className="py-2">월</th><th scope="col">기사 수</th></tr></thead>
-      <tbody>{months.map(({ month, count }) => <tr key={month} className="border-b border-[#eee]">
-        <th scope="row" className="py-1.5 font-normal">{month}</th><td>{countFormat.format(count)}</td>
+    <p className={emptyMessage}>{representativeBasis}</p>
+    <table className="report-monthly mt-2 w-full border-collapse text-left text-sm">
+      <thead><tr className="border-b border-[#ccc]">
+        <th scope="col" className="py-2 pr-3 whitespace-nowrap">월</th>
+        <th scope="col" className="pr-3 whitespace-nowrap">기사 수</th>
+        <th scope="col" className="w-full">대표 기사</th>
+      </tr></thead>
+      <tbody>{months.map(({ month, count, representative }) => <tr key={month} className="border-b border-[#eee] align-top">
+        <th scope="row" className="py-2 pr-3 font-normal whitespace-nowrap">{month}</th>
+        <td className="py-2 pr-3">{countFormat.format(count)}</td>
+        <td className="py-2 [overflow-wrap:anywhere]">{representative ? <>
+          <Source article={representative.article} showMeta={false} />
+          <div className="text-xs text-[#666]">언론사 {countFormat.format(representative.publisher_count)}곳 · {countFormat.format(representative.article_count)}건</div>
+        </> : '—'}</td>
       </tr>)}</tbody>
     </table>
   </>
 }
 
-function ReportEvents({ events }) {
-  if (!events.length) return <p className={emptyMessage}>표시할 주요 사건이 없습니다.</p>
-  return <ol className="space-y-3 pl-5 text-sm [list-style:decimal]">
-    {events.map((event, index) => <li key={index}>
-      <h4 className="font-semibold">{event.title}</h4>
-      <p>동일 사건 보도 {countFormat.format(event.article_count)}건 · {countFormat.format(event.publisher_count)}개 언론사</p>
-      <ul className="pl-4 [list-style:disc]">
-        {event.first_report && event.latest_report && (event.first_report.article_id && event.latest_report.article_id
-          ? event.first_report.article_id === event.latest_report.article_id
-          : event.first_report.url && event.first_report.url === event.latest_report.url)
-          ? <li>보도 · <Source article={event.first_report} /></li>
-          : <>
-            <li>최초 보도 · {event.first_report ? <Source article={event.first_report} /> : '확인된 기사 없음'}</li>
-            <li>최근 보도 · {event.latest_report ? <Source article={event.latest_report} /> : '확인된 기사 없음'}</li>
-          </>}
-      </ul>
-    </li>)}
-  </ol>
+function Citations({ numbers, footnotes }) {
+  return numbers.map(number => {
+    const article = footnotes[number - 1]
+    const link = articleUrl(article.url)
+    const marker = `[${number}]`
+    return <sup key={number} className="ml-0.5">{link
+      ? <a href={link} target="_blank" rel="noopener noreferrer" aria-label={`${marker} ${article.title}`} className="underline">{marker}</a>
+      : marker}</sup>
+  })
 }
 
-function ReportSection({ section, status }) {
-  if (section.type === 'monthly') return <MonthlyCounts months={section.months} basis={section.basis} />
-  if (section.type === 'timeline') return <><p className={emptyMessage}>{section.basis}</p><ReportEvents events={section.events} /></>
+function ReportSection({ section, status, footnotes }) {
+  if (section.type === 'monthly') return <MonthlyCounts months={section.months} basis={section.basis} representativeBasis={section.representative_basis} />
   if (!section.sentences.length) {
-    return <p className={emptyMessage}>{sentenceMessages[status] || '근거가 확인된 문장이 없습니다.'}</p>
+    const message = section.type === 'timeline' ? '표시할 주요 사건이 없습니다.'
+      : sentenceMessages[status] || '근거가 확인된 문장이 없습니다.'
+    return <p className={emptyMessage}>{message}</p>
   }
-  return <ul className="space-y-3 text-sm">
-    {section.sentences.map((sentence, index) => <li key={index}>
-      <p>{sentence.text}</p>
-      <ul aria-label="근거 기사" className="mt-1 space-y-1 pl-5 [list-style:disc]">
-        {sentence.sources.map(article => <li key={article.article_id}><Source article={article} /></li>)}
-      </ul>
-    </li>)}
-  </ul>
+  return <p className="report-prose text-sm leading-relaxed">{section.sentences.map((sentence, index) =>
+    <React.Fragment key={index}>{index > 0 && ' '}{sentence.text}
+      <Citations numbers={sentence.citations} footnotes={footnotes} />
+    </React.Fragment>,
+  )}</p>
 }
 
 export default function TrendReport({ criteria, queryLabel, authorization, onAuthRequired }) {
@@ -170,8 +169,14 @@ export default function TrendReport({ criteria, queryLabel, authorization, onAut
           {report.notice && <p className={emptyMessage}>{report.notice}</p>}
           {report.sections.map(section => <section key={section.title} className="space-y-2">
             <h3 className="font-bold">{section.title}</h3>
-            <ReportSection section={section} status={report.generation_status} />
+            <ReportSection section={section} status={report.generation_status} footnotes={report.footnotes} />
           </section>)}
+          {report.footnotes.length > 0 && <section className="space-y-2">
+            <h3 className="font-bold">근거 기사</h3>
+            <ol role="list" className="report-footnotes space-y-1 text-sm">
+              {report.footnotes.map(article => <li key={article.number}>[{article.number}] <Source article={article} /></li>)}
+            </ol>
+          </section>}
         </div>
       </div>}
     </div>

@@ -16,8 +16,9 @@ SECTION_TYPES = {'개요': 'overview', '월별 보도 추이': 'monthly', '주�
 MAX_SECTIONS = 12
 MAX_TITLE_LENGTH = 80
 MAX_EVIDENCE = 60
+MAX_TIMELINE_SENTENCES = 12
 COVERAGE_NOTE = '취재 지원 지표는 수집된 보도를 비교하고 원문을 대조할 때 쓰는 참고 정보이며, 사실 판정에 사용하지 않습니다.'
-TIMELINE_BASIS = '월별 대표 사건(보도 언론사 수 기준)'
+REPRESENTATIVE_BASIS = '대표 기사: 그달 보도 언론사 수가 가장 많은 사건'
 
 SENTENCE_SCHEMA = {'type': 'object', 'properties': {
     'text': {'type': 'string'},
@@ -40,26 +41,34 @@ def report_article(article: dict, article_url) -> dict:
             'published_date': article.get('published_date'), 'url': article_url(article)}
 
 
-def event_indicators(item: dict, article_url) -> dict:
-    reports = unique_articles(item['articles'])
-    dated = sorted((a for a in reports if a.get('published_date')), key=lambda a: (a['published_date'], a.get('id') or 0))
-    return {
-        'title': item['representative']['title'],
-        'publisher_count': len({a['publisher'] for a in reports if a.get('publisher')}),
-        'article_count': len(reports),
-        'first_report': report_article(dated[0], article_url) if dated else None,
-        'latest_report': report_article(dated[-1], article_url) if dated else None,
-    }
-
-
-def report_evidence(items: list[dict], article_url) -> tuple[list[dict], dict]:
-    groups = []
+def monthly_representatives(items: list[dict], article_url) -> dict:
+    winners = {}
     for item in items:
-        reports = unique_articles([*item['articles'], *item['followups']])
-        reports = [a for a in reports if type(a.get('id')) is int and article_url(a)]
-        groups.append(reports)
-    # 보도가 많은 사건 하나가 입력 한도를 차지하지 않도록 사건별로 번갈아 선택한다.
-    evidence, selected = {}, [[] for _ in groups]
+        by_month = {}
+        for article in unique_articles(item['articles']):
+            if day := article.get('published_date'):
+                by_month.setdefault(day[:7], []).append(article)
+        for month, reports in by_month.items():
+            reports.sort(key=lambda article: (article['published_date'], article.get('id') or 0))
+            publishers = {a['publisher'] for a in reports if a.get('publisher')}
+            rank = (-len(publishers), -len(reports), reports[0]['published_date'], item['group_id'])
+            if month in winners and rank >= winners[month][0]:
+                continue
+            # 동아일보 기사가 있으면 기존 대표를 우선하고, 그달의 동아일보 보도 중 가장 이른 기사로 대체한다.
+            donga = [article for article in reports if article.get('publisher') == '동아일보']
+            representative = (next((a for a in donga if a.get('id') == item['representative'].get('id')), donga[0])
+                              if donga else reports[0])
+            indicators = {'article': report_article(representative, article_url),
+                          'publisher_count': len(publishers), 'article_count': len(reports)}
+            winners[month] = (rank, indicators, [representative, *(a for a in reports if a is not representative)])
+    return {month: (indicators, articles) for month, (_, indicators, articles) in winners.items()}
+
+
+def report_evidence(months: dict, article_url) -> tuple[list[dict], dict]:
+    groups = [[a for a in articles if type(a.get('id')) is int and article_url(a)]
+              for _, articles in months.values()]
+    # 각 달의 대표 기사를 먼저 담고, 나머지는 달마다 번갈아 선택한다.
+    evidence, selected = {}, [[] for _ in months]
     for row in zip_longest(*groups):
         for index, article in enumerate(row):
             if article is None or len(evidence) >= MAX_EVIDENCE:
@@ -74,14 +83,21 @@ def report_evidence(items: list[dict], article_url) -> tuple[list[dict], dict]:
             })
         if len(evidence) >= MAX_EVIDENCE:
             break
-    return [{'articles': articles} for articles in selected if articles], evidence
+    events = []
+    for (month, (indicators, _)), articles in zip(months.items(), selected):
+        if articles:
+            article_id = indicators['article']['article_id']
+            events.append({'month': month, 'articles': articles,
+                           'publisher_count': indicators['publisher_count'], 'article_count': indicators['article_count'],
+                           **({'representative_article_id': article_id} if article_id in evidence else {})})
+    return events, evidence
 
 
-def verified_sentences(values, evidence: dict) -> list[dict]:
+def verified_sentences(values, evidence: dict, limit: int) -> list[dict]:
     if not isinstance(values, list):
         return []
     sentences = []
-    for entry in values[:3]:
+    for entry in values:
         if not isinstance(entry, dict):
             continue
         text, ids = entry.get('text'), entry.get('article_ids')
@@ -90,58 +106,117 @@ def verified_sentences(values, evidence: dict) -> list[dict]:
         valid_ids = list(dict.fromkeys(i for i in ids if type(i) is int and i in evidence))
         if valid_ids:
             sentences.append({'text': text.strip(), 'sources': [evidence[i] for i in valid_ids]})
+            if len(sentences) == limit:
+                break
     return sentences
 
 
-def generate_sentences(sections: dict, monthly: list[dict], items: list[dict], article_url) -> str:
+def generate_sentences(sections: dict, monthly: list[dict], winners: dict, article_url) -> str:
     if not sections:
         return 'not_requested'
     if llm_openai.configuration_error():
         return 'configuration_required'
-    groups, evidence = report_evidence(items, article_url)
+    groups, evidence = report_evidence(winners, article_url)
     if not evidence:
         return 'no_evidence'
     schema = {'type': 'object', 'properties': {
         key: {'type': 'array', 'items': SENTENCE_SCHEMA} for key in sections
     }, 'required': list(sections), 'additionalProperties': False}
     data = {'sections': {key: section['title'] for key, section in sections.items()},
-            'monthly_counts': monthly, 'events': groups}
+            'monthly_counts': [{key: row[key] for key in ('month', 'count')} for row in monthly], 'events': groups}
     try:
         raw, _ = llm_openai.chat_json(prompts.TREND_REPORT, data, schema)
     except llm_openai.LLMError:
         return 'failed'
     for key, section in sections.items():
-        section['sentences'] = verified_sentences(raw.get(key), evidence)
+        is_timeline = section['type'] == 'timeline'
+        sentences = verified_sentences(raw.get(key), evidence, MAX_TIMELINE_SENTENCES if is_timeline else 3)
+        if is_timeline:
+            sentences.sort(key=lambda sentence: min(source['published_date'] for source in sentence['sources']))
+        section['sentences'] = sentences
     return 'complete' if any(section['sentences'] for section in sections.values()) else 'no_evidence'
+
+
+def korean_month(month: str) -> str:
+    year, number = month.split('-')
+    return f'{year}년 {int(number)}월'
+
+
+def timeline_fallback(winners: dict) -> list[dict]:
+    sentences = []
+    for month, (indicators, _) in winners.items():
+        article = indicators['article']
+        text = (f'{korean_month(month)}에는 ‘{article["title"]}’ 관련 보도가 '
+                f'{indicators["publisher_count"]:,}개 언론사에서 {indicators["article_count"]:,}건 나왔습니다.')
+        sentences.append({'text': text, 'sources': [article]})
+    return sentences
+
+
+def overview_fallback(params: dict, monthly: list[dict]) -> list[dict]:
+    conditions = list(params.get('keywords', []))
+    if topic := params.get('q'):
+        conditions.append(topic)
+    if publisher := params.get('publisher'):
+        conditions.append('기타 언론사' if publisher == '__others__' else publisher)
+    criteria = ' · '.join(dict.fromkeys(conditions)) or '전체 기사'
+    start, end = params.get('date_from'), params.get('date_to')
+    period = (f'{start} ~ {end}' if start and end else f'{start} 이후' if start else f'{end}까지' if end else '전체 기간')
+    total = sum(row['count'] for row in monthly)
+    sentences = [{'text': f'검색 조건은 {criteria}이며, {period}에 해당하는 기사는 총 {total:,}건입니다.', 'sources': []}]
+    busiest = max(monthly, key=lambda row: row['count'], default=None)
+    if busiest and busiest['count']:
+        month = korean_month(busiest['month'])
+        sentences.append({'text': f'보도가 가장 많았던 {month}의 기사는 {busiest["count"]:,}건입니다.', 'sources': []})
+        if representative := busiest['representative']:
+            article = representative['article']
+            sentences.append({'text': f'그달 대표 기사는 ‘{article["title"]}’입니다.', 'sources': [article]})
+    return sentences
+
+
+def number_footnotes(sections: list[dict]) -> list[dict]:
+    footnotes = {}
+    for section in sections:
+        for sentence in section.get('sentences', []):
+            citations = {}
+            for article in sentence.pop('sources'):
+                if article['url']:
+                    key = article['article_id'] if article['article_id'] is not None else article['url']
+                    if key not in footnotes:
+                        footnotes[key] = {'number': len(footnotes) + 1, **article}
+                    citations[footnotes[key]['number']] = None
+            sentence['citations'] = list(citations)
+    return list(footnotes.values())
 
 
 def build_report(outline: list[str], result: dict, items: list[dict], article_url) -> dict:
     stats = result.get('stats', {})
-    monthly = [{'month': row['month'], 'count': row['count']} for row in stats.get('monthly', [])]
-    selected = {}
-    for item in items:
-        indicator = event_indicators(item, article_url)
-        first = indicator['first_report']
-        if not first:
-            continue
-        month = first['published_date'][:7]
-        rank = (-indicator['publisher_count'], -indicator['article_count'], first['published_date'], item['group_id'])
-        if month not in selected or rank < selected[month][0]:
-            selected[month] = (rank, item, indicator)
-    chosen = [selected[month] for month in sorted(selected)]
-    items = [entry[1] for entry in chosen]
+    selected = monthly_representatives(items, article_url)
+    monthly, winners = [], {}
+    for row in sorted(stats.get('monthly', []), key=lambda row: row['month']):
+        month = row['month']
+        if month in selected:
+            winners[month] = selected[month]
+        monthly.append({'month': month, 'count': row['count'],
+                        'representative': winners[month][0] if month in winners else None})
     sections, prose = [], {}
     for index, title in enumerate(outline):
         kind = SECTION_TYPES.get(title, 'custom')
         section = {'type': kind, 'title': title}
         if kind == 'monthly':
-            section.update(basis=stats.get('basis'), months=monthly)
-        elif kind == 'timeline':
-            section.update(basis=TIMELINE_BASIS, events=[entry[2] for entry in chosen])
+            section.update(basis=stats.get('basis'), representative_basis=REPRESENTATIVE_BASIS, months=monthly)
         else:
             section['sentences'] = []
             prose[f'section_{index}'] = section
         sections.append(section)
+    status = generate_sentences(prose, monthly, winners, article_url)
+    for section in prose.values():
+        if section['sentences']:
+            continue
+        if section['type'] == 'timeline':
+            section['sentences'] = timeline_fallback(winners)
+        elif section['type'] == 'overview':
+            section['sentences'] = overview_fallback(result.get('params', {}), monthly)
+    footnotes = number_footnotes(sections)
     return {'sections': sections, 'coverage_note': COVERAGE_NOTE,
-            'generation_status': generate_sentences(prose, monthly, items, article_url),
+            'footnotes': footnotes, 'generation_status': status,
             'notice': result.get('data_absence_message') or ''}

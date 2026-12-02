@@ -17,7 +17,12 @@ const printStyles = `
   .article-print th:nth-child(2) { width: 38%; }
   .article-print th:nth-child(3), .article-print th:nth-child(4) { width: 14%; }
   .article-print td:last-child { font-size: 9pt; }
-  .report-print h3, .report-print h4 { break-after: avoid; }
+  .report-print h3 { break-after: avoid; }
+  .report-print .report-monthly th:nth-child(1) { width: 13%; }
+  .report-print .report-monthly th:nth-child(2) { width: 14%; }
+  .report-print .report-prose { overflow-wrap: anywhere; orphans: 2; widows: 2; }
+  .report-print .report-prose sup { margin-left: 1pt; }
+  .report-print .report-footnotes { padding: 0; list-style: none; }
   .report-print li { break-inside: avoid; overflow-wrap: anywhere; }
   a { color: #0645ad; text-decoration: underline; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 `

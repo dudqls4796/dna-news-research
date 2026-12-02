@@ -107,7 +107,8 @@ def report_request(monkeypatch, news_result):
     first.update(match_reason={'title': ['삼성전자'], 'keywords': []}, content='전송하면 안 되는 본문')
     latest.update(published_date='2026-10-05')
     event.update(tier='core', date_to='2026-10-05', article_count=3)
-    result = {**news_result, 'related_events': [], 'timeline_month_candidates': {'2026-10': [event]}}
+    result = {**news_result, 'params': {**news_result['params'], 'publisher': criteria['publisher']},
+              'related_events': [], 'timeline_month_candidates': {'2026-10': [event]}}
     search = Mock(return_value=result)
     monkeypatch.setattr(app, 'search', search)
     monkeypatch.setattr(engine, 'timeline_centers', lambda *_: {})
@@ -133,38 +134,62 @@ def test_report_builds_data_without_openai(client, monkeypatch, report_request, 
     data = response.json()
     assert data['generation_status'] == 'configuration_required'
     overview, monthly, timeline, issues = data['sections']
-    assert timeline['basis'] == '월별 대표 사건(보도 언론사 수 기준)'
-    assert overview['sentences'] == issues['sentences'] == []
-    assert monthly['months'] == [{'month': '2026-10', 'count': 2}]
-    event, = timeline['events']
-    assert (event['article_count'], event['publisher_count']) == (2, 2)
-    assert event['first_report']['url'] == 'https://example.com/5'
-    assert event['latest_report']['url'] == 'https://example.com/6'
+    assert monthly['representative_basis'] == '대표 기사: 그달 보도 언론사 수가 가장 많은 사건'
+    month, = monthly['months']
+    representative = month['representative']
+    assert (month['month'], month['count']) == ('2026-10', 2)
+    assert (representative['article_count'], representative['publisher_count']) == (2, 2)
+    assert representative['article']['url'] == 'https://example.com/5'
+    criteria, peak, article = overview['sentences']
+    assert '삼성전자 · 삼성전자 주가 · 동아일보' in criteria['text']
+    assert '2026-10-01 ~ 2026-10-31에 해당하는 기사는 총 2건' in criteria['text']
+    assert '2026년 10월의 기사는 2건' in peak['text']
+    assert article == {'text': '그달 대표 기사는 ‘삼성전자 주가 상승’입니다.', 'citations': [1]}
+    assert timeline['sentences'] == [{
+        'text': '2026년 10월에는 ‘삼성전자 주가 상승’ 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
+    }]
+    assert not issues['sentences']
+    assert data['footnotes'] == [{'number': 1, **representative['article']}]
     assert '사실 판정' in data['coverage_note']
     generate.assert_not_called()
 
 
-def test_report_selects_one_event_per_month_and_uses_it_for_generation(monkeypatch):
+def test_report_selects_by_publication_month_and_breaks_ties_deterministically(monkeypatch):
     def event(group_id, day, publishers):
         articles = [{'id': group_id * 100 + i, 'title': str(group_id), 'publisher': publisher,
                      'published_date': day, 'url': f'https://example.com/{group_id}/{i}'}
                     for i, publisher in enumerate(publishers)]
         return {'group_id': group_id, 'representative': articles[0], 'articles': articles, 'followups': []}
 
-    items = [event(9, '2026-02-01', ['A']), event(8, None, ['A', 'B', 'C']),
-             event(7, '2026-01-01', ['A', 'B']), event(6, '2026-01-02', ['A', 'B', 'C']),
-             event(5, '2026-01-03', ['A', 'B', 'C', 'A']),
-             event(4, '2026-01-02', ['A', 'B', 'C', 'A']),
-             event(3, '2026-01-02', ['A', 'B', 'C', 'A'])]
-    generate = Mock(return_value=({'section_0': []}, 0))
-    monkeypatch.setattr(report.llm_openai, 'configuration_error', lambda: None)
+    cross_month = event(9, '2025-12-21', ['동아일보', 'A', 'B', 'C', 'D'])
+    february = event(91, '2026-02-02', ['A', '동아일보', 'B'])['articles']
+    february[1]['published_date'] = '2026-02-03'
+    cross_month['articles'] += february + [february[1]]
+    cross_month['followups'] = event(92, '2026-03-02', ['A', 'B'])['articles']
+    tied_with_duplicates = event(4, '2026-01-02', ['A', 'B', 'C', 'A'])
+    tied_with_duplicates['articles'] *= 2
+    items = [cross_month, event(8, None, ['A', 'B', 'C']),
+             event(7, '2026-01-01', ['A', 'B', 'A', 'A', 'B']), event(6, '2026-01-02', ['A', 'B', 'C']),
+             event(5, '2026-01-03', ['A', 'B', 'C', 'A']), tied_with_duplicates,
+             event(3, '2026-01-02', ['A', 'B', 'C', 'A']), event(10, '2026-02-01', ['X', 'Y'])]
+    generate = Mock()
     monkeypatch.setattr(report.llm_openai, 'chat_json', generate)
-    result = report.build_report(['개요', '주요 사건 타임라인'], {}, items, lambda a: a['url'])
-    timeline = result['sections'][1]
-    assert timeline['basis'] == '월별 대표 사건(보도 언론사 수 기준)'
-    assert [e['title'] for e in timeline['events']] == ['3', '9']
-    assert [[a['title'] for a in group['articles']] for group in generate.call_args.args[1]['events']] == [
-        ['3'] * 4, ['9']]
+    monkeypatch.setenv('OPENAI_API_KEY', '')
+    stats = {'monthly': [{'month': month, 'count': count} for month, count in (
+        ('2026-03', 0), ('2026-02', 5), ('2026-01', 10), ('2025-12', 5),
+    )]}
+    result = report.build_report(['월별 보도 추이', '주요 사건 타임라인'], {'stats': stats}, items, lambda a: a['url'])
+    monthly, timeline = result['sections']
+    assert [row['month'] for row in monthly['months']] == ['2025-12', '2026-01', '2026-02', '2026-03']
+    december, january, february, march = [row['representative'] for row in monthly['months']]
+    assert december['article']['article_id'] == 900
+    assert january['article']['article_id'] == 300
+    assert february['article']['article_id'] == 9101
+    assert (february['article_count'], february['publisher_count']) == (3, 3)
+    assert march is None
+    assert [sentence['citations'] for sentence in timeline['sentences']] == [[1], [2], [3]]
+    assert [item['article_id'] for item in result['footnotes']] == [900, 300, 9101]
+    generate.assert_not_called()
 
 
 def test_report_ignores_blank_search_criteria(client, report_request):
@@ -179,13 +204,16 @@ def test_report_ignores_blank_search_criteria(client, report_request):
 
 def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_sentences(client, monkeypatch, report_request):
     body, _ = report_request
-    body['outline'] = ['개요', '기사 간 차이', '후속 취재 아이디어']
+    body['outline'] = ['개요', '기사 간 차이', '후속 취재 아이디어', '주요 사건 타임라인']
     generate = Mock(return_value=({
         'section_0': [{'text': '주가 상승을 보도했다.', 'article_ids': [5, 9999, 5]},
                       {'text': '자료에 없는 문장', 'article_ids': [9999]}],
         'section_1': [{'text': '한국일보도 상승 소식을 보도했다.', 'article_ids': [6]}],
         'section_2': [{'text': '어떤 자료를 근거로 상승 원인을 설명했는가?', 'article_ids': [5]}],
-        'section_3': [{'text': '제외된 항목', 'article_ids': [5]}],
+        'section_3': [{'text': '뒤에 이어진 보도를 전했다.', 'article_ids': [6]},
+                      {'text': '자료에 없는 타임라인 문장', 'article_ids': [7, 9999]},
+                      {'text': '먼저 주가 상승을 전했다.', 'article_ids': [5]}],
+        'section_4': [{'text': '제외된 항목', 'article_ids': [5]}],
     }, 1.2))
     monkeypatch.setattr(llm_openai, 'chat_json', generate)
     response = client.post('/api/report', json=body)
@@ -193,19 +221,46 @@ def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_se
     data = response.json()
     assert data['generation_status'] == 'complete'
     assert [section['title'] for section in data['sections']] == body['outline']
-    overview, custom, followups = data['sections']
+    overview, custom, followups, timeline = data['sections']
     sentence, = overview['sentences']
     assert sentence['text'] == '주가 상승을 보도했다.'
-    assert [source['url'] for source in sentence['sources']] == ['https://example.com/5']
-    assert custom['sentences'][0]['sources'][0]['url'] == 'https://example.com/6'
-    assert followups['sentences'][0]['sources'][0]['article_id'] == 5
+    assert sentence['citations'] == [1]
+    assert custom['sentences'][0]['citations'] == [2]
+    assert followups['sentences'][0]['citations'] == [1]
+    assert timeline['sentences'] == [
+        {'text': '먼저 주가 상승을 전했다.', 'citations': [1]},
+        {'text': '뒤에 이어진 보도를 전했다.', 'citations': [2]},
+    ]
+    assert [(source['number'], source['url']) for source in data['footnotes']] == [
+        (1, 'https://example.com/5'), (2, 'https://example.com/6'),
+    ]
     generate.assert_called_once()
     _, payload, schema = generate.call_args.args
-    assert set(schema['properties']) == {'section_0', 'section_1', 'section_2'}
-    articles = payload['events'][0]['articles']
+    assert set(schema['properties']) == {'section_0', 'section_1', 'section_2', 'section_3'}
+    assert payload['monthly_counts'] == [{'month': '2026-10', 'count': 2}]
+    event, = payload['events']
+    assert set(event) == {'month', 'representative_article_id', 'publisher_count', 'article_count', 'articles'}
+    assert event['representative_article_id'] == 5
+    articles = event['articles']
     assert {a['article_id'] for a in articles} == {5, 6}
     assert all(set(a) == {'article_id', 'title', 'publisher', 'published_date', 'keywords'} for a in articles)
     assert next(a for a in articles if a['article_id'] == 5)['keywords'] == ['삼성전자']
+
+
+def test_report_timeline_caps_model_sentences_and_omits_uncited_articles(client, monkeypatch, report_request):
+    body, _ = report_request
+    body['outline'] = ['주요 사건 타임라인']
+    generate = Mock(return_value=({'section_0': [
+        {'text': f'보도 흐름 문장 {number}', 'article_ids': [6]} for number in range(13)
+    ]}, 0))
+    monkeypatch.setattr(llm_openai, 'chat_json', generate)
+    data = client.post('/api/report', json=body).json()
+    section, = data['sections']
+    assert len(section['sentences']) == 12
+    assert all(sentence['citations'] == [1] for sentence in section['sentences'])
+    source, = data['footnotes']
+    assert (source['number'], source['article_id']) == (1, 6)
+    generate.assert_called_once()
 
 
 def test_report_preserves_data_when_openai_fails_and_skips_call_for_data_only(client, monkeypatch, report_request):
@@ -215,11 +270,14 @@ def test_report_preserves_data_when_openai_fails_and_skips_call_for_data_only(cl
     failed = client.post('/api/report', json=body).json()
     generate.assert_called_once()
     assert failed['generation_status'] == 'failed'
-    assert failed['sections'][0]['sentences'] == []
-    body['outline'] = ['월별 보도 추이', '주요 사건 타임라인']
+    overview, monthly, timeline, issues = failed['sections']
+    assert overview['sentences'] and timeline['sentences']
+    assert issues['sentences'] == []
+    body['outline'] = ['월별 보도 추이']
     data_only = client.post('/api/report', json=body).json()
     assert data_only['generation_status'] == 'not_requested'
-    assert data_only['sections'] == failed['sections'][1:3]
+    assert data_only['sections'] == [monthly]
+    assert data_only['footnotes'] == []
     generate.assert_called_once()
 
 
