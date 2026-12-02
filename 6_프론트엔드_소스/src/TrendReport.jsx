@@ -38,8 +38,8 @@ function MonthlyCounts({ months, basis, representativeBasis }) {
         <th scope="row" className="py-2 pr-3 font-normal whitespace-nowrap">{month}</th>
         <td className="py-2 pr-3">{countFormat.format(count)}</td>
         <td className="py-2 [overflow-wrap:anywhere]">{representative ? <>
-          <Source article={representative.article} showMeta={false} />
-          <div className="text-xs text-[#666]">언론사 {countFormat.format(representative.publisher_count)}곳 · {countFormat.format(representative.article_count)}건</div>
+          <Source article={representative.article} showMeta={false} />{' '}
+          <span className="report-representative-meta whitespace-nowrap text-xs text-[#666]">언론사 {countFormat.format(representative.publisher_count)}곳 · {countFormat.format(representative.article_count)}건</span>
         </> : '—'}</td>
       </tr>)}</tbody>
     </table>
@@ -64,6 +64,15 @@ function ReportSection({ section, status, footnotes }) {
       : sentenceMessages[status] || '근거가 확인된 문장이 없습니다.'
     return <p className={emptyMessage}>{message}</p>
   }
+  if (section.type === 'timeline') return section.sentences.map(({ month, text, citations }, index) => {
+    const [year, number] = (month || '').split('-')
+    const label = month ? `${year}년 ${Number(number)}월` : ''
+    const body = text.startsWith(label) ? text.slice(label.length) : ` ${text}`
+    return <p key={month || index} className="report-prose report-timeline-row text-sm leading-relaxed">
+      {label && <strong className="report-timeline-month whitespace-nowrap font-bold">{label}</strong>}{body}
+      <Citations numbers={citations} footnotes={footnotes} />
+    </p>
+  })
   return <p className="report-prose text-sm leading-relaxed">{section.sentences.map((sentence, index) =>
     <React.Fragment key={index}>{index > 0 && ' '}{sentence.text}
       <Citations numbers={sentence.citations} footnotes={footnotes} />

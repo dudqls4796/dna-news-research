@@ -146,6 +146,7 @@ def test_report_builds_data_without_openai(client, monkeypatch, report_request, 
     assert '2026년 10월의 기사는 2건' in peak['text']
     assert article == {'text': '그달 대표 기사는 ‘삼성전자 주가 상승’입니다.', 'citations': [1]}
     assert timeline['sentences'] == [{
+        'month': '2026-10',
         'text': '2026년 10월에는 ‘삼성전자 주가 상승’ 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
     }]
     assert not issues['sentences']
@@ -187,6 +188,7 @@ def test_report_selects_by_publication_month_and_breaks_ties_deterministically(m
     assert february['article']['article_id'] == 9101
     assert (february['article_count'], february['publisher_count']) == (3, 3)
     assert march is None
+    assert [sentence['month'] for sentence in timeline['sentences']] == ['2025-12', '2026-01', '2026-02']
     assert [sentence['citations'] for sentence in timeline['sentences']] == [[1], [2], [3]]
     assert [item['article_id'] for item in result['footnotes']] == [900, 300, 9101]
     generate.assert_not_called()
@@ -210,9 +212,7 @@ def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_se
                       {'text': '자료에 없는 문장', 'article_ids': [9999]}],
         'section_1': [{'text': '한국일보도 상승 소식을 보도했다.', 'article_ids': [6]}],
         'section_2': [{'text': '어떤 자료를 근거로 상승 원인을 설명했는가?', 'article_ids': [5]}],
-        'section_3': [{'text': '뒤에 이어진 보도를 전했다.', 'article_ids': [6]},
-                      {'text': '자료에 없는 타임라인 문장', 'article_ids': [7, 9999]},
-                      {'text': '먼저 주가 상승을 전했다.', 'article_ids': [5]}],
+        'section_3': [{'month': '2026-10', 'text': '이후 한국일보도 주가 상승을 보도했다.', 'article_ids': [6]}],
         'section_4': [{'text': '제외된 항목', 'article_ids': [5]}],
     }, 1.2))
     monkeypatch.setattr(llm_openai, 'chat_json', generate)
@@ -228,8 +228,7 @@ def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_se
     assert custom['sentences'][0]['citations'] == [2]
     assert followups['sentences'][0]['citations'] == [1]
     assert timeline['sentences'] == [
-        {'text': '먼저 주가 상승을 전했다.', 'citations': [1]},
-        {'text': '뒤에 이어진 보도를 전했다.', 'citations': [2]},
+        {'month': '2026-10', 'text': '이후 한국일보도 주가 상승을 보도했다.', 'citations': [2]},
     ]
     assert [(source['number'], source['url']) for source in data['footnotes']] == [
         (1, 'https://example.com/5'), (2, 'https://example.com/6'),
@@ -237,6 +236,8 @@ def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_se
     generate.assert_called_once()
     _, payload, schema = generate.call_args.args
     assert set(schema['properties']) == {'section_0', 'section_1', 'section_2', 'section_3'}
+    assert schema['properties']['section_0']['items']['required'] == ['text', 'article_ids']
+    assert schema['properties']['section_3']['items']['required'] == ['month', 'text', 'article_ids']
     assert payload['monthly_counts'] == [{'month': '2026-10', 'count': 2}]
     event, = payload['events']
     assert set(event) == {'month', 'representative_article_id', 'publisher_count', 'article_count', 'articles'}
@@ -247,19 +248,43 @@ def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_se
     assert next(a for a in articles if a['article_id'] == 5)['keywords'] == ['삼성전자']
 
 
-def test_report_timeline_caps_model_sentences_and_omits_uncited_articles(client, monkeypatch, report_request):
-    body, _ = report_request
-    body['outline'] = ['주요 사건 타임라인']
+def test_report_timeline_fills_only_missing_or_invalid_months(monkeypatch):
+    months = [f'2026-{number:02d}' for number in range(1, 6)]
+    stats = {'monthly': [{'month': month, 'count': 2} for month in reversed(months)]}
+    items = []
+    for number, month in enumerate(months, start=1):
+        article = {'id': number, 'title': f'{number}단계 준비', 'publisher': '동아일보',
+                   'published_date': f'{month}-01', 'url': f'https://example.com/{number}'}
+        additional = {**article, 'id': number + 10, 'publisher': '한국일보', 'url': f'https://example.com/{number + 10}'}
+        items.append({'group_id': number, 'representative': article, 'articles': [article, additional]})
+
+    def row(month, text, ids):
+        return {'month': month, 'text': text, 'article_ids': ids}
+
     generate = Mock(return_value=({'section_0': [
-        {'text': f'보도 흐름 문장 {number}', 'article_ids': [6]} for number in range(13)
+        row('2026-05', '이후 준비가 이어졌다고 한국일보가 보도했다.', [15, 15]),
+        row('2026-06', '입력에 없는 달', [4]),
+        row('2026-02', '다른 달의 기사까지 인용한 문장', [2, 11]),
+        row('2026-03', '입력에 없는 기사까지 인용한 문장', [3, 9999]),
+        row('2026-01', '동아일보가 준비 소식을 보도했다.', [1]),
+        row('2026-05', '중복된 달', [5]),
     ]}, 0))
     monkeypatch.setattr(llm_openai, 'chat_json', generate)
-    data = client.post('/api/report', json=body).json()
+    data = report.build_report(['주요 사건 타임라인'], {'stats': stats}, items, lambda a: a['url'])
     section, = data['sections']
-    assert len(section['sentences']) == 12
-    assert all(sentence['citations'] == [1] for sentence in section['sentences'])
-    source, = data['footnotes']
-    assert (source['number'], source['article_id']) == (1, 6)
+    assert data['generation_status'] == 'complete'
+    assert [sentence['month'] for sentence in section['sentences']] == months
+    assert [sentence['text'] for sentence in section['sentences']] == [
+        '동아일보가 준비 소식을 보도했다.',
+        '2026년 2월에는 ‘2단계 준비’ 관련 보도가 2개 언론사에서 2건 나왔습니다.',
+        '2026년 3월에는 ‘3단계 준비’ 관련 보도가 2개 언론사에서 2건 나왔습니다.',
+        '2026년 4월에는 ‘4단계 준비’ 관련 보도가 2개 언론사에서 2건 나왔습니다.',
+        '이후 준비가 이어졌다고 한국일보가 보도했다.',
+    ]
+    assert [sentence['citations'] for sentence in section['sentences']] == [[1], [2], [3], [4], [5]]
+    assert [(source['number'], source['article_id']) for source in data['footnotes']] == [
+        (1, 1), (2, 2), (3, 3), (4, 4), (5, 15),
+    ]
     generate.assert_called_once()
 
 
@@ -271,7 +296,11 @@ def test_report_preserves_data_when_openai_fails_and_skips_call_for_data_only(cl
     generate.assert_called_once()
     assert failed['generation_status'] == 'failed'
     overview, monthly, timeline, issues = failed['sections']
-    assert overview['sentences'] and timeline['sentences']
+    assert overview['sentences']
+    assert timeline['sentences'] == [{
+        'month': '2026-10',
+        'text': '2026년 10월에는 ‘삼성전자 주가 상승’ 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
+    }]
     assert issues['sentences'] == []
     body['outline'] = ['월별 보도 추이']
     data_only = client.post('/api/report', json=body).json()
