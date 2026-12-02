@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from search import engine, app, prompts
+from search import engine, app, llm_openai, prompts
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +36,7 @@ def test_advanced_search_open_state_and_summary():
 
 
 def test_publisher_select_conversion_and_clear(monkeypatch):
-    monkeypatch.setattr(app, 'ollama_available', lambda: True)
+    monkeypatch.setattr(app, 'configuration_error', lambda: None)
     monkeypatch.setattr(app, 'list_publishers', lambda: [
         {'publisher': '한겨레', 'article_count': 3000}, {'publisher': '동아일보', 'article_count': 2000},
         {'publisher': '4th.kr', 'article_count': 1500}, {'publisher': '작은신문', 'article_count': 10}])
@@ -173,7 +173,7 @@ def test_topic_search_preserves_nonpublication_date_words(topic):
 ])
 def test_month_day_without_topic_uses_single_day_digest(question, today, expected):
     with patch.object(engine, 'question_publisher_pattern', return_value=re.compile(r'(?!)')), \
-            patch.object(engine, 'ollama_chat') as chat:
+            patch.object(engine, 'chat_json') as chat:
         result = engine.convert_question(question, today)
     chat.assert_not_called()
     assert (result['date_from'], result['date_to'], result['keywords']) == (expected, expected, [])
@@ -318,7 +318,7 @@ def test_relative_periods_override_model_dates(question, today, start, end, topi
 
 
 def test_news_digest_conversion_keeps_subject_and_scope():
-    with patch.object(engine, 'ollama_chat') as chat:
+    with patch.object(engine, 'chat_json') as chat:
         result = engine.convert_question('이번주 경제 뉴스', date(2026, 11, 20))
         yesterday = engine.convert_question('어제 뉴스', date(2026, 11, 20))
     assert result['q'] == '경제 뉴스' and result['keywords'] == []
@@ -419,17 +419,16 @@ def test_scoped_single_core_term_applies_date_and_publisher_to_both_sources():
 @pytest.mark.parametrize(('prefix', 'year'), [('', 2026), ('작년 ', 2025)])
 def test_question_month_year_correction(monkeypatch, prefix, year):
     raw = {'keywords': [], 'q': '삼성전자 주가', 'date_from': '2025-10-01', 'date_to': '2025-10-31'}
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: (raw, 1.0))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: (raw, 1.0))
     with patch.dict(engine._ask_cache, clear=True):
         result = engine.convert_question(f'{prefix}10월 삼성전자 주가', date(2026, 11, 20))
     assert (result['date_from'], result['date_to']) == (f'{year}-10-01', f'{year}-10-31')
 
 
-def test_question_filters_cache_uses_search_date_and_think(monkeypatch):
-    monkeypatch.delenv('LLM_THINK', raising=False)
+def test_question_filters_cache_uses_search_date_and_model(monkeypatch):
     raw = {'keywords': ['반도체'], 'q': '반도체 수출', 'date_from': None, 'date_to': None, 'publisher': '동아일보'}
     original = engine.postprocess_question
-    with patch.object(engine, 'ollama_chat', return_value=(raw, 1.0)) as chat, patch.object(
+    with patch.object(engine, 'chat_json', return_value=(raw, 1.0)) as chat, patch.object(
             engine, 'postprocess_question', side_effect=lambda r: original(r, lambda _: {'반도체': 10})), patch.dict(
             engine._ask_cache, clear=True):
         result = engine.convert_question('지난달 동아일보에서 나온 반도체 수출 기사', date(2026, 11, 18))
@@ -442,7 +441,7 @@ def test_question_filters_cache_uses_search_date_and_think(monkeypatch):
             {'question': '지난달 나온 반도체 수출 기사', 'search_date': '2026-12-01'},
             engine.ASK_SCHEMA,
         )
-        monkeypatch.setenv('LLM_THINK', 'true')
+        monkeypatch.setenv('OPENAI_MODEL', 'updated-model')
         assert not engine.convert_question('지난달 동아일보에서 나온 반도체 수출 기사', date(2026, 12, 1))['cached']
         assert chat.call_count == 3
 
@@ -453,7 +452,7 @@ def test_question_filters_cache_uses_search_date_and_think(monkeypatch):
     ('한은의 금리 발표', '한국은행', '한국은행 금리 발표'),
 ])
 def test_registered_query_aliases_keep_grounding(question, keyword, topic):
-    with patch.object(engine, 'ollama_chat') as chat, patch.object(engine, 'web_query_conversion') as web:
+    with patch.object(engine, 'chat_json') as chat, patch.object(engine, 'web_query_conversion') as web:
         result = engine.convert_question(question)
     chat.assert_not_called()
     web.assert_not_called()
@@ -471,12 +470,12 @@ def test_registered_query_aliases_keep_grounding(question, keyword, topic):
 
 def test_conversion_restores_missing_terms_after_removing_filters():
     raw = {'keywords': [], 'q': '월드컵 일정', 'publisher': '동아일보'}
-    with patch.object(engine, 'ollama_chat', return_value=(raw, 1.0)), patch.dict(engine._ask_cache, clear=True):
+    with patch.object(engine, 'chat_json', return_value=(raw, 1.0)), patch.dict(engine._ask_cache, clear=True):
         result = engine.convert_question('지난주 동아일보에서 월드컵 한국 경기 일정 알려줘', date(2026, 11, 19))
     assert set(result['q'].split()) == {'월드컵', '한국', '경기', '일정'}
     assert (result['date_from'], result['date_to'], result['publisher']) == ('2026-11-09', '2026-11-15', None)
     raw = {'keywords': [], 'q': '국대 축구'}
-    with patch.object(engine, 'ollama_chat', return_value=(raw, 1.0)), patch.dict(engine._ask_cache, clear=True):
+    with patch.object(engine, 'chat_json', return_value=(raw, 1.0)), patch.dict(engine._ask_cache, clear=True):
         result = engine.convert_question('지난주 국대 축구 불화설', date(2026, 11, 19))
     assert result['q'] == '국가대표 축구 불화설' and result['keywords'] == ['국가대표']
 
@@ -493,6 +492,9 @@ def test_query_web_tool_and_fallback(mode, monkeypatch):
     def json_response(data):
         return BytesIO(json.dumps(data).encode('utf-8'))
 
+    def completion(message, finish_reason='stop'):
+        return json_response({'choices': [{'message': message, 'finish_reason': finish_reason}]})
+
     def mock_urlopen(request, timeout):
         data = json.loads(request.data)
         calls.append((request.full_url, data))
@@ -506,30 +508,39 @@ def test_query_web_tool_and_fallback(mode, monkeypatch):
                 'title': '미래솔 별칭', 'content': '미래솔은 미래솔루션의 별칭이다. 도구 전용 문구 ' + '글' * 480,
                 'raw_content': '원문 데이터', 'url': 'https://example.test/',
             }] * 5})
+        assert request.full_url == 'https://api.openai.com/v1/chat/completions'
+        assert request.get_header('Authorization') == 'Bearer mock-key'
+        schema = data['response_format']['json_schema']['schema']
         if data.get('tools'):
-            assert data['tools'] == [engine.WEB_SEARCH_TOOL] and data['format'] == engine.WEB_LOOKUP_SCHEMA
+            assert data['tools'] == [engine.WEB_SEARCH_TOOL] and schema == engine.WEB_LOOKUP_SCHEMA
+            assert data['parallel_tool_calls'] is False
             assert '사전에 없는 줄임말' in data['messages'][0]['content']
             assert json.loads(data['messages'][1]['content'])['web_candidates'] == ['미래솔']
             if mode in ('no-call', 'structured-tool'):
                 content = json.dumps({'query': query if used else None})
-                return json_response({'message': {'role': 'assistant', 'content': content}})
-            tool_call = {'function': {'name': 'web_search', 'arguments': {
-                'query': '러브버그' if mode == 'unrelated-tool' else query}}}
-            return json_response({'message': {'role': 'assistant', 'content': '', 'tool_calls': [tool_call] * 2}})
+                return completion({'role': 'assistant', 'content': content})
+            tool_call = {'id': 'call_search', 'type': 'function', 'function': {
+                'name': 'web_search', 'arguments': json.dumps({
+                    'query': '러브버그' if mode == 'unrelated-tool' else query})}}
+            return completion({'role': 'assistant', 'tool_calls': [tool_call]}, 'tool_calls')
         if used:
-            assert data['format'] == engine.ASK_WEB_SCHEMA and 'tools' not in data
-            assert len(data['messages'][-2]['tool_calls']) == 1
-            tool = data['messages'][-1]
-            assert tool['role'] == 'tool' and tool['tool_name'] == 'web_search'
-            evidence = json.loads(tool['content'])
+            assert schema == engine.ASK_WEB_SCHEMA and 'tools' not in data
+            if mode == 'tool':
+                assert data['messages'][-2]['tool_calls'][0]['id'] == 'call_search'
+                tool = data['messages'][-1]
+                assert tool['role'] == 'tool' and tool['tool_call_id'] == 'call_search'
+                evidence = json.loads(tool['content'])
+            else:
+                evidence = json.loads(data['messages'][-1]['content'])['web_search']
             assert len(evidence) == 4 and set(evidence[0]) == {'title', 'summary'}
             assert len(evidence[0]['summary']) == 350
         else:
-            assert data['format'] == engine.ASK_SCHEMA and 'tools' not in data
+            assert schema == engine.ASK_SCHEMA and 'tools' not in data
             assert [message['role'] for message in data['messages']] == ['system', 'user']
-        return json_response({'message': {'role': 'assistant', 'content': json.dumps(final)}})
+        return completion({'role': 'assistant', 'content': json.dumps(final)})
 
     monkeypatch.setattr(engine, 'urlopen', mock_urlopen)
+    monkeypatch.setattr(llm_openai, 'urlopen', mock_urlopen)
     monkeypatch.setattr(engine, 'tavily_api_key', lambda: '' if mode == 'no-key' else 'fake-test-key')
     monkeypatch.setattr(engine, 'known_news_words',
                         lambda words: set(words) - (set() if mode == 'known' else {'미래솔'}))
@@ -579,10 +590,11 @@ def test_web_gate_checks_only_unregistered_question_words(monkeypatch):
 def test_web_deadline_discards_late_evidence_and_uses_normal_conversion(monkeypatch):
     tavily_entered, release_tavily, worker_done = Event(), Event(), Event()
     raw = {'keywords': [], 'q': '아보하'}
-    tool_call = {'function': {'name': 'web_search', 'arguments': {'query': '아보하'}}}
+    tool_call = {'id': 'call_search', 'type': 'function',
+                 'function': {'name': 'web_search', 'arguments': json.dumps({'query': '아보하'})}}
     model = []
 
-    def local_message(messages, **kwargs):
+    def mock_chat_message(messages, **kwargs):
         model.append(kwargs)
         if kwargs.get('tools'):
             return {'tool_calls': [tool_call]}, 1.0
@@ -604,7 +616,8 @@ def test_web_deadline_discards_late_evidence_and_uses_normal_conversion(monkeypa
     monkeypatch.setattr(engine, 'WEB_CONVERSION_TIMEOUT', .2)
     monkeypatch.setattr(engine, 'tavily_api_key', lambda: 'fake-test-key')
     monkeypatch.setattr(engine, 'known_news_words', lambda _: set())
-    monkeypatch.setattr(engine, '_ollama_message', local_message)
+    monkeypatch.setattr(engine, 'chat_message', mock_chat_message)
+    monkeypatch.setattr(llm_openai, 'chat_message', mock_chat_message)
     monkeypatch.setattr(engine, 'tavily_search', tavily)
     monkeypatch.setattr(engine, '_web_query_conversion', track_worker)
     try:
@@ -614,7 +627,7 @@ def test_web_deadline_discards_late_evidence_and_uses_normal_conversion(monkeypa
     finally:
         release_tavily.set()
     assert worker_done.wait(3)
-    assert len(model) == 2 and model[-1] == {'schema': engine.ASK_SCHEMA}
+    assert len(model) == 2 and model[-1] == {'schema': engine.ASK_SCHEMA, 'deadline': None}
 
 
 def test_ungrounded_constraints_removed_and_topic_cleaned():
@@ -647,7 +660,7 @@ def test_shared_parameterized_sql():
 def test_ai_failure_keeps_manual_filters():
     params = engine.validate_params({'keywords': '반도체', 'date_from': '2026-10-01', 'publisher': '동아일보'})
     expected = {k: params[k] for k in ('keywords', 'q', 'limit', 'date_from', 'date_to', 'publisher')}
-    with patch.object(engine, 'convert_question', side_effect=engine.LLMUnavailable('로컬 AI 연결 안 됨')), patch.object(
+    with patch.object(engine, 'convert_question', side_effect=engine.LLMUnavailable('OpenAI 연결 안 됨')), patch.object(
             engine, '_search_db', return_value={'events': [], 'timings': {}}), patch.object(
             engine, 'connection_options', return_value={}), patch.object(engine.psycopg, 'connect') as connect:
         connect.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = {
@@ -658,7 +671,7 @@ def test_ai_failure_keeps_manual_filters():
 
 
 def test_conversion_lookup_failure_is_manual_fallback_error():
-    with patch.object(engine, 'ollama_chat', return_value=({'keywords': ['반도체'], 'q': '수출'}, 1)), patch.object(
+    with patch.object(engine, 'chat_json', return_value=({'keywords': ['반도체'], 'q': '수출'}, 1)), patch.object(
             engine, 'postprocess_question', side_effect=RuntimeError('원시 DB 오류')):
         with pytest.raises(engine.LLMError, match='수동 검색 조건'):
             engine.convert_question('해석 실패 테스트', date(2026, 11, 18))

@@ -92,7 +92,7 @@ def test_relevance_keeps_market_context_and_excludes_unconnected_good_news(monke
         assert all(p['enum'] == [0, 1, 2] for p in schema['properties'].values())
         return {'1': 2, '2': 1, '3': 0, '999': 2}, 7
 
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     selected, elapsed = engine.judge_timeline_relevance(events, {'keywords': ['기업'], 'q': '주가 하락 원인'})
     assert [(e['group_id'], e['relevance']) for e in selected] == [(1, 2), (2, 1)]
     assert elapsed == 7 and all('relevance' not in e for e in events)
@@ -100,7 +100,7 @@ def test_relevance_keeps_market_context_and_excludes_unconnected_good_news(monke
 
 @pytest.mark.parametrize('decision', [None, True, 3, '1'])
 def test_invalid_relevance_decisions_fail_as_a_batch(monkeypatch, decision):
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: ({'1': decision}, 1))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: ({'1': decision}, 1))
     with pytest.raises(engine.LLMError):
         engine.judge_timeline_relevance([event(1, '기사 제목')], {'keywords': [], 'q': '사건 원인'})
 
@@ -121,7 +121,7 @@ def test_coverage_candidate_requires_successful_relevance_judgement(monkeypatch)
     def offline(_system, _data, _schema, _deadline, **_options):
         raise engine.LLMError('판정 시간 초과')
 
-    monkeypatch.setattr(engine, 'ollama_chat', offline)
+    monkeypatch.setattr(engine, 'chat_json', offline)
     fallback = engine.generate_timeline(result)
     assert fallback['relevance_status'] == '판정 실패' and fallback['llm_calls'] == 2
     assert fallback['items'] == [] and not engine._timeline_cache
@@ -141,7 +141,7 @@ def test_coverage_candidate_requires_successful_relevance_judgement(monkeypatch)
                                          '[보도량 후보]', '2. 보도가 많은 시장 요인']
         return {'1': 2, '2': 1}, 3
 
-    monkeypatch.setattr(engine, 'ollama_chat', retry)
+    monkeypatch.setattr(engine, 'chat_json', retry)
     selected = engine.generate_timeline(result)
     assert selected['relevance_status'] == '판정 완료' and selected['llm_calls'] == 2
     assert selected['summary_attempts'] == 0 and selected['relevance_ms'] >= 3
@@ -151,7 +151,7 @@ def test_coverage_candidate_requires_successful_relevance_judgement(monkeypatch)
 
     engine._timeline_cache.clear()
     answers = iter([({'r': 'A2,B1'}, 3), ({'lead': ''}, 1)])
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_, **__: next(answers))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_, **__: next(answers))
     batched = engine.generate_timeline(result)
     assert batched['relevance_status'] == '판정 완료' and batched['llm_calls'] == 2
     assert batched['items'] == selected['items'] and batched['relevance_excluded_count'] == 0
@@ -161,7 +161,7 @@ def test_coverage_candidate_requires_successful_relevance_judgement(monkeypatch)
                                     'A2,B0,C1,D0,E0,F0,G0,H0,I3', 'A2,A1,C0,D0,E0,F0,G0,H0,I0'])
 def test_invalid_or_degenerate_compact_relevance_requires_fallback(monkeypatch, grades):
     events = [event(i, '기사 제목') for i in range(1, 10)]
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_, **__: ({'r': grades}, 1))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_, **__: ({'r': grades}, 1))
     with pytest.raises(engine.LLMError):
         engine.judge_timeline_relevance(events, {'keywords': [], 'q': '주제'},
                                          batch_groups=[(4, False), (5, False)], compact=True)
@@ -178,7 +178,7 @@ def test_named_topic_batch_keeps_coverage_boundary_and_grades(monkeypatch):
         assert schema['required'] == ['1', '2', '3']
         return {'1': 2, '2': 1, '3': 0}, 4
 
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     selected, elapsed = engine.judge_timeline_relevance(
         events, {'keywords': ['코스피'], 'q': '코스피'}, batch_groups=[(1, False), (2, True)])
     assert [(e['group_id'], e['relevance']) for e in selected] == [(1, 2), (2, 1)] and elapsed == 4
@@ -197,7 +197,7 @@ def test_bare_topic_asks_for_its_own_events_in_both_judging_formats(monkeypatch,
                                          else '3. 인천 러브버그 민원 88% 감소')
         return ({'r': 'A2,B0,C2'} if compact else {'1': 2, '2': 0, '3': 2}), 1
 
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     selected, _ = engine.judge_timeline_relevance(
         events, {'q': '러브버그', 'keywords': ['러브버그']},
         batch_groups=[(2, False), (1, True)] if compact else None, compact=compact)
@@ -214,7 +214,7 @@ def test_stock_period_relevance_keeps_observed_moves_and_excludes_outlook_only(m
         assert engine.prompts.PRICE_RELEVANCE in system
         return ({'r': 'A0,B2,C1'} if compact else {'1': 0, '2': 2, '3': 1}), 1
 
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     selected, _ = engine.judge_timeline_relevance(
         events, {'q': '삼성전자 주가', 'keywords': ['삼성전자']},
         batch_groups=[(2, False), (1, True)] if compact else None, compact=compact)
@@ -225,7 +225,7 @@ def test_earnings_relevance_requires_an_earnings_link_for_market_news(monkeypatc
     events = [event(1, 'SK하이닉스 삼성전자 제치고 시총 1위'),
               event(2, 'SK하이닉스 1분기 사상 최대 영업익에 주가 급등'),
               event(3, '코스피 상승에 SK하이닉스 강세', summary='SK하이닉스가 예상을 웃도는 매출을 발표했다.')]
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_, **__: ({'r': 'A0,B2,C1'}, 1))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_, **__: ({'r': 'A0,B2,C1'}, 1))
     selected, _ = engine.judge_timeline_relevance(
         events, {'q': 'SK하이닉스 실적', 'keywords': ['SK하이닉스']},
         batch_groups=[(1, False), (2, True)], compact=True)
@@ -252,7 +252,7 @@ def test_earnings_prompt_distinguishes_compensation_and_personal_returns(monkeyp
         grades = [0, 0, 0, 0, 0, 2, 2, 2, 0]
         return ({'r': 'A0,B0,C0,D0,E0,F2,G2,H2,I0'} if compact else dict(zip(schema['required'], grades))), 1
 
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     selected, _ = engine.judge_timeline_relevance(
         events, {'keywords': ['SK하이닉스'], 'q': 'SK하이닉스 실적'},
         batch_groups=[(5, False), (4, True)], compact=compact)
@@ -282,7 +282,7 @@ def test_batch_judges_any_aspect_and_accepts_semantic_matches(monkeypatch, query
         assert related in data and unrelated in data
         return ({'r': 'A2,B0'} if compact else {'1': 2, '2': 0}), 1
 
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     selected, _ = engine.judge_timeline_relevance(
         [event(1, related), event(2, unrelated)], params, batch_groups=[(1, False), (1, True)], compact=compact)
     assert [item['group_id'] for item in selected] == [1]
@@ -302,7 +302,7 @@ def test_subject_alias_particles_and_generic_news_words_leave_no_aspect(monkeypa
         assert '남은 주제어' not in data
         return {'1': 2}, 1
 
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     selected, _ = engine.judge_timeline_relevance([event(1, f'{keyword} 관련 새 사건')], params)
     assert [item['group_id'] for item in selected] == [1]
 
@@ -315,7 +315,7 @@ def test_topic_only_batch_also_checks_each_event_against_the_aspect(monkeypatch)
         assert data['question'] == params['q'] and data['aspect_terms'] == ['손흥민', '이적']
         return {'r': 'A2,B0'}, 1
 
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     selected, _ = engine.judge_timeline_relevance(
         [event(1, '손흥민 LAFC와 3년 계약'), event(2, '손흥민 팀 동료가 다른 팀에 합류')],
         params, compact=True)
@@ -351,7 +351,7 @@ def test_batch_excludes_background_and_other_parties_even_when_model_accepts(
             return {'r': ','.join(f'{chr(65 + i)}2' for i in range(len(events)))}, 1
         return dict.fromkeys(schema['required'], 2), 1
 
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     selected, _ = engine.judge_timeline_relevance(events, params, compact=compact)
     assert [item['representative']['title'] for item in selected] == direct_titles
 
@@ -394,7 +394,7 @@ def test_stock_aspect_controls_month_summary_and_expanded_events(monkeypatch, ha
         titles = dict(re.findall(r'^(\d+)\. (.+)$', str(data), re.M))
         return {n: 0 if titles.get(n) == earnings['representative']['title'] else 2 for n in schema['required']}, 1
 
-    monkeypatch.setattr(engine, 'ollama_chat', judge)
+    monkeypatch.setattr(engine, 'chat_json', judge)
 
     def summarize(months, _, _deadline, *, aspect_subject):
         assert [item['title'] for item in months[0]['events']] == [item['representative']['title'] for item in expected]
@@ -463,15 +463,14 @@ def test_non_price_month_flow_keeps_dates_and_whole_titles_in_one_summary_call(m
     monkeypatch.setattr(engine, 'timeline_keywords', lambda *_: {})
     calls = []
 
-    monkeypatch.setenv('LLM_THINK', '0')
 
-    def chat(_system, data, schema, deadline, *, num_predict):
+    def chat(_system, data, schema, deadline):
         calls.append(deadline)
-        assert schema['required'] == ['context', 'lead'] and 0 < num_predict < 400
+        assert schema['required'] == ['context', 'lead']
         assert data['events'] == data['displayed_flow'] == titles
         return {'lead': '', 'context': ''}, 1
 
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     timeline = engine.generate_timeline(result)
     assert len(calls) == timeline['llm_calls'] == 1 and calls[0] is not None
     assert [month['text'] for month in timeline['months']] == [
@@ -485,7 +484,7 @@ def test_non_price_month_flow_keeps_dates_and_whole_titles_in_one_summary_call(m
         raise engine.LLMError('응답 시간 초과')
 
     engine._timeline_cache.clear()
-    monkeypatch.setattr(engine, 'ollama_chat', unavailable)
+    monkeypatch.setattr(engine, 'chat_json', unavailable)
     fallback = engine.generate_timeline(result)
     assert fallback['llm_calls'] == 1
     assert fallback['months'] == timeline['months']
@@ -537,7 +536,7 @@ def test_samsung_timeline_keeps_the_month_flow_and_renders_the_grounded_lead(mon
         assert schema['required'] == ['context', 'lead']
         return {'lead': lead, 'context': context}, 1
 
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     result = {'params': params, 'events': events}
     rejected = engine.generate_timeline(result)
     assert rejected['summary_status'] == '생략' and rejected['lead'] is None

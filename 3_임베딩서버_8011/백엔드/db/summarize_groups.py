@@ -112,7 +112,18 @@ def summarize(url: str, state: dict) -> tuple[str | None, str]:
         article = parse_article(response.content, response.url, '동아일보')
         body = article['content'][:12000]
         # 본문과 HTML, 원시 응답, 원시 예외는 파일/로그/DB에 기록하지 않는다.
-        raw, _ = engine.ollama_chat(prompts.ARTICLE_SUMMARY, {'title': article['title'], 'body': body}, SUMMARY_SCHEMA)
+        # 이 배치는 검색 서버와 분리되며 원문 본문을 루프백 주소에서만 처리한다.
+        response = requests.post(
+            endpoint.geturl().rstrip('/') + '/api/chat', timeout=60, allow_redirects=False,
+            json={'model': os.environ.get('LLM_MODEL', 'qwen3:4b'), 'stream': False,
+                  'think': os.environ.get('LLM_THINK', '').strip().lower() in {'1', 'true'},
+                  'format': SUMMARY_SCHEMA, 'options': {'temperature': 0}, 'messages': [
+                      {'role': 'system', 'content': prompts.ARTICLE_SUMMARY},
+                      {'role': 'user', 'content': json.dumps({'title': article['title'], 'body': body}, ensure_ascii=False)},
+                  ]},
+        )
+        response.raise_for_status()
+        raw = json.loads(response.json()['message']['content'])
         summary = raw.get('summary')
         if not validate_body_summary(summary, body):
             return None, '요약 검사 실패'

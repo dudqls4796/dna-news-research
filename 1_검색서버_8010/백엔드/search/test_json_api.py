@@ -15,7 +15,7 @@ from urllib.error import URLError
 
 import pytest
 
-from search import app, engine
+from search import llm_openai, app, engine
 
 
 def test_frontend_dist_environment_variable(fixture_dir):
@@ -222,13 +222,13 @@ def test_question_model_failure_is_reported_and_not_cached(client, monkeypatch, 
     monkeypatch.setattr(engine, 'tavily_api_key', lambda: '')
     monkeypatch.setattr(engine, 'question_publisher_pattern', lambda: engine.re.compile(r'(?!)'))
     request = Mock(side_effect=failure)
-    monkeypatch.setattr(engine, 'urlopen', request)
+    monkeypatch.setattr(llm_openai, 'urlopen', request)
     monkeypatch.setattr(engine.psycopg, 'connect', Mock(side_effect=AssertionError('DB 접근 금지')))
 
     for path in ('/api/search', '/api/timeline'):
         response = client.get(path, params={'ask': '대표 갈등'})
         assert response.status_code == 503
-        assert '질문 해석 모델(Ollama)' in response.json()['error']
+        assert '질문을 해석하지 못했습니다' in response.json()['error']
     assert request.call_count == 2
     assert not engine._ask_cache
     with pytest.raises(engine.QuestionConversionError):
@@ -372,7 +372,7 @@ def test_ask_search_grounds_periods_and_subjects(
     monkeypatch.setattr(engine, '_ask_cache', engine.OrderedDict())
     raw = {'keywords': raw_terms, 'q': query, 'required_terms': raw_terms, 'supporting_terms': [required],
            'date_from': '2025-10-01', 'date_to': '2025-10-31'}
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: (raw, 1))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: (raw, 1))
     postprocess = engine.postprocess_question
     monkeypatch.setattr(engine, 'postprocess_question',
                         lambda terms: postprocess(terms, lambda words: dict.fromkeys(words, 10)))
@@ -551,7 +551,7 @@ def test_timeline_json_and_classic_fragment(client, monkeypatch, news_result):
     event = {**news_result['events'][0], 'event_index': 0, 'event_count': 1, 'date_label': '2026-10-03',
              'source_label': '동아일보 외 1개 언론사'}
     checks = [{'attempt': 1, 'reasons': []}]
-    generated = {'items': [event], 'lead': '기사 제목 변경과 코스피 상승을 보도했다.', 'model': 'qwen3:4b',
+    generated = {'items': [event], 'lead': '기사 제목 변경과 코스피 상승을 보도했다.', 'model': 'mock-model',
                  'llm_ms': 200.5, 'llm_calls': 2, 'cached': False, 'summary_status': '통과', 'summary_checks': checks,
                  'months': [{'month': '2026-10', 'source': '규칙', 'text': '초 삼성전자 상승', 'checks': []}]}
     monkeypatch.setattr(app, 'generate_timeline', lambda _: generated)
@@ -596,7 +596,7 @@ def test_search_errors_and_empty_timeline(client, monkeypatch, news_result):
     assert data['months'] == data['items'] == []
     assert data['notice'] == app.DATA_ABSENCE_MESSAGES['scope_empty']
     del result['data_absence']
-    result['ai_error'] = '로컬 AI에 연결하지 못했습니다.'
+    result['ai_error'] = 'OpenAI에 연결하지 못했습니다.'
     response = client.get('/api/timeline', params=query)
     assert response.status_code == 503
     assert response.json() == {'error': result['ai_error']}
@@ -624,7 +624,7 @@ def test_publishers_and_existing_authentication(client, monkeypatch):
 
 
 def test_frontend_assets_and_classic_fallback(client, monkeypatch, fixture_dir):
-    monkeypatch.setattr(app, 'ollama_available', lambda: True)
+    monkeypatch.setattr(app, 'configuration_error', lambda: None)
     monkeypatch.setattr(app, 'list_publishers', lambda: [])
     assert 'action="/"' in client.get('/').text
     assert 'action="/classic"' in client.get('/classic').text

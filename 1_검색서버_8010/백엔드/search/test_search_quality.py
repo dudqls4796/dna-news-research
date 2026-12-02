@@ -20,7 +20,7 @@ from search import app, engine
 ])
 def test_recognized_queries_skip_llm(monkeypatch, question, name):
     chat = Mock(side_effect=AssertionError('불필요한 LLM 호출'))
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     result = engine.convert_question(question, date(2026, 11, 18))
     assert result['keywords'] == [name] and result['q'] == question and result['llm_ms'] == 0
     chat.assert_not_called()
@@ -154,7 +154,7 @@ def test_timeline_uses_the_merged_report_list_for_monthly_counts():
 ])
 def test_bare_title_terms_use_exact_lookup(monkeypatch, query, title, unrelated):
     chat = Mock(side_effect=AssertionError('불필요한 LLM 호출'))
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     result = engine.convert_question(query)
     assert result['keywords'] == [query]
     params = engine.validate_params({'keywords': result['keywords'], 'q': result['q']})
@@ -168,7 +168,7 @@ def test_bare_title_terms_use_exact_lookup(monkeypatch, query, title, unrelated)
 
 
 def test_scoped_abbreviation_survives_model_omission(monkeypatch):
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: ({'keywords': [], 'q': '뉴스'}, 1.0))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: ({'keywords': [], 'q': '뉴스'}, 1.0))
     monkeypatch.setattr(engine, 'tavily_api_key', lambda: '')
     result = engine.convert_question('어제 ai 뉴스', date(2026, 11, 20))
     assert (result['keywords'], result['q'], result['date_from'], result['date_to']) == (
@@ -195,7 +195,7 @@ def test_converted_compound_terms_are_optional_title_evidence(monkeypatch):
     topic = '트럼프 관세 협상'
     raw = {'keywords': topic.split(), 'q': topic}
     postprocess = engine.postprocess_question
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: (raw, 1.0))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: (raw, 1.0))
     monkeypatch.setattr(engine, 'tavily_api_key', lambda: '')
     monkeypatch.setattr(engine, 'postprocess_question', lambda payload: postprocess(
         payload, lookup=lambda words: dict.fromkeys(words, 1)))
@@ -231,7 +231,7 @@ def test_hynix_earnings_uses_title_evidence_for_the_company():
 
 def test_missing_mixed_script_company_is_restored_as_one_word(monkeypatch):
     raw = {'keywords': [], 'q': '실적', 'publisher': '동아일보'}
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: (raw, 1.0))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: (raw, 1.0))
     monkeypatch.setattr(engine, 'tavily_api_key', lambda: '')
     conversion = engine.convert_question('지난달 동아일보 SK하이닉스 실적', date(2026, 11, 20))
     assert conversion['q'] == '실적 SK하이닉스' and conversion['publisher'] is None
@@ -489,7 +489,7 @@ def test_result_refinement_share_keeps_base_search_and_escapes_controls(monkeypa
                   timings={}, stats=dict(monthly=[], basis=''))
     search = Mock(return_value=result)
     monkeypatch.setattr(app, 'search', search)
-    monkeypatch.setattr(app, 'ollama_available', lambda: True)
+    monkeypatch.setattr(app, 'configuration_error', lambda: None)
     monkeypatch.setattr(app, 'list_publishers', lambda: [
         {'publisher': '동아일보', 'article_count': 2000}, {'publisher': '한겨레', 'article_count': 1000}])
     fields = dict(ask='아보하 관련 기사', q=params['q'], resolved='1', web_term='아보하', web_name='아주 보통의 하루',
@@ -552,7 +552,7 @@ def test_latest_api_order_keeps_same_results(monkeypatch):
 
 def test_bare_registered_person_uses_required_keyword_without_topic(monkeypatch):
     chat = Mock(side_effect=AssertionError('불필요한 LLM 호출'))
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     assert engine.convert_question('김도영')['keywords'] == ['김도영']
     assert engine.convert_question('김도영')['q'] == ''
     assert engine.validate_params({'q': '김도영'}) == engine.validate_params({'keywords': '김도영'})
@@ -630,11 +630,11 @@ def test_national_team_context_partitions_candidates_and_filters_stats(topic, ke
     assert timeline.count(condition) == 2 and timeline.count('%s') == len(values)
 
 
-def test_qwen_context_uses_only_fixed_categories_and_penalizes(monkeypatch):
+def test_llm_context_uses_only_fixed_categories_and_penalizes(monkeypatch):
     chat = Mock(return_value=({'keywords': [], 'q': '변호사 김도영', 'person_names': ['김도영'],
                               'person_category': '사회', 'required_terms': ['김도영'],
                               'supporting_terms': ['변호사']}, 24.0))
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     monkeypatch.setattr(engine, 'tavily_api_key', lambda: '')
     monkeypatch.setattr(engine, '_ask_cache', engine.OrderedDict())
     monkeypatch.setattr(engine, '_category_cache', engine.OrderedDict())
@@ -647,7 +647,7 @@ def test_qwen_context_uses_only_fixed_categories_and_penalizes(monkeypatch):
     assert engine.infer_person_context('노무사 김도영') is None
     chat.return_value = ({'name': '외부이름', 'category': '사회'}, 24.0)
     assert engine.infer_person_context('세무사 김도영') is None
-    chat.side_effect = engine.LLMUnavailable('로컬 AI 연결 안 됨')
+    chat.side_effect = engine.LLMUnavailable('OpenAI 연결 안 됨')
     assert engine.infer_person_context('회계사 김도영') is None
 
     params = engine.validate_params({'keywords': '김도영', 'q': result['q']})
@@ -689,7 +689,7 @@ def test_timeline_fragment_uses_resolved_context_for_relevance_flow_and_reports(
     monkeypatch.setattr(engine, 'timeline_keywords', lambda *_: {})
     monkeypatch.setattr(engine, '_timeline_cache', engine.OrderedDict())
     chat = Mock(side_effect=[({'1': 2}, 1), ({'months': [], 'summary': ''}, 1)])
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     reports = Mock(return_value=({}, {}))
     monkeypatch.setattr(app, 'timeline_articles', reports)
 
@@ -954,7 +954,7 @@ def test_timeline_keeps_each_event_inside_its_month_including_months_without_sum
              for index, (day, title) in enumerate(zip(dates, titles), 1)]
     items[1].update(date_from=dates[1], date_to='2026-07-02')
     months = [dict(month='2026-06', text='대표팀의 월드컵 도전이 마무리됐다', source='AI')]
-    timeline = dict(items=items, months=months, model='qwen3:4b', llm_ms=1,
+    timeline = dict(items=items, months=months, model='mock-model', llm_ms=1,
                     summary_status='통과', lead='국가대표팀 주요 사건을 정리했다.')
     panel = app.render_timeline(timeline, ['국가대표'])
     flow, after_flow = panel.split('</ul><p class="hint flow-notice">', 1)

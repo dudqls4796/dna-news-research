@@ -74,7 +74,7 @@ def test_month_with_body_summary_keeps_length_and_grounding_checks():
     flow = engine.match_timeline_months(raw, months)['months']
     assert flow[0]['checks'] == ['근거 제목에 없는 숫자·단위: 56명', '그 달 근거에 없는 인용구']
     panel = app.render_timeline(dict(items=events, months=flow,
-                                     model='qwen3:4b', llm_ms=1), [])
+                                     model='mock-model', llm_ms=1), [])
     assert all(reason in panel for reason in flow[0]['checks'])
 
     inputs = engine.timeline_summary_input([event])

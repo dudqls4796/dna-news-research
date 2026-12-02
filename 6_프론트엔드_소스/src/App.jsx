@@ -145,7 +145,7 @@ function Timeline({ data, notice, hasRelatedOnly, error, onRetry, actions }) {
               </article>)}</div>
             </details>)}</div>
           </details>)}
-          {data.lead && <details className="ai-summary"><summary>✳ &nbsp; AI 요약 보기 <span>＋</span></summary><p>{data.lead}</p></details>}
+          {data.lead && <details className="ai-summary"><summary>✳ &nbsp; AI 요약 보기{data.model && ` (${data.model})`} <span>＋</span></summary><p>{data.lead}</p></details>}
           {data.items.length > 0 && <p className={`${muted} p-4`}>기사 제목과 제공된 요약을 바탕으로 정리했습니다. 자세한 내용은 원문을 확인하세요.</p>}
         </>}
     </div>

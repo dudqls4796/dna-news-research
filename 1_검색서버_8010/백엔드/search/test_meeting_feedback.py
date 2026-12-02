@@ -40,7 +40,7 @@ def test_meeting_dates_are_grounded_and_removed_from_topic(monkeypatch, ask, dat
     raw = {'keywords': [], 'q': ask, 'date_from': dates[0], 'date_to': dates[1], 'publisher': None}
     if ask.startswith('12월'):
         raw['q'] = '일본 여행'  # 모델이 월을 주제에서 누락해도 복원한다.
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: (raw, 1))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: (raw, 1))
     converted = engine.convert_question(ask, TODAY)
     assert (converted['date_from'], converted['date_to']) == expected
     assert converted['q'] == topic
@@ -68,7 +68,7 @@ def test_question_ignores_publisher_even_if_model_proposes_it(monkeypatch, ask, 
            'required_terms': [publisher, keyword], 'supporting_terms': [publisher],
            'subject_names': [publisher], 'q': ask, 'publisher': publisher}
     chat = Mock(return_value=(raw, 1))
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     result = engine.convert_question(ask, TODAY)
     assert chat.call_args.args[1]['question'] == topic
     lookup.assert_called_once_with([] if keyword == '야구' else topic.split())
@@ -112,7 +112,7 @@ def test_periods_override_model_dates_and_remove_date_fragments(monkeypatch, phr
     ask = f'{phrase} {topic}'
     raw = {'keywords': [*phrase.split(), topic], 'q': ask, 'required_terms': [topic],
            'supporting_terms': [phrase, *phrase.split()], 'date_from': '2026-01-01', 'date_to': '2026-12-31'}
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: (raw, 1))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: (raw, 1))
     result = engine.convert_question(ask, today)
     lookup.assert_called_once_with([topic])
     assert (result['date_from'], result['date_to'], result['q']) == (start, end, topic)
@@ -133,7 +133,7 @@ def test_convert_recovers_query_subjects(monkeypatch, question, model_required, 
     monkeypatch.setattr(engine, 'postprocess_question', lambda raw: postprocess(raw, lambda words: dict.fromkeys(words, 5)))
     raw = {'keywords': model_required, 'q': question, 'required_terms': model_required,
            'supporting_terms': model_supporting, 'subject_names': model_required}
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: (raw, 1))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: (raw, 1))
     result = engine.convert_question(question, TODAY)
     assert result['required_terms'] == required and result['supporting_terms'] == supporting
     terms = engine.core_terms(result)
@@ -152,7 +152,7 @@ def test_convert_recovers_query_subjects(monkeypatch, question, model_required, 
 def test_role_acronym_with_registered_topic_preserves_both_terms(monkeypatch, question, keywords, date_range):
     monkeypatch.setattr(engine, 'list_publishers', lambda: [])
     chat = Mock(side_effect=AssertionError('등록 관점어의 질문 해석에 모델이 필요하지 않음'))
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
 
     conversion = engine.convert_question(question, TODAY)
 
@@ -200,7 +200,7 @@ def convert_with_model(monkeypatch):
     monkeypatch.setattr(engine, 'postprocess_question', lambda raw: postprocess(raw, lambda words: dict.fromkeys(words, 5)))
 
     def convert(question, *, today=TODAY, **raw):
-        monkeypatch.setattr(engine, 'ollama_chat', lambda *_: ({'q': question, **raw}, 1))
+        monkeypatch.setattr(engine, 'chat_json', lambda *_: ({'q': question, **raw}, 1))
         return engine.convert_question(question, today)
 
     return convert
@@ -223,7 +223,7 @@ def test_short_question_prefers_specific_term_only_when_frequency_gap_is_large(
     lookup = Mock(side_effect=lambda words: {word: counts[word] for word in words if word in counts})
     monkeypatch.setattr(engine, 'postprocess_question', lambda raw: postprocess(raw, lookup))
     raw = {'q': model_term, 'keywords': [model_term], 'required_terms': [model_term], 'supporting_terms': model_support}
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: (raw, 1))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: (raw, 1))
     result = engine.convert_question(ask, TODAY)
     assert result['keywords'] == result['required_terms'] == [required]
     assert result['supporting_terms'] == [supporting]
@@ -262,7 +262,7 @@ def test_short_question_ignores_determiners_even_when_rare(monkeypatch, filler, 
     term = filler if model_term == 'filler' else model_term
     other = '경찰' if term == filler else filler
     raw = {'q': term, 'keywords': [term], 'required_terms': [term], 'supporting_terms': [other]}
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: (raw, 1))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: (raw, 1))
     result = engine.convert_question(f'어제 경찰 {filler}', TODAY)
     assert result['required_terms'] == result['keywords'] == ['경찰']
     assert filler not in result['supporting_terms']
@@ -279,7 +279,7 @@ def test_short_question_ignores_time_and_function_words(monkeypatch, filler, top
     monkeypatch.setattr(engine, 'postprocess_question',
                         lambda raw: postprocess(raw, lambda words: {w: 5 if w == filler else 40000 for w in words}))
     term = filler if model_term == 'filler' else topic
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: ({'q': term, 'keywords': [term],
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: ({'q': term, 'keywords': [term],
                         'required_terms': [term], 'supporting_terms': []}, 1))
     result = engine.convert_question(f'{topic} {filler}', TODAY)
     assert result['required_terms'] == result['keywords'] == [topic]
@@ -1112,12 +1112,12 @@ def test_awards_timeline_uses_search_tier_and_spaced_title(monkeypatch, has_core
             return {'1': 1}, 1
         return {}, 1
 
-    ollama = Mock(side_effect=chat)
-    monkeypatch.setattr(engine, 'ollama_chat', ollama)
+    llm = Mock(side_effect=chat)
+    monkeypatch.setattr(engine, 'chat_json', llm)
     data, status = app.handle_timeline(urlencode({'kw': '디어워즈', 'q': '디 어워즈'}), as_json=True)
     assert status == 200 and [item['group_id'] for item in data['items']] == [1 if has_core else 2]
     assert not data['filter_relaxed']
-    assert ollama.call_count == data['llm_calls'] == 2
+    assert llm.call_count == data['llm_calls'] == 2
     search.assert_called_once_with({'keywords': '디어워즈', 'q': '디 어워즈'}, timeline=True, cover_months=True)
     keyword_lookup.assert_not_called()
 
@@ -1186,7 +1186,7 @@ def test_keyword_search_and_timeline_cover_all_months(monkeypatch):
     monkeypatch.setattr(engine, 'timeline_keywords', lambda *_: {key: {'경기'} for key in boundary})
     monkeypatch.setattr(engine, 'summarize_timeline', lambda *_args, **_kwargs: ({}, 0))
     monkeypatch.setattr(app, 'timeline_articles', lambda *_: ({}, {}))
-    monkeypatch.setattr(app, 'ollama_available', lambda: True)
+    monkeypatch.setattr(app, 'configuration_error', lambda: None)
     monkeypatch.setattr(app, 'list_publishers', lambda: [])
 
     query = {'ask': '김도영'}
@@ -1384,7 +1384,7 @@ def test_empty_timeline_omits_relaxation_notice():
 def test_question_splits_required_and_supporting_in_one_call(monkeypatch, question, required, supporting):
     raw = {'keywords': required, 'q': question, 'required_terms': required, 'supporting_terms': supporting}
     chat = Mock(return_value=(raw, 1))
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     monkeypatch.setattr(engine, 'tavily_api_key', lambda: '')
     monkeypatch.setattr(engine, '_ask_cache', OrderedDict())
     postprocess = engine.postprocess_question
@@ -1603,7 +1603,7 @@ def test_timeline_judges_required_topic_without_demanding_support(monkeypatch):
     event = {'representative': {'title': '새달 앞으로 다가온 크리스마스'}, 'date_from': '2026-11-23',
              'date_to': '2026-11-23'}
     chat = Mock(return_value=({'1': 2}, 1))
-    monkeypatch.setattr(engine, 'ollama_chat', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
     approved, _ = engine.judge_timeline_relevance([event], params)
     assert approved[0]['relevance'] == 2
     assert '질문: 크리스마스\n' in chat.call_args.args[1]
@@ -1613,7 +1613,7 @@ def test_timeline_judges_required_topic_without_demanding_support(monkeypatch):
 def test_person_context_does_not_replace_required_aspect(monkeypatch):
     raw = {'keywords': [], 'q': '손흥민 이적', 'person_names': ['손흥민'], 'person_category': '스포츠',
            'required_terms': ['손흥민'], 'supporting_terms': ['이적']}
-    monkeypatch.setattr(engine, 'ollama_chat', lambda *_: (raw, 1))
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: (raw, 1))
     monkeypatch.setattr(engine, 'tavily_api_key', lambda: '')
     monkeypatch.setattr(engine, '_ask_cache', OrderedDict())
     conversion = engine.convert_question(raw['q'], TODAY)

@@ -26,6 +26,7 @@ pydantic_core==2.50.4
 Pygments==2.21.0
 pytest==9.2.0
 python-dotenv==1.2.4
+# 검색 서버의 OpenAI API 호출은 표준 라이브러리 urllib을 사용한다.
 PyYAML==6.0.3
 starlette==1.10.0
 typing-inspection==0.4.5

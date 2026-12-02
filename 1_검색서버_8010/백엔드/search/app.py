@@ -20,16 +20,18 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit, urlencode
 
 try:
-    from .engine import (SearchError, LLMError, LLMUnavailable, QuestionConversionError, search, start_model_warmup, warm_duplicate_snapshot,
-                         generate_timeline, ollama_available, llm_model,
+    from .llm_openai import configuration_error, llm_model
+    from .engine import (SearchError, LLMConfigurationError, LLMError, LLMUnavailable, QuestionConversionError, search, start_model_warmup, warm_duplicate_snapshot,
+                         generate_timeline,
                          clean_month_title, timeline_articles, timeline_month_input, match_timeline_months,
                          event_coverage, timeline_context_label, timeline_month_representative, timeline_params,
                          unique_articles, normalized_title, consolidate_result_events,
                          PERSON_BRANCH_CONTEXTS, REGISTERED_PERSON_NAMES, MAJOR_CATEGORIES,
                          followup_key, FOLLOWUP_WINDOW_DAYS, list_publishers, major_publishers, OTHER_PUBLISHERS)
 except ImportError:
-    from engine import (SearchError, LLMError, LLMUnavailable, QuestionConversionError, search, start_model_warmup, warm_duplicate_snapshot,
-                        generate_timeline, ollama_available, llm_model,
+    from llm_openai import configuration_error, llm_model
+    from engine import (SearchError, LLMConfigurationError, LLMError, LLMUnavailable, QuestionConversionError, search, start_model_warmup, warm_duplicate_snapshot,
+                        generate_timeline,
                         clean_month_title, timeline_articles, timeline_month_input, match_timeline_months,
                         event_coverage, timeline_context_label, timeline_month_representative, timeline_params,
                         unique_articles, normalized_title, consolidate_result_events,
@@ -672,7 +674,7 @@ def timeline_placeholder(result: dict, values: dict | None = None) -> str:
     query = result_url({**base, **params, 'kw': ','.join(params['keywords'])}).split('?', 1)[1]
     url = '/timeline?' + query
     return (f'<div id="timeline-slot" data-url="{esc(url + "&fragment=1")}" aria-live="polite">'
-            '<section class="panel"><h2>사건 타임라인 · 날짜순</h2><p class="hint">로컬 AI가 정리하고 있습니다 (보통 5~25초)</p>'
+            '<section class="panel"><h2>사건 타임라인 · 날짜순</h2><p class="hint">OpenAI가 정리하고 있습니다 (보통 5~25초)</p>'
             f'<a href="{esc(url)}">타임라인 보기</a><noscript><p>JavaScript가 꺼져 있습니다. 링크를 눌러 확인하세요.</p></noscript>'
             f'</section></div><script>{TIMELINE_SCRIPT}</script>')
 
@@ -743,9 +745,11 @@ def render_page(values: dict, result=None, error=None) -> str:
                               f'{esc(selected_publisher)}</option>')
 
     ai_error = result.get('ai_error') if result else None
-    hint = (ai_error or '로컬 AI 연결 안 됨 · 기존 필수 키워드와 자연어 주제로 검색하세요.'
-            if ai_error or not values.get('_ai_available', True) else
-            f'로컬 AI({llm_model()})가 질문을 검색 조건으로 바꿉니다. 아래 조건을 고쳐 재검색할 수 있습니다.')
+    model = llm_model()
+    config_error = values.get('_ai_config_error')
+    hint = (ai_error or config_error or
+            (f'OpenAI({model})가 질문을 검색 조건으로 바꿉니다. 아래 조건을 고쳐 재검색할 수 있습니다.'
+             if model else '질문을 검색 조건으로 바꿉니다. 아래 조건을 고쳐 재검색할 수 있습니다.'))
     conversion = result.get('conversion') if result else None
     conversion_html = ''
     sort = values.get('sort', 'latest')
@@ -774,8 +778,8 @@ def render_page(values: dict, result=None, error=None) -> str:
         if no_context_match and not data_absence and not any(month['count'] for month in result['stats']['monthly']):
             body = timeline_notice(f'{result["params"]["q"]} 관련 사건이 없습니다')
         elif not data_absence:
-            body = (timeline_notice('로컬 AI에 연결하지 못해 타임라인을 만들지 못했습니다')
-                    if ai_error or (not result['params'].get('q') and not values.get('_ai_available', True)) else
+            body = (timeline_notice('OpenAI에 연결하지 못해 타임라인을 만들지 못했습니다')
+                    if ai_error or (not result['params'].get('q') and values.get('_ai_config_error')) else
                     timeline_placeholder(result, values) if result['params'].get('q') or count else
                     timeline_notice('관련 사건이 부족해 타임라인을 만들지 못했습니다(필수 키워드를 줄이거나 바꿔 보세요)'))
         body += render_stats(result['stats'], result['timings'].get('stats_ms', 0))
@@ -884,7 +888,7 @@ def handle_query(query: str, as_json: bool = False, timeline: bool = False, *,
         if len(values["q"]) > 200 or len(values["kw"]) > 100 or len(values['ask']) > 500:
             raise SearchError("q는 200자, kw는 전체 100자, 질문은 500자 이내로 입력하세요.")
         if not as_json:
-            values['_ai_available'] = ollama_available()
+            values['_ai_config_error'] = configuration_error()
             values['_publishers'] = list_publishers()
         mode = parsed.get("mode", [None])[0]
         if mode is not None and mode not in ("keyword", "topic"):
@@ -1028,12 +1032,13 @@ def handle_timeline(query: str, *, as_json: bool = False) -> tuple[str | dict, i
             if as_json:
                 return timeline_json({'items': []}, params, {}, {}, notice=message), 200
             html = timeline_notice(message)
-        elif result.get('ai_error') or (not params['q'] and not (result.get('events') or result.get('related_events')
-                                                               or result.get('timeline_month_candidates'))
-                                       and not ollama_available()):
+        elif (ai_error := result.get('ai_error') or (
+            configuration_error() if not params['q'] and not (
+                result.get('events') or result.get('related_events') or result.get('timeline_month_candidates')) else None
+        )):
             if as_json:
-                return {'error': result.get('ai_error') or '로컬 AI에 연결하지 못해 타임라인을 만들지 못했습니다.'}, 503
-            html = timeline_notice('로컬 AI에 연결하지 못해 타임라인을 만들지 못했습니다')
+                return {'error': ai_error}, 503
+            html = timeline_notice(ai_error)
         else:
             generated = generate_timeline(result)
             if as_json and not generated['items'] and generated.get('relevance_status') == '판정 실패':
@@ -1045,10 +1050,10 @@ def handle_timeline(query: str, *, as_json: bool = False) -> tuple[str | dict, i
                                    context_label=timeline_context_label(params),
                                    topic_label=params['q'] if params.get('mode') != 'digest' else '',
                                    requested_period=(params.get('date_from'), params.get('date_to')))
-    except LLMUnavailable:
+    except (LLMConfigurationError, LLMUnavailable) as exc:
         if as_json:
-            return {'error': '로컬 AI에 연결하지 못해 타임라인을 만들지 못했습니다.'}, 503
-        html = timeline_notice('로컬 AI에 연결하지 못해 타임라인을 만들지 못했습니다')
+            return {'error': str(exc)}, 503
+        html = timeline_notice(str(exc))
     except LLMError as exc:
         if as_json:
             return {'error': str(exc)}, 502
@@ -1063,7 +1068,7 @@ def handle_timeline(query: str, *, as_json: bool = False) -> tuple[str | dict, i
     page = '/classic' if frontend_file('/') else '/'
     return (f'<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>사건 타임라인</title><style>{STYLE}</style><main><a href="{page}?{esc(query)}">검색으로 돌아가기</a>'
-            f'{html or "<p>로컬 AI 연결 안 됨 또는 정리할 사건이 없습니다. 수동 검색을 이용하세요.</p>"}</main></html>'), 200
+            f'{html or "<p>OpenAI 연결 안 됨 또는 정리할 사건이 없습니다. 수동 검색을 이용하세요.</p>"}</main></html>'), 200
 
 
 API_HANDLERS = {
@@ -1233,7 +1238,8 @@ def _self_test() -> None:
     relaxed_page = render_page({}, dict(topic_result, result_filter_relaxed=True))
     assert '주제와 가까운 기사가 적어 필수 키워드 기준으로 보여 드립니다' in relaxed_page
     assert '기본 유사도 기준 0.85' not in relaxed_page and '제외 3건' not in relaxed_page
-    assert f'로컬 AI({llm_model()})' in html
+    if model := llm_model():
+        assert f'OpenAI({esc(model)})' in html
     assert title_link({"title": "<b>", "url": "javascript:alert(1)"}) == "&lt;b&gt;"
     assert 'href="https://example.com/?q=&quot;"' in title_link({"title": "기사", "url": 'https://example.com/?q="'})
     assert handle_query("mode=invalid")[1] == 400
@@ -1281,22 +1287,22 @@ def _self_test() -> None:
 def self_test() -> None:
     from unittest.mock import patch
 
-    with patch.dict(globals(), ollama_available=lambda: True):
+    with patch.dict(globals(), configuration_error=lambda: None):
         _self_test()
         assert handle_query('ask=' + 'a' * 501)[1] == 400
         assert handle_timeline('q=' + 'a' * 201)[1] == 400
         empty = search({})
-        with patch.dict(globals(), search=lambda _p: empty, ollama_available=lambda: False):
+        with patch.dict(globals(), search=lambda _p: empty, configuration_error=lambda: 'OPENAI_MODEL 설정 필요'):
             page, status = handle_query('ask=질문')
-            assert status == 200 and '로컬 AI 연결 안 됨' in page and 'timeline-slot' not in page
-            assert '로컬 AI에 연결하지 못해 타임라인을 만들지 못했습니다' in handle_timeline('fragment=1')[0]
-            assert '로컬 AI에 연결하지 못해 타임라인을 만들지 못했습니다' in page
+            assert status == 200 and 'OPENAI_MODEL 설정 필요' in page and 'timeline-slot' not in page
+            assert 'OPENAI_MODEL 설정 필요' in handle_timeline('fragment=1')[0]
+            assert 'OpenAI에 연결하지 못해 타임라인을 만들지 못했습니다' in page
         rep = dict(title='<script>', url='javascript:alert(1)', publisher='동아일보')
         article = dict(title='다른 보도', url='https://example.com', publisher='신문', published_date='2026-01-01')
         item = dict(group_id=1, date_from='2026-01-01', date_to='2026-01-01', date_label='2026-01-01',
                     title='<script>', summary='다른 보도', representative=rep,
                     article_count=2, publishers=['동아일보', '신문'], matches=[article, article])
-        timeline = dict(headline='<script>', lead='다른 보도', model='qwen3:4b', llm_ms=1,
+        timeline = dict(headline='<script>', lead='다른 보도', model='mock-model', llm_ms=1,
                         items=[item, dict(item), dict(item, group_id=2),
                                dict(item, group_id=3, date_from='2026-01-02', date_to='2026-01-02')])
         panel = render_timeline(timeline, ['강선우'])
@@ -1313,7 +1319,7 @@ def self_test() -> None:
         assert 'class="timeline-ai-summary"' not in failed_panel and 'AI 요약 보기' not in failed_panel
         summary_panel = render_timeline(dict(timeline, lead='강선우 <script> 흐름 요약', summary_status='재생성 통과'), ['강선우'])
         assert '강선우 &lt;script&gt; 흐름 요약' in summary_panel and '<script>' not in summary_panel
-        assert '<details class="timeline-ai-summary"><summary>AI 요약 보기 (qwen3:4b · 기사 제목·제공된 본문 요약 근거 · 원문 확인 필요)' in summary_panel
+        assert '<details class="timeline-ai-summary"><summary>AI 요약 보기 (mock-model · 기사 제목·제공된 본문 요약 근거 · 원문 확인 필요)' in summary_panel
         assert '<details class="timeline-ai-summary" open' not in summary_panel
         assert '요약 검사: 재생성 통과' in summary_panel
         flow_items = [dict(item, group_id=i, date_from=day, date_to=day,
@@ -1355,7 +1361,7 @@ def self_test() -> None:
         judged = dict(timeline, relevance_status='판정 완료', relevance_excluded_count=3)
         assert '관련성 판정으로 3건 제외' in render_timeline(judged, [])
         zero = dict(judged, items=[], no_relevant_events=True)
-        with patch.dict(globals(), generate_timeline=lambda _r: zero, ollama_available=lambda: False,
+        with patch.dict(globals(), generate_timeline=lambda _r: zero, configuration_error=lambda: 'OPENAI_MODEL 설정 필요',
                         handle_query=lambda *_a, **_kw: ({'params': {'keywords': ['강선우'], 'q': '주제'}}, 200)):
             notice, status = handle_timeline('fragment=1')
         assert status == 200 and '질문과 관련된 사건을 찾지 못했습니다' in notice
@@ -1385,7 +1391,7 @@ def self_test() -> None:
         assert '<script>' + TIMELINE_SCRIPT + '</script>' in placeholder
         assert '<noscript>' in placeholder and 'credentials:' in TIMELINE_SCRIPT
         assert 'hidden' not in TIMELINE_SCRIPT and '관련 사건이 부족해' in TIMELINE_SCRIPT
-        assert '로컬 AI가 정리하고 있습니다 (보통 5~25초)' in placeholder
+        assert 'OpenAI가 정리하고 있습니다 (보통 5~25초)' in placeholder
         assert _script_hash == base64.b64encode(hashlib.sha256(TIMELINE_SCRIPT.encode()).digest()).decode()
         assert 'connect-src \'self\'' in HEADERS['Content-Security-Policy']
         assert f"sha256-{_script_hash}" in HEADERS['Content-Security-Policy']
