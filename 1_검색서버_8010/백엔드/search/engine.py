@@ -204,7 +204,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.283'
+QUERY_REVISION = 'v0.2.286'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -1265,11 +1265,16 @@ def _question_analyzer():
 
 
 @lru_cache(maxsize=128)
-def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
-    """형태소를 원문 낱말 단위로 모아 고유명사·영문 약어가 섞인 이름도 보존한다."""
+def question_tokens(source: str):
     with _question_analyzer_lock:
         analyzer = _question_analyzer()
-    tokens = analyzer.tokenize(source)
+    return tuple(analyzer.tokenize(source))
+
+
+@lru_cache(maxsize=128)
+def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
+    """형태소를 원문 낱말 단위로 모아 고유명사·영문 약어가 섞인 이름도 보존한다."""
+    tokens = question_tokens(source)
     nouns = []
     for match in TOPIC_WORD.finditer(source):
         parts = [token for token in tokens if match.start() <= token.start < match.end()]
@@ -1286,27 +1291,39 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
     return tuple(nouns)
 
 
-def source_question_partition(source: str, stems: dict[str, str], raw: dict,
-                              context: list[str]) -> tuple[list[str], list[str]] | None:
+def source_question_partition(source: str, stems: dict[str, str], source_nouns: tuple[tuple[str, str, bool], ...],
+                              raw: dict, context: list[str]) -> tuple[list[str], list[str]] | None:
     """짧은 주제 질문에 원문에서 확인되는 대상과 검색 관점을 적용한다."""
     request_free = QUESTION_REQUEST.sub(' ', source)
     trend = set() if DISEASE_TOPIC.search(source) else {match[1] for match in TREND_WORD.finditer(source)}
     request_free = TREND_WORD.sub(lambda match: match[1] if trend else match[0], request_free)
-    words = list(dict.fromkeys(canonical_keyword(stems.get(word, word)) for word in TOPIC_WORD.findall(request_free)))
+    adnominal_ends = {token.start + token.len for token in question_tokens(source) if token.tag == 'ETM'}
+    # ‘솔로를 위한 크리스마스’처럼 대상을 꾸미는 표현은 기존 보조어 판정을 따른다.
+    modifiers = {word[0] for word in TOPIC_WORD.finditer(source)
+                 if word.end() in adnominal_ends and word[0] != '위한'}
+    request_words = TOPIC_WORD.findall(request_free)
+    noun_surfaces = {surface for surface, noun, _ in source_nouns if len(noun) >= 2}
+    has_modifier = any(left in modifiers and right in noun_surfaces for left, right in zip(request_words, request_words[1:]))
+    words = list(dict.fromkeys(canonical_keyword(stems.get(word, word)) for word in request_words
+                              if not has_modifier or word not in modifiers))
     meta = QUESTION_META_TERMS.intersection(words)
     broad = QUESTION_BROAD_TERMS.intersection(words)
+    if has_modifier:
+        # ‘발표된 부동산 대책’에서 대책은 발표의 대상이다.
+        broad = broad - {'대책'}
     places = QUESTION_PLACES.intersection(words) - set(context)
     compounds = {word for field in ('keywords', 'required_terms') if isinstance(raw.get(field), list)
                  for word in raw[field] if isinstance(word, str)}
     joined = any(left + right in compounds and left + right not in QUERY_COMPOUND_ALIASES
                  for left, right in zip(words, words[1:]))
-    if not (meta or broad or places or trend or request_free != source or joined):
+    if not (meta or broad or places or trend or request_free != source or joined or has_modifier):
         return None
     optional = broad | trend | SEASON_CONTEXT_WORDS | set(context)
     filler = CORE_FILLER | ASK_STOPWORDS
+    nouns = {canonical_keyword(word) for _, word, _ in source_nouns}
     candidates = [word for word in words if 2 <= len(word) <= 30 and not word.isdecimal()
                   and not TOPIC_MONTH.fullmatch(word) and word.casefold() not in filler
-                  and word not in meta and word not in optional]
+                  and word not in meta and word not in optional and (not has_modifier or word in nouns)]
     if not candidates:
         candidates = [word for word in words if word in broad or word in trend]
         if not candidates and not meta:
@@ -1542,7 +1559,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
     if not local_terms and any(LOCAL_EVENT_WORD.fullmatch(word) for word in TOPIC_WORD.findall(source)):
         context.extend(word for word in supporting if word in QUESTION_PLACES)
     query = {}
-    if source_partition := source_question_partition(source, stems, raw, context):
+    if source_partition := source_question_partition(source, stems, source_nouns, raw, context):
         normalized, supporting = source_partition
         topic = QUESTION_REQUEST.sub(' ', source)
         if months := TOPIC_MONTH.findall(topic):
@@ -3010,12 +3027,23 @@ def summarize_timeline_events(events: list[dict], params: dict, deadline: float 
     return descriptions, elapsed
 
 
+def monthly_timeline_cache_key(result: dict, params: dict) -> tuple | None:
+    if 'timeline_month_candidates' not in result or result.get('incomplete'):
+        return None
+    return (
+        TIMELINE_REVISION, 'monthly-cards-title-relevance', llm_model(), params['q'], tuple(params['keywords']),
+        params.get('mode'), json.dumps(result['timeline_month_candidates'], ensure_ascii=False, sort_keys=True))
+
+
+def cached_monthly_timeline(result: dict) -> dict | None:
+    key = monthly_timeline_cache_key(result, timeline_params(result))
+    return _cache_get(_timeline_cache, key) if key is not None else None
+
+
 def generate_monthly_timeline(result: dict, params: dict, *, started: float) -> dict:
     candidates = result['timeline_month_candidates']
     ask_relevance = bool(params['q'] and params.get('mode') != 'digest')
-    key = None if result.get('incomplete') else (
-        TIMELINE_REVISION, 'monthly-cards-title-relevance', llm_model(), params['q'], tuple(params['keywords']),
-        params.get('mode'), json.dumps(candidates, ensure_ascii=False, sort_keys=True))
+    key = monthly_timeline_cache_key(result, params)
     if key is not None and (cached := _cache_get(_timeline_cache, key)) is not None:
         return {**cached, 'cached': True, 'generation_ms': (perf_counter() - started) * 1000}
     months = {}

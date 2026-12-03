@@ -18,6 +18,9 @@ const printStyles = `
   .article-print th:nth-child(3), .article-print th:nth-child(4) { width: 14%; }
   .article-print td:last-child { font-size: 9pt; }
   .report-print h3 { break-after: avoid; }
+  .report-print .report-spikes h4 { margin: 0; break-after: avoid; }
+  .report-print .report-spikes ul { padding: 0; margin: 2pt 0 6pt; list-style: none; }
+  .report-print .report-spikes li { margin: 0 0 4pt; }
   .report-print .report-monthly th:nth-child(1) { width: 13%; }
   .report-print .report-monthly th:nth-child(2) { width: 14%; }
   .report-print .report-representative-meta { color: #666; font-size: 8pt; white-space: nowrap; }

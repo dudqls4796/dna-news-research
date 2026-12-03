@@ -227,6 +227,23 @@ def test_natural_question_repairs_model_terms(convert_with_model, question, mode
     assert list(engine.core_terms(result)) == required
 
 
+@pytest.mark.parametrize(('modifier', 'topic', 'expected'), [
+    ('발표된', '부동산 대책', ['부동산', '대책']),
+    ('나온', '부동산 대책', ['부동산', '대책']),
+    ('했던', '청년 정책', ['청년', '정책']),
+    ('된', '전세 대책', ['전세', '대책']),
+    ('공개된', '창업 지원 정책', ['창업', '지원', '정책']),
+])
+def test_natural_question_keeps_noun_subjects_and_year_with_adnominal_modifier(
+        convert_with_model, modifier, topic, expected):
+    model_terms = [modifier, topic.split()[0]]
+    result = convert_with_model(f'올해 {modifier} {topic}', keywords=model_terms,
+                                required_terms=model_terms, supporting_terms=[], today=date(2026, 12, 3))
+    assert result['keywords'] == result['required_terms'] == expected
+    assert list(engine.core_terms(result)) == expected
+    assert (result['date_from'], result['date_to']) == ('2026-01-01', '2026-12-03')
+
+
 @pytest.mark.parametrize(('question', 'required', 'supporting'), [
     ('의대 증원 갈등', ['의대', '증원'], ['갈등']),
     ('손흥민 이적', ['손흥민', '이적'], []),

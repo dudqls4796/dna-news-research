@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { printReport } from './articlePrint.js'
 import { articleUrl, queryString, readApi } from './search.js'
+import { monthLabel, spikeMonthStats } from './timelineMonths.js'
 
 const defaultOutline = ['개요', '월별 보도 추이', '주요 사건 타임라인', '쟁점', '후속 취재 아이디어']
 const outlineLimit = 12
@@ -58,18 +59,32 @@ function Citations({ numbers, footnotes }) {
   })
 }
 
-function ReportSection({ section, status, footnotes }) {
+function ReportSpikes({ months }) {
+  if (!months?.length) return null
+  return <div className="report-spikes rounded-md border border-[#eee] bg-[#fafafa] px-3 py-2">
+    <h4 className="text-sm font-bold">기사가 몰린 달</h4>
+    <ul className="divide-y divide-[#eee]">
+      {months.map(spike => <li key={spike.month} className="py-2 text-sm">
+        <p><strong>{monthLabel(spike.month)}</strong> · {spikeMonthStats(spike)}</p>
+        {spike.text?.trim() ? <p className="text-[#444]">{spike.text}</p>
+          : spike.article && <p className="text-[#444]"><Source article={spike.article} showMeta={false} /></p>}
+      </li>)}
+    </ul>
+  </div>
+}
+
+export function ReportSection({ section, status, footnotes }) {
   if (section.type === 'monthly') return <MonthlyCounts months={section.months} basis={section.basis} representativeBasis={section.representative_basis} />
-  if (!section.sentences.length) {
-    const message = section.type === 'timeline' ? '표시할 주요 사건이 없습니다.'
-      : sentenceMessages[status] || '근거가 확인된 문장이 없습니다.'
-    return <p className={emptyMessage}>{message}</p>
-  }
-  return <p className="report-prose text-sm leading-relaxed">{section.sentences.map((sentence, index) =>
-    <React.Fragment key={index}>{index > 0 && ' '}{sentence.text}
-      <Citations numbers={sentence.citations} footnotes={footnotes} />
-    </React.Fragment>,
-  )}</p>
+  const timeline = section.type === 'timeline'
+  const empty = timeline ? '표시할 주요 사건이 없습니다.' : sentenceMessages[status] || '근거가 확인된 문장이 없습니다.'
+  return <>
+    {timeline && <ReportSpikes months={section.spike_months} />}
+    {section.sentences.length ? <p className="report-prose text-sm leading-relaxed">{section.sentences.map((sentence, index) =>
+      <React.Fragment key={index}>{index > 0 && ' '}{sentence.text}
+        <Citations numbers={sentence.citations} footnotes={footnotes} />
+      </React.Fragment>,
+    )}</p> : <p className={emptyMessage}>{empty}</p>}
+  </>
 }
 
 export default function TrendReport({ criteria, queryLabel, authorization, onAuthRequired }) {

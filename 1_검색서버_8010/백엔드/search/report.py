@@ -1,8 +1,10 @@
 """검색 통계와 타임라인 자료를 목차에 맞춰 보고서로 구성한다."""
 
+from datetime import date
 from itertools import zip_longest
 import math
 import re
+import unicodedata
 
 try:
     from . import llm_openai, prompts
@@ -20,6 +22,9 @@ MAX_TITLE_LENGTH = 80
 MAX_EVIDENCE = 60
 TIMELINE_MIN_SENTENCES = 3
 TIMELINE_MAX_SENTENCES = 5
+TIMELINE_PHASES = ('초반', '중반', '후반')
+TIMELINE_OPENING = re.compile(r'^(\d{4}년 (?:초반|중반|후반)에는|이후에는),?\s+(?=\S)')
+TIMELINE_SENTENCE_BREAK = re.compile(r'[.!?。！？][”’」』)]*\s+\S')
 TIMELINE_DATE = re.compile(
     r'(?<!\d)(?:\d{4}|[’\x27]?\d{2})\s*년'
     r'|(?<!\d)(?:0?[1-9]|1[0-2])\s*월'
@@ -133,23 +138,37 @@ def verified_timeline(values, evidence: dict) -> list[dict]:
     if not isinstance(values, list):
         return []
     sentences = []
-    previous_date = ''
+    previous_date = date.min
+    previous_period = ''
     for entry in values:
         if not isinstance(entry, dict):
             continue
         text, ids = entry.get('text'), entry.get('article_ids')
-        if (not isinstance(text, str) or not text.strip() or TIMELINE_DATE.search(text)
-                or not isinstance(ids, list) or not ids):
+        if not isinstance(text, str) or not isinstance(ids, list) or not ids:
+            continue
+        text = text.strip()
+        opening = TIMELINE_OPENING.match(text)
+        if not opening:
+            continue
+        content = unicodedata.normalize('NFKC', text[opening.end():])
+        if TIMELINE_DATE.search(content) or TIMELINE_SENTENCE_BREAK.search(content):
             continue
         if any(type(i) is not int or i not in evidence for i in ids):
             continue
         sources = [evidence[i] for i in dict.fromkeys(ids)]
         # 앞선 보도를 비교 근거로 다시 인용해도 문장의 기준 시점은 가장 최근 기사다.
-        latest_date = max(source['published_date'] for source in sources)
+        try:
+            latest_date = max(date.fromisoformat(str(source['published_date'])) for source in sources)
+        except ValueError:
+            continue
+        period = timeline_period_label(latest_date)
+        if opening[1] != period and (opening[1] != '이후에는' or period != previous_period):
+            continue
         if latest_date < previous_date:
             return []
         previous_date = latest_date
-        sentences.append({'text': text.strip(), 'sources': sources})
+        previous_period = period
+        sentences.append({'text': text, 'sources': sources})
         if len(sentences) == TIMELINE_MAX_SENTENCES:
             break
     return sentences if len(sentences) >= TIMELINE_MIN_SENTENCES else []
@@ -189,6 +208,11 @@ def quoted_title(title: str) -> str:
     return f'「{title}」'
 
 
+def timeline_period_label(day: date) -> str:
+    phase = TIMELINE_PHASES[(day.month - 1) // 4]
+    return f'{day.year:04d}년 {phase}에는'
+
+
 def timeline_fallback(winners: dict, extra=()) -> list[dict]:
     by_article = {}
     candidates = [indicators for indicators, _ in winners.values()]
@@ -201,11 +225,11 @@ def timeline_fallback(winners: dict, extra=()) -> list[dict]:
         last = TIMELINE_MAX_SENTENCES - 1
         events = [events[index * (len(events) - 1) // last] for index in range(TIMELINE_MAX_SENTENCES)]
     sentences = []
-    for index, indicators in enumerate(events):
+    for indicators in events:
         article = indicators['article']
-        phase = '초반에는' if index == 0 else '최근에는' if index == len(events) - 1 else '이후'
+        phase = timeline_period_label(date.fromisoformat(article['published_date']))
         coverage = (f'{quoted_title(article["title"])} 관련 보도가'
-                    if not TIMELINE_DATE.search(article['title']) else '관련 보도가')
+                    if not TIMELINE_DATE.search(unicodedata.normalize('NFKC', article['title'])) else '관련 보도가')
         text = (f'{phase} {coverage} '
                 f'{indicators["publisher_count"]:,}개 언론사에서 {indicators["article_count"]:,}건 나왔습니다.')
         sentences.append({'text': text, 'sources': [article]})

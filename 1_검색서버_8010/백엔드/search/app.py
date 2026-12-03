@@ -26,7 +26,7 @@ try:
     from .report import build_report, report_outline
     from .llm_openai import configuration_error, llm_model
     from .engine import (SearchError, LLMConfigurationError, LLMError, LLMUnavailable, QuestionConversionError, search, start_model_warmup, warm_duplicate_snapshot,
-                         generate_timeline, SEARCH_TIMEOUT_MESSAGE,
+                         cached_monthly_timeline, generate_timeline, SEARCH_TIMEOUT_MESSAGE,
                          clean_month_title, timeline_articles, timeline_month_input, match_timeline_months,
                          event_coverage, timeline_context_label, timeline_month_representative, timeline_params,
                          unique_articles, normalized_title, consolidate_result_events,
@@ -36,7 +36,7 @@ except ImportError:
     from report import build_report, report_outline
     from llm_openai import configuration_error, llm_model
     from engine import (SearchError, LLMConfigurationError, LLMError, LLMUnavailable, QuestionConversionError, search, start_model_warmup, warm_duplicate_snapshot,
-                        generate_timeline, SEARCH_TIMEOUT_MESSAGE,
+                        cached_monthly_timeline, generate_timeline, SEARCH_TIMEOUT_MESSAGE,
                         clean_month_title, timeline_articles, timeline_month_input, match_timeline_months,
                         event_coverage, timeline_context_label, timeline_month_representative, timeline_params,
                         unique_articles, normalized_title, consolidate_result_events,
@@ -1012,7 +1012,7 @@ def timeline_spike_months(rows: list[dict]) -> dict[str, float]:
             if row['count'] >= baseline * TIMELINE_SPIKE_MIN_RATIO}
 
 
-def timeline_spike_articles(events: list[dict]) -> list[dict]:
+def timeline_spike_articles(events: list[dict], limit: int = TIMELINE_SPIKE_ARTICLE_LIMIT) -> list[dict]:
     ranked = sorted(events, key=lambda event: (event['article_count'], event['publisher_count'],
                                                str(event['date_to']), event['representative']['id']), reverse=True)
     articles = []
@@ -1024,9 +1024,21 @@ def timeline_spike_articles(events: list[dict]) -> list[dict]:
         seen.add(article['id'])
         articles.append({key: article.get(key) for key in ('id', 'title', 'publisher', 'published_date')}
                         | {'url': article_url(article)})
-        if len(articles) == TIMELINE_SPIKE_ARTICLE_LIMIT:
+        if len(articles) == limit:
             break
     return articles
+
+
+def timeline_month_summary(month: str, events: list[dict]) -> dict:
+    representative = timeline_month_representative(events) if events else {}
+    description = (representative.get('summary_sentences') or [{}])[0].get('text')
+    label = clean_month_title(representative['representative']['title']) if events else '관련 사건 없음'
+    return {'month': month, 'text': description or label,
+            'source': 'AI' if description else '제목' if events else '', 'checks': []}
+
+
+def timeline_spike_description(summary: dict) -> str:
+    return (summary.get('text') or '').strip() if summary.get('source') not in ('제목', '') else ''
 
 
 def timeline_json(generated: dict, params: dict, reports: dict, followups: dict, *, notice: str = '',
@@ -1052,13 +1064,7 @@ def timeline_json(generated: dict, params: dict, reports: dict, followups: dict,
     overview = {}
     months = []
     for month, events in sorted(by_month.items()):
-        summary = summaries.get(month)
-        if summary is None:
-            representative = timeline_month_representative(events) if events else {}
-            description = (representative.get('summary_sentences') or [{}])[0].get('text')
-            label = clean_month_title(representative['representative']['title']) if events else '관련 사건 없음'
-            summary = {'month': month, 'text': description or label,
-                       'source': 'AI' if description else '제목' if events else '', 'checks': []}
+        summary = summaries.get(month) or timeline_month_summary(month, events)
         article_count = counts.get(month, sum(len(event['articles']) for event in events))
         months.append({**summary, **coverage.get(month, {}), 'event_count': len(events), 'article_count': article_count,
                        **({'article_spike': True} if month in spikes else {})})
@@ -1066,7 +1072,7 @@ def timeline_json(generated: dict, params: dict, reports: dict, followups: dict,
             overview[month] = {
                 'month': month, 'article_count': article_count, 'ratio': spikes[month],
                 'articles': timeline_spike_articles(events or (overview_candidates or {}).get(month, [])),
-                **({'text': summary['text']} if summary.get('source') not in ('제목', '') and summary.get('text') else {}),
+                **({'text': text} if (text := timeline_spike_description(summary)) else {}),
             }
     topic = params['q'] or ' · '.join(params['keywords']) or '주제'
     if coverage:
@@ -1092,6 +1098,33 @@ def timeline_json(generated: dict, params: dict, reports: dict, followups: dict,
     }
 
 
+def report_timeline_spikes(result: dict, generated: dict) -> list[dict]:
+    if result.get('data_absence_message') or result.get('data_absence'):
+        return []
+    rows = result.get('stats', {}).get('monthly', [])
+    spikes = timeline_spike_months(rows)
+    if not spikes:
+        return []
+    counts = {row['month']: row['count'] for row in rows}
+    timeline = cached_monthly_timeline(result) or generated
+    summaries = {row['month']: row for row in timeline.get('months', [])}
+    events = {month: [] for month in spikes}
+    for item in timeline['items']:
+        if (month := str(item['date_from'])[:7]) in events:
+            events[month].append(item)
+    candidates = result.get('timeline_overview_candidates', {})
+    overview = []
+    for month, ratio in spikes.items():
+        row = {'month': month, 'article_count': counts[month], 'ratio': ratio}
+        summary = summaries.get(month) or timeline_month_summary(month, events[month])
+        if text := timeline_spike_description(summary):
+            row['text'] = text
+        elif articles := timeline_spike_articles(events[month] or candidates.get(month, []), limit=1):
+            row['article'] = articles[0]
+        overview.append(row)
+    return overview
+
+
 def handle_publishers(_query: str) -> tuple[dict, int]:
     return {'publishers': [{'value': name, 'label': name} for name in major_publishers(list_publishers())]
                           + [{'value': OTHER_PUBLISHERS, 'label': '기타 언론사'}]}, 200
@@ -1114,6 +1147,9 @@ def handle_report(body: dict) -> tuple[dict, int]:
         reports, _ = timeline_articles(generated['items'], timeline_params(result), report_only=True)
         items = timeline_display_items(generated['items'], reports, {})
         report = build_report(outline, result, items, article_url)
+        for section in report['sections']:
+            if section['type'] == 'timeline' and (spikes := report_timeline_spikes(result, generated)):
+                section['spike_months'] = spikes
     except QueryCanceled:
         logging.getLogger(__name__).exception('보고서 SQL 시간이 초과되었습니다.')
         return {'error': SEARCH_TIMEOUT_MESSAGE}, 400

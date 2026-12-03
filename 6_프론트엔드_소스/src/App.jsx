@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { revealTimelineMonth, timelineMonthRows } from './timelineMonths.js'
+import { monthLabel, revealTimelineMonth, spikeMonthStats, timelineMonthRows } from './timelineMonths.js'
 import logoUrl from './assets/dice-logo-vector.svg'
 import { folderName, loadFavorites, memberApi } from './account.js'
 import { printArticles } from './articlePrint.js'
@@ -20,7 +20,6 @@ const errorText = 'text-sm text-[#b3261e]'
 const scopeEmpty = '해당 언론사·기간 기사가 DB에 없습니다.'
 const flowLabels = { AI: 'AI 흐름 요약', 규칙: '제목 기반 흐름', 제목: '대표 제목' }
 const number = value => value.toLocaleString('ko-KR')
-const monthLabel = month => `${month.slice(0, 4)}년 ${Number(month.slice(5))}월`
 const editableConditions = criteria => Object.fromEntries(Object.keys(emptyConditions).map(key => [key, criteria[key] || '']))
 const loginIdPattern = /^[A-Za-z0-9_]{4,20}$/
 const favoriteBatchSize = 500
@@ -154,7 +153,7 @@ function Timeline({ data, notice, hasRelatedOnly, error, onRetry, actions }) {
                   aria-controls={`timeline-month-${spike.month}`}
                   onClick={() => revealTimelineMonth(document.getElementById(`timeline-month-${spike.month}`))}>
                   <strong>{monthLabel(spike.month)}</strong>
-                  <span className={muted}>기사 {number(spike.article_count)}건 · 평소 대비 {number(spike.ratio)}배</span>
+                  <span className={muted}>· {spikeMonthStats(spike)}</span>
                   <span className={muted}>월별 사건 보기 ↓</span>
                 </button>
                 {spike.text?.trim() ? <p className="mt-1 text-sm text-[#444]">{spike.text}</p>
@@ -971,7 +970,7 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
         <SearchBox ask={ask} setAsk={setAsk} criteria={criteria} conditions={conditions} setConditions={setConditions} onSearch={submitSearch} publishers={publishers} status={status} showIntro={showIntro} />
         {hasResults && <>
           <TrendReport key={queryString(criteria)} queryLabel={queryLabel}
-            criteria={{ ...effective, ...searchConditions(result.params), resolved: '1', mode: '' }}
+            criteria={result.ai_error ? searchConditions(result.params) : effective}
             authorization={authorization} onAuthRequired={onAuthRequired} />
           {hasCoreResults && <>
           <Timeline data={timelineData?.data} notice={absenceNotice} actions={actions} hasRelatedOnly={!result.events.length && Boolean(result.related_events?.length)}

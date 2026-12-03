@@ -1,3 +1,9 @@
+export const monthLabel = month => `${month.slice(0, 4)}년 ${Number(month.slice(5))}월`
+
+export function spikeMonthStats({ article_count, ratio }) {
+  return `기사 ${article_count.toLocaleString('ko-KR')}건 · 평소 대비 ${ratio.toLocaleString('ko-KR')}배`
+}
+
 export function timelineMonthRows(months) {
   const rows = []
   for (const month of months) {

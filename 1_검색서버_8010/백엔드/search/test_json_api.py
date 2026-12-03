@@ -206,12 +206,66 @@ def test_report_builds_data_without_openai(client, monkeypatch, report_request, 
     assert '2026년 10월의 기사는 2건' in peak['text']
     assert article == {'text': '그달 대표 기사는 「삼성전자 주가 상승」입니다.', 'citations': [1]}
     assert timeline['sentences'] == [{
-        'text': '초반에는 「삼성전자 주가 상승」 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
+        'text': '2026년 후반에는 「삼성전자 주가 상승」 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
     }]
+    assert 'spike_months' not in timeline
     assert not issues['sentences']
     assert data['footnotes'] == [{'number': 1, **representative['article']}]
     assert '사실 판정' in data['coverage_note']
     generate.assert_not_called()
+
+
+def test_report_spikes_share_timeline_counts_and_reuse_month_description(client, monkeypatch, report_request):
+    body, search = report_request
+    result = search.return_value
+    rows = [{'month': month, 'count': count} for month, count in [
+        ('2026-08', 1), ('2026-09', 1), ('2026-10', 8), ('2026-11', 1), ('2026-12', 6),
+    ]]
+    result['stats'] = {**result['stats'], 'monthly': rows}
+    body['criteria'] = {'kw': '삼성전자', 'q': '삼성전자 주가', 'publisher': '동아일보'}
+    result['params'].update(date_from=None, date_to=None)
+    event, = result['timeline_month_candidates']['2026-10']
+    december = {**event, 'date_to': '2026-12-01', 'publisher_count': 1,
+                'representative': {**event['representative'], 'id': 20, 'title': '삼성전자 새 보도',
+                                   'published_date': '2026-12-01'}}
+    result['timeline_overview_candidates'] = {'2026-12': [december]}
+    monkeypatch.setattr(engine, '_timeline_cache', engine.OrderedDict())
+    review = Mock(return_value=({'2026-10': [2]}, 0))
+    summarize = Mock(return_value=({event['representative']['id']: [
+        {'text': '삼성전자 주가 상승 보도가 이어졌습니다.', 'articles': []},
+    ]}, 0))
+    monkeypatch.setattr(engine, 'review_timeline_months', review)
+    monkeypatch.setattr(engine, 'summarize_timeline', summarize)
+    get_articles = app.timeline_articles
+    monkeypatch.setattr(app, 'timeline_articles', lambda *args, **_: get_articles(*args, report_only=True))
+    generate = Mock(return_value=({}, 0))
+    monkeypatch.setattr(llm_openai, 'chat_json', generate)
+
+    cold_report = client.post('/api/report', json=body)
+    assert cold_report.status_code == 200
+    october, _ = cold_report.json()['sections'][2]['spike_months']
+    assert october['article']['title'] == event['representative']['title'] and 'text' not in october
+    review.assert_not_called()
+    summarize.assert_not_called()
+
+    timeline_response = client.get('/api/timeline', params=body['criteria'])
+    assert timeline_response.status_code == 200
+    response = client.post('/api/report', json=body)
+    assert response.status_code == 200
+    spikes = response.json()['sections'][2]['spike_months']
+
+    def counts(values):
+        return [(row['month'], row['article_count'], row['ratio']) for row in values]
+
+    assert counts(spikes) == counts(timeline_response.json()['spike_months']) == [('2026-10', 8, 8), ('2026-12', 6, 6)]
+    october, december = spikes
+    assert october['text'] == timeline_response.json()['spike_months'][0]['text'] == '삼성전자 주가 상승 보도가 이어졌습니다.'
+    assert 'article' not in october
+    assert december['article']['title'] == '삼성전자 새 보도'
+    assert all('articles' not in row for row in spikes)
+    review.assert_called_once()
+    summarize.assert_called_once()
+    assert generate.call_count == 2
 
 
 def test_report_selects_by_publication_month_and_breaks_ties_deterministically(monkeypatch):
@@ -247,7 +301,9 @@ def test_report_selects_by_publication_month_and_breaks_ties_deterministically(m
     assert february['article']['article_id'] == 9101
     assert (february['article_count'], february['publisher_count']) == (3, 3)
     assert march is None
-    assert [sentence['text'].split()[0] for sentence in timeline['sentences']] == ['초반에는', '이후', '최근에는']
+    assert [sentence['text'].split(' 「')[0] for sentence in timeline['sentences']] == [
+        '2025년 후반에는', '2026년 초반에는', '2026년 초반에는',
+    ]
     assert [sentence['citations'] for sentence in timeline['sentences']] == [[1], [2], [3]]
     assert [item['article_id'] for item in result['footnotes']] == [900, 300, 9101]
     generate.assert_not_called()
@@ -290,7 +346,7 @@ def test_report_requires_all_keywords_in_a_title_and_uses_relevance_for_ties(mon
 
 @pytest.mark.parametrize('title', ['‘누리호’ 발사', '누리호 발사”', '"누리호"', "'누리호'", '누리호 발사'])
 def test_report_fallback_title_quotes_preserve_title(title):
-    article = {'article_id': 1, 'title': title, 'url': 'https://example.com/1'}
+    article = {'article_id': 1, 'title': title, 'url': 'https://example.com/1', 'published_date': '2026-01-01'}
     indicators = {'article': article, 'publisher_count': 1, 'article_count': 1}
     timeline = report.timeline_fallback({'2026-01': (indicators, [])})[0]['text']
     overview = report.overview_fallback({}, [{'month': '2026-01', 'count': 1,
@@ -318,9 +374,9 @@ def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_se
                       {'text': '자료에 없는 문장', 'article_ids': [9999]}],
         'section_1': [{'text': '한국일보도 상승 소식을 보도했다.', 'article_ids': [6]}],
         'section_2': [{'text': '어떤 자료를 근거로 상승 원인을 설명했는가?', 'article_ids': [5]}],
-        'section_3': [{'text': '초반에는 동아일보가 주가 상승을 보도했다.', 'article_ids': [5]},
-                      {'text': '이후 한국일보도 주가 상승을 보도했다.', 'article_ids': [6]},
-                      {'text': '최근에는 두 언론사에서 상승 소식이 확인됐다.', 'article_ids': [5, 6]}],
+        'section_3': [{'text': '2026년 후반에는 동아일보가 주가 상승을 보도했다.', 'article_ids': [5]},
+                      {'text': '이후에는 한국일보도 주가 상승을 보도했다.', 'article_ids': [6]},
+                      {'text': '이후에는 두 언론사에서 상승 소식이 확인됐다.', 'article_ids': [5, 6]}],
         'section_4': [{'text': '제외된 항목', 'article_ids': [5]}],
     }, 1.2))
     monkeypatch.setattr(llm_openai, 'chat_json', generate)
@@ -336,9 +392,9 @@ def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_se
     assert custom['sentences'][0]['citations'] == [2]
     assert followups['sentences'][0]['citations'] == [1]
     assert timeline['sentences'] == [
-        {'text': '초반에는 동아일보가 주가 상승을 보도했다.', 'citations': [1]},
-        {'text': '이후 한국일보도 주가 상승을 보도했다.', 'citations': [2]},
-        {'text': '최근에는 두 언론사에서 상승 소식이 확인됐다.', 'citations': [1, 2]},
+        {'text': '2026년 후반에는 동아일보가 주가 상승을 보도했다.', 'citations': [1]},
+        {'text': '이후에는 한국일보도 주가 상승을 보도했다.', 'citations': [2]},
+        {'text': '이후에는 두 언론사에서 상승 소식이 확인됐다.', 'citations': [1, 2]},
     ]
     assert [(source['number'], source['url']) for source in data['footnotes']] == [
         (1, 'https://example.com/5'), (2, 'https://example.com/6'),
@@ -359,7 +415,7 @@ def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_se
 
 
 def test_report_timeline_keeps_grounded_flow_and_rejects_dates_and_invalid_citations(monkeypatch):
-    months = [f'2026-{number:02d}' for number in range(1, 10)]
+    months = ['2025-12', *(f'2026-{number:02d}' for number in range(1, 10))]
     stats = {'monthly': [{'month': month, 'count': 2} for month in reversed(months)]}
     items = []
     for number, month in enumerate(months, start=1):
@@ -372,34 +428,47 @@ def test_report_timeline_keeps_grounded_flow_and_rejects_dates_and_invalid_citat
         return {'text': text, 'article_ids': ids}
 
     generate = Mock(return_value=({'section_0': [
-        row('초반에는 동아일보가 준비 소식을 보도했다.', [1]),
-        row('2026년 2월에는 준비가 이어졌다.', [2]),
-        row('2026-03에 준비가 이어졌다.', [3]),
-        row('4월 보도에는 연월 표기가 있다.', [4]),
-        row('입력에 없는 기사까지 인용한 문장', [3, 9999]),
-        row('이후 여러 단계의 준비 소식이 이어졌다.', [2, 4, 2]),
-        row('최근에는 한국일보가 후속 준비를 전했다.', [19]),
+        row('2025년 후반에는 동아일보가 준비 소식을 보도했다.', [1]),
+        row('이후에는 해가 바뀌었지만 연도 표현이 없다.', [2]),
+        row('2025년 후반에는 다른 해 기사를 인용했다.', [2]),
+        row('초반에는 연도 표현 없이 준비 소식을 전했다.', [2]),
+        row('2026년 초반에는 11월께 준비가 이어졌다.', [2]),
+        row('2026년 초반에는 2026-11에 준비가 이어졌다.', [3]),
+        row('2026년 초반에는 4월 보도를 언급했다.', [4]),
+        row('2026년 초반에는 과거를 언급했다. 다음 문장의 시기가 없다.', [4]),
+        row('2026년 초반에는 입력에 없는 기사도 인용했다.', [4, 9999]),
+        row('2026년 초반에는 여러 단계의 준비 소식이 이어졌다.', [1, 5, 1]),
+        row('이후에는 시기가 바뀌었지만 같은 시기로 표시했다.', [6]),
+        row('2026년 초반에는 다른 시기의 기사를 인용했다.', [6]),
+        row('2026년 중반에는 후속 준비가 시작됐다.', [6]),
+        row('이후에는 한국일보가 후속 준비를 전했다.', [19]),
+        row('2026년 후반에는 새 소식이 전해졌다.', [10]),
     ]}, 0))
     monkeypatch.setattr(llm_openai, 'chat_json', generate)
     data = report.build_report(['주요 사건 타임라인'], {'stats': stats}, items, lambda a: a['url'])
     section, = data['sections']
     assert data['generation_status'] == 'complete'
     assert section['sentences'] == [
-        {'text': '초반에는 동아일보가 준비 소식을 보도했다.', 'citations': [1]},
-        {'text': '이후 여러 단계의 준비 소식이 이어졌다.', 'citations': [2, 3]},
-        {'text': '최근에는 한국일보가 후속 준비를 전했다.', 'citations': [4]},
+        {'text': '2025년 후반에는 동아일보가 준비 소식을 보도했다.', 'citations': [1]},
+        {'text': '2026년 초반에는 여러 단계의 준비 소식이 이어졌다.', 'citations': [1, 2]},
+        {'text': '2026년 중반에는 후속 준비가 시작됐다.', 'citations': [3]},
+        {'text': '이후에는 한국일보가 후속 준비를 전했다.', 'citations': [4]},
+        {'text': '2026년 후반에는 새 소식이 전해졌다.', 'citations': [5]},
     ]
-    assert [source['article_id'] for source in data['footnotes']] == [1, 2, 4, 19]
+    assert [source['article_id'] for source in data['footnotes']] == [1, 5, 6, 19, 10]
     generate.assert_called_once()
 
     generate.return_value = ({'section_0': [row('최근 준비 보도', [19]), row('초반 준비 보도', [1])]}, 0)
     items[0]['representative']['title'] = '2026년 1월 준비 상황'
     fallback = report.build_report(['주요 사건 타임라인'], {'stats': stats}, items, lambda a: a['url'])
     sentences = fallback['sections'][0]['sentences']
-    assert len(sentences) == 5 and all(not report.TIMELINE_DATE.search(s['text']) for s in sentences)
-    assert sentences[0]['text'].startswith('초반에는 관련 보도가')
-    assert sentences[-1]['text'].startswith('최근에는')
-    assert [a['article_id'] for a in fallback['footnotes']] == [1, 3, 5, 7, 9]
+    assert len(sentences) == 5
+    for sentence in sentences:
+        opening = report.TIMELINE_OPENING.match(sentence['text'])
+        assert opening and not report.TIMELINE_DATE.search(sentence['text'][opening.end():])
+    assert sentences[0]['text'].startswith('2025년 후반에는 관련 보도가')
+    assert sentences[-1]['text'].startswith('2026년 후반에는')
+    assert [a['article_id'] for a in fallback['footnotes']] == [1, 3, 5, 7, 10]
     assert generate.call_count == 2
 
 def test_report_preserves_data_when_openai_fails_and_skips_call_for_data_only(client, monkeypatch, report_request):
@@ -412,7 +481,7 @@ def test_report_preserves_data_when_openai_fails_and_skips_call_for_data_only(cl
     overview, monthly, timeline, issues = failed['sections']
     assert overview['sentences']
     assert timeline['sentences'] == [{
-        'text': '초반에는 「삼성전자 주가 상승」 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
+        'text': '2026년 후반에는 「삼성전자 주가 상승」 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
     }]
     assert issues['sentences'] == []
     body['outline'] = ['월별 보도 추이']
