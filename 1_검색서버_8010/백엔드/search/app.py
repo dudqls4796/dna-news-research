@@ -490,8 +490,8 @@ def similar_title(left: str, right: str) -> bool:
 
 
 def merge_timeline_items(items: list[dict]) -> list[dict]:
-    # 벡터 병합을 마친 항목에는 날짜·제목 기반의 추가 병합을 적용하지 않는다.
-    if items and all(i.get('sub_events') for i in items):
+    # 벡터 병합 또는 월별 묶음 선정을 마친 항목의 경계를 유지한다.
+    if items and all(i.get('sub_events') or i.get('_monthly_article_ids') for i in items):
         return [{**i, '_articles': [i['representative'], *i.get('matches', [])],
                  '_publishers': set(i.get('publishers', []))} for i in items]
     groups = []
@@ -539,15 +539,24 @@ def timeline_followups(item: dict, followups: dict) -> tuple[list[dict], set]:
     return articles, keys
 
 
-def timeline_display_items(items: list[dict], reports: dict | None, followups: dict) -> list[dict]:
-    items = merge_timeline_items(items)
+def timeline_display_items(items: list[dict], reports: dict | None, followups: dict, *,
+                           preserve_months: bool = False) -> list[dict]:
+    if preserve_months:
+        by_month = {}
+        for item in items:
+            by_month.setdefault(str(item['date_from'])[:7], []).append(item)
+        month_groups = [merge_timeline_items(month_items) for month_items in by_month.values()]
+    else:
+        month_groups = [merge_timeline_items(items)]
+    items = [item for group in month_groups for item in group]
     for item in items:
         item['articles'] = (unique_articles(item['_articles']) if reports is None else timeline_reports(item, reports))
         item['followups'], keys = timeline_followups(item, followups)
         item['_followup_start'] = min((end for _, end in keys), default=None)
     if reports is None:
         return items
-    items = sorted(consolidate_result_events(items), key=lambda item: str(item['date_from']))
+    items = [item for group in month_groups for item in consolidate_result_events(group)]
+    items.sort(key=lambda item: str(item['date_from']))
     occupied = {article['id'] for item in items for article in item['articles'] if 'id' in article}
     for item in items:
         item['_publishers'] = set(item['publishers'])
@@ -982,8 +991,9 @@ def read_term_partition(value: str) -> dict | None:
 
 def timeline_json(generated: dict, params: dict, reports: dict, followups: dict, *, notice: str = '') -> dict:
     items = []
-    by_month = {}
-    for item in timeline_display_items(generated['items'], reports, followups):
+    coverage = generated.get('month_coverage', {})
+    by_month = {month: [] for month in coverage}
+    for item in timeline_display_items(generated['items'], reports, followups, preserve_months=bool(coverage)):
         start = str(item['date_from'])
         data = {key: value for key, value in item.items() if not key.startswith('_')}
         data['publishers'] = sorted(item['_publishers'])
@@ -994,14 +1004,21 @@ def timeline_json(generated: dict, params: dict, reports: dict, followups: dict,
     summaries = {month['month']: month for month in generated.get('months', [])}
     months = []
     for month, events in sorted(by_month.items()):
-        summary = summaries.get(month) or {
-            'month': month, 'text': clean_month_title(timeline_month_representative(events)['representative']['title']),
-            'source': '제목', 'checks': [],
-        }
-        months.append({**summary, 'event_count': len(events),
+        summary = summaries.get(month)
+        if summary is None:
+            representative = timeline_month_representative(events) if events else {}
+            description = (representative.get('summary_sentences') or [{}])[0].get('text')
+            label = clean_month_title(representative['representative']['title']) if events else '관련 사건 없음'
+            summary = {'month': month, 'text': description or label,
+                       'source': 'AI' if description else '제목' if events else '', 'checks': []}
+        months.append({**summary, **coverage.get(month, {}), 'event_count': len(events),
                        'article_count': sum(len(event['articles']) for event in events)})
     topic = params['q'] or ' · '.join(params['keywords']) or '주제'
-    first, last = timeline_period(items, params.get('date_from'), params.get('date_to'))
+    if coverage:
+        first = params.get('date_from') or min(coverage)
+        last = params.get('date_to') or max(coverage)
+    else:
+        first, last = timeline_period(items, params.get('date_from'), params.get('date_to'))
     header = f'{topic} · {first[:7]} ~ {last[:7]}' if first and last else topic
     status = generated.get('summary_status', '생략')
     return {
@@ -1013,6 +1030,7 @@ def timeline_json(generated: dict, params: dict, reports: dict, followups: dict,
         'cached': generated.get('cached', False), 'filter_relaxed': bool(items and generated.get('filter_relaxed')),
         'relevance_status': generated.get('relevance_status', '미실행'),
         'relevance_excluded_count': generated.get('relevance_excluded_count', 0),
+        **({'ai_error': generated['ai_error']} if generated.get('ai_error') else {}),
         'notice': notice or ('질문과 관련된 사건을 찾지 못했습니다.' if not items else ''),
     }
 
@@ -1061,7 +1079,8 @@ def handle_timeline(query: str, *, as_json: bool = False) -> tuple[str | dict, i
             html = timeline_notice(ai_error)
         else:
             generated = generate_timeline(result)
-            if as_json and not generated['items'] and generated.get('relevance_status') == '판정 실패':
+            if (as_json and not generated['items'] and 'month_coverage' not in generated
+                    and generated.get('relevance_status') == '판정 실패'):
                 return {'error': '관련성 판정을 완료하지 못했습니다. 잠시 후 다시 시도하세요.'}, 503
             reports, followups = timeline_articles(generated['items'], params)
             if as_json:

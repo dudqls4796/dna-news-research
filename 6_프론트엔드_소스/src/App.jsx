@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { timelineMonthRows } from './timelineMonths.js'
 import logoUrl from './assets/dice-logo-vector.svg'
 import { folderName, loadFavorites, memberApi } from './account.js'
 import { printArticles } from './articlePrint.js'
@@ -128,26 +129,50 @@ function Timeline({ data, notice, hasRelatedOnly, error, onRetry, actions }) {
       {error ? <div className="flex flex-wrap items-center gap-3 p-4"><p role="alert" className={errorText}>{error}</p>{onRetry && <button type="button" className={small} onClick={onRetry}>다시 시도</button>}</div>
         : !data ? <p role="status" className={`${muted} p-4`}>{notice || '사건 흐름을 정리하고 있습니다. 잠시 기다려 주세요.'}</p> : <>
           {data.notice && <p role="status" className={`${muted} p-4`}>{hasRelatedOnly && !data.items.length ? '타임라인으로 정리할 사건이 없습니다.' : data.notice}</p>}
+          {data.ai_error && <div className="flex flex-wrap items-center gap-3 px-4 py-2">
+            <p role="alert" className={errorText}>{data.ai_error} 사건은 기사 제목으로 표시합니다.</p>
+            {onRetry && <button type="button" className={small} onClick={onRetry}>다시 시도</button>}
+          </div>}
           {data.items.length > 0 && data.filter_relaxed && <p className={`${muted} px-4`}>주제와 가까운 사건이 적어 유사도 기준을 완화했습니다.</p>}
-          {[...years.entries()].reverse().map(([year, months], index) => <details key={year} open={index === 0} className="border-b border-[#eee] last:border-0">
+          {[...years.entries()].reverse().map(([year, months], index) => {
+            const rows = timelineMonthRows(months)
+            const count = rows.at(-1).end - rows[0].start + 1
+            return <details key={year} open={index === 0} className="border-b border-[#eee] last:border-0">
             <summary className="flex flex-wrap items-baseline gap-3 px-[33px] py-4"><b className="text-[22px] font-extrabold">{year}년</b>
-              <span className={muted}>{number(months.length)}개월 · 사건 {number(months.reduce((sum, m) => sum + m.event_count, 0))}개 · 보도 {number(months.reduce((sum, m) => sum + m.article_count, 0))}건</span></summary>
-            <div className="pl-2">{months.map(month => <details key={month.month} className="month">
-              <summary><span className="month-number">{Number(month.month.slice(5))}월</span><span><b>{month.text}</b><small>{flowLabels[month.source] || month.source} · 사건 {number(month.event_count)}개 · 보도 {number(month.article_count)}건</small></span><i>⌄</i></summary>
+              <span className={muted}>{number(count)}개월 · 표시 사건 {number(months.reduce((sum, m) => sum + m.event_count, 0))}개 · 보도 {number(months.reduce((sum, m) => sum + m.article_count, 0))}건</span></summary>
+            <div className="pl-2">{rows.map(({ start, end, month }) => !month
+              ? <p key={start} className={`${muted} month border-t border-[#eee] py-2`}>
+                {start === end ? start : `${start}~${end}`}월 관련 보도 없음</p>
+              : <details key={start} className="month">
+              <summary><span className="month-number">{Number(month.month.slice(5))}월</span><span><b>{month.text}</b>
+                <small>{month.source && `${flowLabels[month.source] || month.source} · `}사건 {number(month.event_count)}개
+                  {month.hidden_event_count > 0 && ` 외 ${number(month.hidden_event_count)}개`} · 표시된 보도 {number(month.article_count)}건</small>
+              </span><i>⌄</i></summary>
               <div className="events">{(eventsByMonth.get(month.month) ?? []).map(event => <article className="event [overflow-wrap:anywhere]" key={event.event_index}>
                 <div className="event-dot"></div><div className="event-date">{event.date_label}</div>
+                {event.summary_sentences?.map(({ text, articles }, index) => <p key={index} className="my-2 leading-relaxed !text-[#333]">
+                  {text}{articles.map((article, citation) => {
+                    const url = articleUrl(article.url)
+                    const label = `[${citation + 1}]`
+                    return url ? <a key={article.id} href={url} target="_blank" rel="noopener noreferrer" title={article.title}
+                      aria-label={`근거 기사 ${citation + 1} ${article.title}`} className="ml-1 text-xs underline underline-offset-2">{label}</a>
+                      : <span key={article.id} className="ml-1 text-xs" title={article.title}>{label}</span>
+                  })}
+                </p>)}
                 <h3><ArticleLink article={event.representative} /></h3>
                 <p>{event.publisher_count > 0 && (event.representative.publisher || event.publishers?.[0]) || event.source_label}
-                  {event.publisher_count > 0 && ` · 언론사 ${number(event.publisher_count)}곳`} · 관련 보도 {number(event.articles.length)}건</p>
+                  {event.publisher_count > 0 && ` · 언론사 ${number(event.publisher_count)}곳`} · 관련 보도 {number(event.articles.length)}건
+                  {event.relevance_source && ` · ${event.relevance_source}로 선정`}</p>
                 <MatchReason article={event.representative} />
                 <div className="my-2"><SaveButton article={event.representative} actions={actions} /></div>
                 <ReportDetails label="동일 보도" rows={event.articles} actions={actions} />
                 <ReportDetails label="후속 기사" rows={event.followups} actions={actions} />
               </article>)}</div>
             </details>)}</div>
-          </details>)}
+            </details>
+          })}
           {data.lead && <details className="ai-summary"><summary>✳ &nbsp; AI 요약 보기{data.model && ` (${data.model})`} <span>＋</span></summary><p>{data.lead}</p></details>}
-          {data.items.length > 0 && <p className={`${muted} p-4`}>기사 제목과 제공된 요약을 바탕으로 정리했습니다. 자세한 내용은 원문을 확인하세요.</p>}
+          {data.items.length > 0 && <p className={`${muted} p-4`}>기사 제목과 키워드를 바탕으로 정리했습니다. 자세한 내용은 근거 기사를 확인하세요.</p>}
         </>}
     </div>
   </div></section>
@@ -913,7 +938,7 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
             authorization={authorization} onAuthRequired={onAuthRequired} />
           {hasCoreResults && <>
           <Timeline data={timelineData?.data} notice={absenceNotice} actions={actions} hasRelatedOnly={!result.events.length && Boolean(result.related_events?.length)}
-            error={result.ai_error || timelineData?.error} onRetry={timelineData?.error ? () => setTimelineRetry(count => count + 1) : null} />
+            error={result.ai_error || timelineData?.error} onRetry={timelineData?.error || timelineData?.data?.ai_error ? () => setTimelineRetry(count => count + 1) : null} />
           {trendStats ? <Trend stats={trendStats} selectedMonth={monthSelection?.month} onSelectMonth={selectMonth} onClear={() => setSelectedMonth(null)} />
             : <section id="trend" className="section"><div className="section-inner rounded-[14px] bg-white p-8">
               <div className="section-heading"><h2>월별 기사 추이</h2></div>

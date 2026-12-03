@@ -199,6 +199,9 @@ TIMELINE_RELEVANCE_BATCH = 8
 TIMELINE_Q_MIN_COS = 0.83
 TIMELINE_LIMIT = 10
 TIMELINE_MONTH_LIMIT = 3
+TIMELINE_MONTH_REVIEW_LIMIT = 6
+TIMELINE_DISPLAY_TARGET = 45
+TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
 QUERY_REVISION = 'v0.2.245'
 TIMELINE_REVISION = 'v0.2.160'
@@ -1959,14 +1962,17 @@ def normalized_title(value: str) -> str:
     return ''.join(ch for ch in value.casefold() if ch.isalnum())
 
 
+def event_title_key(title: str) -> str:
+    return normalized_title(re.sub(r'^\s*(?:(?:\[[^\[\]]+\]|\([^()]+\)|【[^【】]+】)\s*)+', '',
+                                   unicodedata.normalize('NFKC', title)))
+
+
 def consolidate_result_events(events: list[dict]) -> list[dict]:
     """표시 순서의 첫 사건을 대표로 삼아 제목과 날짜가 인접한 보도를 합친다."""
     by_title = {}
     clusters = []
     for index, event in enumerate(events):
-        title = re.sub(r'^\s*(?:(?:\[[^\[\]]+\]|\([^()]+\)|【[^【】]+】)\s*)+', '',
-                       unicodedata.normalize('NFKC', event['representative']['title']))
-        key = normalized_title(title)
+        key = event_title_key(event['representative']['title'])
         if key:
             by_title.setdefault(key, []).append(index)
         else:
@@ -2698,7 +2704,9 @@ def match_timeline_summary(raw: dict, inputs: list[dict], required_keywords: lis
 
 
 def summarize_timeline(month_inputs: list[dict], params: dict, deadline: float | None = None, *,
-                       aspect_subject: str = '') -> tuple[dict, float]:
+                       aspect_subject: str = '', event_cards: list[dict] | None = None) -> tuple[dict, float]:
+    if event_cards is not None:
+        return summarize_timeline_events(event_cards, params, deadline)
     flow, headlines, title_flows, displayed_flow = {}, [], [], []
     price = is_price_timeline(params)
     for month in month_inputs:
@@ -2757,14 +2765,8 @@ def summarize_timeline(month_inputs: list[dict], params: dict, deadline: float |
     return {'summary': raw.get('lead'), 'context': raw.get('context'), 'months': [*title_flows, *months]}, elapsed
 
 
-def expand_timeline_months(approved: list[dict], month_candidates: dict[str, list[dict]],
-                           rejected: list[dict]) -> tuple[list[dict], list[dict]]:
-    def keys(events):
-        return {(sub['grouped'], sub['group_id']) for event in events for sub in event['sub_events']}
-
-    used = keys(approved)
-    excluded = used | keys(rejected)
-    summaries = list(approved)
+def expand_timeline_months(approved: list[dict], month_candidates: dict[str, list[dict]]) -> list[dict]:
+    used = {(sub['grouped'], sub['group_id']) for event in approved for sub in event['sub_events']}
     display = list(approved)
     counts = {}
     for event in approved:
@@ -2772,25 +2774,223 @@ def expand_timeline_months(approved: list[dict], month_candidates: dict[str, lis
         counts[month] = counts.get(month, 0) + 1
     for month, candidates in month_candidates.items():
         count = counts.get(month, 0)
-        available = [event for event in candidates if (event['grouped'], event['group_id']) not in excluded]
-        # 판정에서 빠진 달도 차트에 보도가 있으면 대표 제목 한 건을 남긴다.
+        available = [event for event in candidates if (event['grouped'], event['group_id']) not in used]
+        # 보고서에서 이 묶음의 보도가 있는 달을 빠뜨리지 않는다.
         if not count and not available:
-            available = [next((event for event in candidates if (event['grouped'], event['group_id']) not in used),
-                              candidates[0])]
+            available = candidates[:1]
         for candidate in available[:TIMELINE_MONTH_LIMIT - count]:
             event, = merge_timeline_events([candidate], {}, {})
             event['_monthly_article_ids'] = candidate['_monthly_article_ids']
             event['_timeline_additional'] = bool(count)
-            if not count:
-                summaries.append(event)
             display.append(event)
             count += 1
-    return sorted(display, key=lambda event: (event['date_from'], event['group_id'])), summaries
+    return sorted(display, key=lambda event: (event['date_from'], event['group_id']))
+
+
+def monthly_timeline_title_rules(params: dict) -> tuple[list[str], str]:
+    terms = {word: pattern for word, (pattern, _) in core_terms(params).items()}
+    for word in params['keywords']:
+        terms.setdefault(word, term_title_pattern(word))
+    exclusions = []
+    signals, _ = timeline_title_signals(params)
+    if signals:
+        exclusions.append(signals[2])
+    if '주가' in terms:
+        directions = {'하락', '급락', '상승', '급등'}
+        falling = [cue for cue, direction in MONTH_DIRECTION.items() if direction in
+                   {'급락', '하락', '약세', '하한가', '신저가', '최저가'}]
+        rising = [cue for cue, direction in MONTH_DIRECTION.items() if direction in
+                  {'급등', '상승', '반등', '회복', '신고가', '최고가', '강세', '상한가'}]
+        terms['주가'] = r'주가(?!\s*조작)|주식(?!\s*회사)|신고가|신저가|상한가|하한가'
+        names = [terms[word] for word in params['keywords'] if word != '주가' and word not in directions]
+        if len(names) == 1:
+            terms['주가'] += rf'|(?:{names[0]})\s*[,，:]?\s*\d+(?:[.,]\d+)?\s*%'
+        for word in terms:
+            if word not in directions:
+                continue
+            terms[word] = '|'.join(falling if word in {'하락', '급락'} else rising)
+        asks_fall = bool(re.search(r'하락|급락|폭락|떨어', params['q']))
+        asks_rise = bool(re.search(r'상승|급등|폭등|올랐', params['q']))
+        terms['등락'] = '|'.join((*falling, *rising, '보합') if asks_fall == asks_rise
+                                else falling if asks_fall else rising)
+        exclusions.extend((MONTH_UNCERTAINTY.pattern, r'목표\s*가|적정\s*주가|저평가'))
+    return list(terms.values()), '|'.join(exclusions) or r'(?!)'
+
+
+def review_timeline_months(months: dict, params: dict, deadline: float) -> tuple[dict, float]:
+    titles = {month: [' '.join(e['representative']['title'].split())[:140] for e in events]
+              for month, events in months.items() if events}
+    properties = {month: {'type': 'string', 'pattern': f'^[012]{{{len(rows)}}}$'}
+                  for month, rows in titles.items()}
+    system = prompts.TIMELINE_ASPECT_RELEVANCE + prompts.TIMELINE_MONTH_RELEVANCE
+    if is_price_timeline(params):
+        system += prompts.PRICE_RELEVANCE
+    aspects = timeline_aspect_terms(params)
+    if '실적' in aspects:
+        system += prompts.TIMELINE_EARNINGS_RELEVANCE
+    if '이적' in aspects:
+        system += prompts.TIMELINE_TRANSFER_RELEVANCE
+    if '전당대회' in aspects:
+        system += prompts.TIMELINE_PARTY_LEADERSHIP_RELEVANCE
+    schema = {'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False}
+    raw, elapsed = chat_json(system, {'question': params['q'], 'keywords': params['keywords'], 'months': titles},
+                             schema, deadline)
+    if raw.keys() != titles.keys() or any(not isinstance(raw[month], str)
+            or not re.fullmatch(properties[month]['pattern'], raw[month]) for month in titles):
+        raise LLMError('월별 사건 관련성 판정 응답 형식이 잘못되었습니다.')
+    return {month: [int(grade) for grade in row] for month, row in raw.items()}, elapsed
+
+
+def summarize_timeline_events(events: list[dict], params: dict, deadline: float | None) -> tuple[dict, float]:
+    evidence, sources = {}, {}
+    budget = TIMELINE_EVENT_EVIDENCE_BYTES
+    sentence_schema = {
+        'type': 'object',
+        'properties': {'text': {'type': 'string', 'minLength': 2, 'maxLength': 110},
+                       'article_ids': {'type': 'array', 'items': {'type': 'integer'}, 'minItems': 1, 'maxItems': 2}},
+        'required': ['text', 'article_ids'], 'additionalProperties': False,
+    }
+    # 먼저 월별 대표를 배정하고 남은 입력을 그 달의 두 번째·세 번째 사건에 사용한다.
+    for event in sorted(events, key=lambda e: (e['_timeline_rank'], e['date_from'])):
+        article = event['representative']
+        article_id = article['id']
+        key = str(article_id)
+        row = {'date': str(article['published_date']), 'title': ' '.join(article['title'].split())[:140]}
+        keywords = article.get('match_reason', {}).get('keywords', [])
+        if keywords:
+            row['keywords'] = [word[:24] for word in keywords[:3]]
+        cost = len(json.dumps({key: row}, ensure_ascii=False).encode()) + 24
+        if cost <= budget:
+            budget -= cost
+            evidence[key] = row
+            sources[article_id] = {field: article.get(field) for field in ('id', 'title', 'url')}
+    if not evidence:
+        return {}, 0
+    # 날짜순 입력에서 직전 사건을 확인할 수 있게 한다.
+    ordered = sorted(evidence, key=lambda key: (evidence[key]['date'], int(key)))
+    card_schema = {
+        'type': 'object',
+        'properties': {'article_id': {'type': 'integer'},
+                       'sentences': {'type': 'array', 'items': sentence_schema, 'maxItems': 2}},
+        'required': ['article_id', 'sentences'], 'additionalProperties': False,
+    }
+    schema = {'type': 'object', 'properties': {'events': {'type': 'array', 'items': card_schema,
+              'minItems': len(ordered), 'maxItems': len(ordered)}}, 'required': ['events'], 'additionalProperties': False}
+    data = {'question': params['q'], 'keywords': params['keywords'], 'events': {key: evidence[key] for key in ordered}}
+    raw, elapsed = chat_json(prompts.TIMELINE_EVENT_SUMMARY, data, schema, deadline)
+    rows = raw.get('events')
+    if (not isinstance(rows, list) or len(rows) != len(ordered)
+            or any(not isinstance(row, dict) or type(row.get('article_id')) is not int for row in rows)):
+        raise LLMError('사건 설명 응답 형식이 잘못되었습니다.')
+    by_id = {row['article_id']: row.get('sentences') for row in rows}
+    if by_id.keys() != sources.keys():
+        raise LLMError('사건 설명 응답 형식이 잘못되었습니다.')
+    descriptions = {}
+    previous = None
+    for key in ordered:
+        article_id = int(key)
+        sentences = by_id[article_id]
+        verified = []
+        if isinstance(sentences, list) and len(sentences) <= 2:
+            for sentence in sentences:
+                if not isinstance(sentence, dict):
+                    continue
+                text, ids = sentence.get('text'), sentence.get('article_ids')
+                if (not isinstance(text, str) or not 2 <= len(text.strip()) <= 110
+                        or not isinstance(ids, list) or not 1 <= len(ids) <= 2
+                        or not all(type(i) is int and i in (article_id, previous) for i in ids)
+                        or article_id not in ids):
+                    continue
+                citations = list(dict.fromkeys(ids))
+                allowed = set().union(*(month_number_tokens(evidence[str(i)]['title'] + ' ' + evidence[str(i)]['date'])
+                                        for i in citations))
+                if month_number_tokens(text) <= allowed:
+                    verified.append({'text': ' '.join(text.split()), 'articles': [sources[i] for i in citations]})
+        if verified:
+            descriptions[article_id] = verified
+        previous = article_id
+    return descriptions, elapsed
+
+
+def generate_monthly_timeline(result: dict, params: dict, *, started: float) -> dict:
+    candidates = result['timeline_month_candidates']
+    ask_relevance = bool(params['q'] and params.get('mode') != 'digest')
+    key = (TIMELINE_REVISION, 'monthly-cards-title-relevance', llm_model(), params['q'], tuple(params['keywords']),
+           params.get('mode'), json.dumps(candidates, ensure_ascii=False, sort_keys=True))
+    if (cached := _cache_get(_timeline_cache, key)) is not None:
+        return {**cached, 'cached': True, 'generation_ms': (perf_counter() - started) * 1000}
+    months = {}
+    for month, rows in sorted(candidates.items()):
+        unique = {}
+        for event in rows:
+            rep = event['representative']
+            unique.setdefault(event_title_key(rep['title']) or rep['id'], event)
+        months[month] = list(unique.values())
+    shortlist = {month: rows[:TIMELINE_MONTH_REVIEW_LIMIT] for month, rows in months.items()}
+    grades, ai_error, llm_ms, calls = {}, None, 0, 0
+    relevance_status = '미실행'
+    deadline = monotonic() + LLM_TIMEOUT
+    if ask_relevance and any(shortlist.values()):
+        calls += 1
+        try:
+            grades, llm_ms = review_timeline_months(shortlist, params, deadline)
+            relevance_status = '판정 완료'
+        except LLMError as exc:
+            relevance_status, ai_error = '판정 실패', str(exc)
+    ranked, coverage, active_months, excluded = [], {}, 0, 0
+    for month, rows in months.items():
+        approved = rows
+        reviewed = grades.get(month)
+        if reviewed is not None:
+            excluded += reviewed.count(0)
+            approved = [{**event, 'relevance': grade} for event, grade in zip(shortlist[month], reviewed) if grade]
+            approved.sort(key=lambda event: event['relevance'], reverse=True)
+            remaining = rows[len(reviewed):]
+            title_matches = [{**event, 'relevance': 1, 'relevance_source': '제목 근거'}
+                             for event in remaining if event.get('_timeline_title_match')]
+            excluded += len(remaining) - len(title_matches)
+            approved.extend(title_matches)
+        coverage[month] = {'hidden_event_count': len(approved)}
+        active_months += bool(approved)
+        for rank, event in enumerate(approved[:TIMELINE_MONTH_LIMIT]):
+            ranked.append((rank, month, event))
+    # 모든 달에 첫 사건을 배정한 뒤 두 번째·세 번째 사건을 관련성과 보도 규모순으로 배정한다.
+    ranked.sort(key=lambda row: (-row[0], *timeline_importance_rank(row[2]), row[1]), reverse=True)
+    selected = []
+    for rank, month, event in ranked[:max(TIMELINE_DISPLAY_TARGET, active_months)]:
+        coverage[month]['hidden_event_count'] -= 1
+        selected.append({**event, '_timeline_rank': rank, '_timeline_additional': bool(rank),
+                         'summary': None, 'event_count': 1})
+    selected.sort(key=lambda e: (e['date_from'], e['date_to'], e['group_id']))
+    descriptions = {}
+    if selected and not ai_error:
+        calls += 1
+        try:
+            descriptions, elapsed = summarize_timeline([], params, deadline, event_cards=selected)
+            llm_ms += elapsed
+        except LLMError as exc:
+            ai_error = str(exc)
+    for event in selected:
+        if sentences := descriptions.get(event['representative']['id']):
+            event.update(summary=' '.join(row['text'] for row in sentences), summary_sentences=sentences)
+    matched = match_timeline({**result, 'timeline_events': selected})
+    timeline = {
+        **matched, 'month_coverage': coverage, 'cached': False, 'llm_ms': llm_ms, 'llm_calls': calls,
+        'ai_error': ai_error, 'relevance_status': relevance_status, 'relevance_excluded_count': excluded,
+        'summary_status': ('통과' if descriptions and len(descriptions) == len(selected) else
+                           '일부 통과' if descriptions else '생략'),
+        'generation_ms': (perf_counter() - started) * 1000,
+    }
+    if not ai_error:
+        _cache_put(_timeline_cache, key, timeline)
+    return timeline
 
 
 def generate_timeline(result: dict, *, data_only: bool = False) -> dict:
     started = perf_counter()
     params = timeline_params(result)
+    if 'timeline_month_candidates' in result and not data_only:
+        return generate_monthly_timeline(result, params, started=started)
     digest = params.get('mode') == 'digest'
     has_query = bool(params['q']) and not digest
     price = is_price_timeline(params)
@@ -2876,15 +3076,11 @@ def generate_timeline(result: dict, *, data_only: bool = False) -> dict:
         if cover_months:
             approved = select_timeline_events({**result, 'monthly_event_selection': True}, merged,
                                               month_limit=TIMELINE_MONTH_LIMIT)
-            result['timeline_events'], _ = expand_timeline_months(approved, month_candidates, [])
+            result['timeline_events'] = expand_timeline_months(approved, month_candidates)
         else:
             result['timeline_events'] = select_timeline_events(result, merged)
         return match_timeline(result, data_only=True)
-    if cover_months:
-        # 관련성 판정과 AI 요약의 입력 한도를 그대로 유지한다.
-        result.pop('monthly_event_selection', None)
     relevance_status, relevance_ms, relevance_calls, excluded = '미실행', 0, 0, 0
-    rejected = []
     eligible = merged
     deadline = monotonic() + LLM_TIMEOUT
     if has_query and merged:
@@ -2923,9 +3119,6 @@ def generate_timeline(result: dict, *, data_only: bool = False) -> dict:
             else:
                 relevance_ms += elapsed
                 relevance_status, excluded = '판정 완료', len(pool) - len(eligible)
-                if cover_months:
-                    retained = {(event['grouped'], event['group_id']) for event in eligible}
-                    rejected = [event for event in pool if (event['grouped'], event['group_id']) not in retained]
                 break
         if relevance_status == '판정 실패' and timeline_aspect_terms(params):
             # 주제어가 남는 질의에는 관련성 판정을 받지 않은 사건을 표시하지 않는다.
@@ -2939,8 +3132,7 @@ def generate_timeline(result: dict, *, data_only: bool = False) -> dict:
         eligible = [{**e, 'aspect_subject_match': bool(re.search(
             aspect_subject, e['representative']['title'], re.IGNORECASE))} if e.get('aspect_match') else e
                     for e in eligible]
-    month_limit = TIMELINE_MONTH_LIMIT if cover_months else None
-    summary_events = select_timeline_events(result, eligible, month_limit=month_limit)
+    summary_events = select_timeline_events(result, eligible)
     inputs = timeline_summary_input(summary_events)
     month_inputs = timeline_month_input(summary_events)
     raw = None
@@ -2956,10 +3148,6 @@ def generate_timeline(result: dict, *, data_only: bool = False) -> dict:
         except LLMError:
             llm_ms += (perf_counter() - summary_started) * 1000
     result['timeline_events'] = summary_events
-    if cover_months:
-        approved = select_timeline_events({**result, 'monthly_event_selection': True}, eligible, month_limit=month_limit)
-        result['timeline_events'], month_representatives = expand_timeline_months(approved, month_candidates, rejected)
-        month_inputs = timeline_month_input(month_representatives)
     matched = match_timeline(result)
     monthly = match_timeline_months(raw or {}, month_inputs, preserve_uncertainty=has_query,
                                     aspect=aspect, aspect_subject=aspect_subject, price=price)
@@ -2982,7 +3170,7 @@ def generate_timeline(result: dict, *, data_only: bool = False) -> dict:
                 'relevance_status': relevance_status, 'relevance_ms': relevance_ms, 'relevance_excluded_count': excluded,
                 'no_relevant_events': has_query and not matched['items'],
                 'generation_ms': (perf_counter() - started) * 1000}
-    if raw is not None or (cover_months and not candidates) or (
+    if raw is not None or (
             relevance_status == '판정 완료' and (not eligible or relevance_calls == 2)):
         _cache_put(_timeline_cache, key, timeline)
     return timeline
@@ -4498,12 +4686,18 @@ def stats_query(keywords: list[str], candidate_ids=None, params: dict | None = N
             representative_values = signals[:3]
         else:
             context_hit = 'FALSE'
+        title_patterns, title_exclusions = monthly_timeline_title_rules(params) if params['q'] else ([], '')
+        title_relevance = 'FALSE'
+        if title_patterns:
+            title_relevance = '(d.title ~* ALL(%s::text[]) AND d.title !~* %s)'
+            representative_values = (*representative_values, title_patterns, title_exclusions)
         # 차트 범위와 월 안에서 묶인 기사만 집계하고 제목 근거로 대표 보도를 고른다.
         representatives = f""", (
             WITH evidence AS (
                 SELECT d.article_id, d.month, d.published_date,
                        COALESCE(g.group_id, d.article_id) AS group_id, g.group_id IS NOT NULL AS grouped,
-                       s.publisher, {context_hit} AS context_hit, title_hit.id IS NOT NULL AS title_hit
+                       s.publisher, {context_hit} AS context_hit, {title_relevance} AS title_relevance,
+                       title_hit.id IS NOT NULL AS title_hit
                 FROM {relation} d
                 LEFT JOIN unnest(%s::bigint[]) AS title_hit(id) ON title_hit.id=d.article_id
                 LEFT JOIN article_groups g ON g.article_id=d.article_id
@@ -4511,24 +4705,30 @@ def stats_query(keywords: list[str], candidate_ids=None, params: dict | None = N
                 WHERE d.month IS NOT NULL
             ), coverage AS (
                 SELECT month, group_id, grouped, min(published_date) AS date_from, max(published_date) AS date_to,
-                       (array_agg(article_id ORDER BY context_hit DESC, title_hit DESC,
+                       (array_agg(article_id ORDER BY title_relevance DESC, context_hit DESC, title_hit DESC,
                                   published_date DESC, article_id DESC))[1] AS representative_id,
                        array_agg(article_id ORDER BY article_id) AS article_ids,
                        array_agg(DISTINCT publisher ORDER BY publisher) FILTER (WHERE publisher IS NOT NULL) AS publishers,
                        count(DISTINCT publisher) AS publisher_count, count(*) AS article_count,
-                       bool_or(context_hit) AS context_hit, bool_or(title_hit) AS title_hit
+                       bool_or(context_hit) AS context_hit, bool_or(title_hit) AS title_hit,
+                       bool_or(title_relevance) AS title_relevance
                 FROM evidence GROUP BY month, group_id, grouped
             ), ranked_events AS (
                 SELECT *, row_number() OVER (
                     PARTITION BY month ORDER BY context_hit DESC, (publisher_count > 1) DESC,
                         title_hit DESC, publisher_count DESC, article_count DESC, date_to DESC, representative_id DESC
                 ) AS rank FROM coverage
+            ), display_candidates AS (
+                SELECT *, row_number() OVER (
+                    PARTITION BY month ORDER BY CASE WHEN rank <= %s THEN 0 WHEN title_relevance THEN 1 ELSE 2 END, rank
+                ) AS display_rank FROM ranked_events
             )
-            SELECT COALESCE(jsonb_agg(to_jsonb(r) - 'rank' ORDER BY month, rank), '[]'::jsonb)
-            FROM ranked_events r WHERE rank <= %s
+            SELECT COALESCE(jsonb_agg(to_jsonb(r) - 'rank' - 'display_rank' ORDER BY month, rank), '[]'::jsonb)
+            FROM display_candidates r WHERE display_rank <= %s
         ) AS monthly_event_candidates"""
-        # 선정 단계에서 이미 사용했거나 관련성 판정을 통과하지 못한 묶음을 건너뛸 여유를 둔다.
-        representative_values = (*representative_values, monthly_title_ids, TIMELINE_CANDIDATES + TIMELINE_MONTH_LIMIT)
+        # LLM 후보 자리를 먼저 확보하고 나머지는 전체 월에서 제목 근거가 있는 사건부터 읽는다.
+        representative_values = (*representative_values, monthly_title_ids, TIMELINE_MONTH_REVIEW_LIMIT,
+                                 TIMELINE_CANDIDATES + TIMELINE_MONTH_LIMIT)
     title_column = (', a.id' if context_conditions else '') + (', a.title' if context_conditions or representatives else '')
     if excluded_keywords is None:
         excluded_keywords = sorted(KEYWORD_STOPWORDS | aspects.keys() | {
@@ -5278,6 +5478,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
             'tier': 'related' if stats['basis'] == 'related' else 'core',
             'representative': article, 'matches': [article], 'publishers': event['publishers'] or [],
             '_monthly_article_ids': event['article_ids'],
+            '_timeline_title_match': event.get('title_relevance', False),
         })
     if not timeline:
         event_articles_started = perf_counter()

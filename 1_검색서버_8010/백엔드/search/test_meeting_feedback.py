@@ -1238,10 +1238,13 @@ def test_json_timeline_keeps_chart_months_beyond_search_and_ai_limits(monkeypatc
     def execute(sql, values):
         if 'AS monthly_event_candidates' in sql:
             assert values[0] == chart_ids
-            assert values[-2:] == (chart_ids if has_core else [], engine.TIMELINE_CANDIDATES + engine.TIMELINE_MONTH_LIMIT)
+            assert values[-3:] == (chart_ids if has_core else [], engine.TIMELINE_MONTH_REVIEW_LIMIT,
+                                   engine.TIMELINE_CANDIDATES + engine.TIMELINE_MONTH_LIMIT)
             assert 'keyword_sums AS' not in sql and sql.count('%s') == len(values)
             assert 'PARTITION BY month ORDER BY context_hit DESC, (publisher_count > 1) DESC' in sql
             assert 'title_hit DESC, publisher_count DESC, article_count DESC' in sql
+            assert 'd.title ~* ALL(%s::text[])' in sql
+            assert 'WHEN rank <= %s THEN 0 WHEN title_relevance THEN 1 ELSE 2 END, rank' in sql
             return Mock(**{'fetchone.return_value': {'monthly': chart, 'monthly_event_candidates': [
                 monthly_candidate_row(articles, [i]) for i in chart_ids]}})
         if 'FROM candidates c JOIN articles' in sql:
@@ -1258,9 +1261,15 @@ def test_json_timeline_keeps_chart_months_beyond_search_and_ai_limits(monkeypatc
         params = engine.validate_params(params)
         return {'params': params, **engine._search_db(conn, params, '[1]', timeline=timeline, cover_months=cover_months)}
 
-    judge = Mock(side_effect=lambda events, *_args, **_kwargs: (
-        [dict(item, relevance=2) for item in events] if accept else [], 0))
-    summarize = Mock(return_value=({}, 0))
+    def chat(_system, data, schema, _deadline):
+        if 'months' in data:
+            return {month: ('2' if accept else '0') * len(rows) for month, rows in data['months'].items()}, 0
+        assert len(data['events']) == schema['properties']['events']['minItems']
+        return {'events': [{'article_id': int(key),
+                            'sentences': [{'text': '삼성전자 주가 동향이 보도됐습니다.', 'article_ids': [int(key)]}]}
+                           for key in data['events']]}, 0
+
+    llm = Mock(side_effect=chat)
     monkeypatch.setattr(app, 'search', search)
     monkeypatch.setattr(app, 'timeline_articles', lambda *_: (
         {(False, i): [article] for i, article in articles.items()}, {}))
@@ -1274,24 +1283,21 @@ def test_json_timeline_keeps_chart_months_beyond_search_and_ai_limits(monkeypatc
         (event['grouped'], event['group_id']): [1] for event in events})
     monkeypatch.setattr(engine, 'timeline_centers', lambda *_: {})
     monkeypatch.setattr(engine, 'timeline_keywords', lambda *_: {})
-    monkeypatch.setattr(engine, 'judge_timeline_relevance', judge)
-    monkeypatch.setattr(engine, 'summarize_timeline', summarize)
+    monkeypatch.setattr(engine, 'chat_json', llm)
 
     data, status = app.handle_timeline(urlencode({'kw': '삼성전자', 'q': '삼성전자 주가'}), as_json=True)
-    assert status == 200 and not data['notice']
+    assert status == 200 and bool(data['notice']) is not accept
     assert [month['month'] for month in data['months']] == [row['month'] for row in chart if row['count']]
-    assert [item['representative']['id'] for item in data['items']] == chart_ids
-    assert all(month['text'] and month['event_count'] == month['article_count'] == 1 for month in data['months'])
+    assert [item['representative']['id'] for item in data['items']] == (chart_ids if accept else [])
+    assert all(month['text'] and month['event_count'] == month['article_count'] == int(accept) for month in data['months'])
     assert all(item['tier'] == ('core' if has_core else 'related') for item in data['items'])
-    assert data['items'][0].get('relevance') is None
-    assert judge.call_count == 1 and len(judge.call_args.args[0]) == engine.TIMELINE_CANDIDATES
-    assert summarize.call_count == int(accept) and data['llm_calls'] == 1 + int(accept)
+    assert llm.call_count == data['llm_calls'] == 1 + int(accept)
+    assert len(llm.call_args_list[0].args[1]['months']) == len(chart_ids) > engine.TIMELINE_CANDIDATES
     if accept:
-        assert len(summarize.call_args.args[0]) == engine.TIMELINE_LIMIT
-        assert sum(item.get('relevance') == 2 for item in data['items']) == engine.TIMELINE_CANDIDATES
+        assert all(item['relevance'] == 2 and item['summary_sentences'] for item in data['items'])
 
 
-def test_json_timeline_adds_monthly_reports_without_changing_summary(monkeypatch):
+def test_json_timeline_ranks_monthly_events_and_checks_sentence_citations(monkeypatch):
     params = engine.validate_params({'keywords': '삼성전자', 'q': '삼성전자 주가'})
     articles = {
         i: dict(id=i, title=f'삼성전자 주가 {label}', published_date=day, publisher=publisher)
@@ -1310,29 +1316,153 @@ def test_json_timeline_adds_monthly_reports_without_changing_summary(monkeypatch
 
     approved, rejected = event([1]), event([2])
     candidates = {'2026-08': [event([3, 4], 101), event([5, 6], 102), rejected, approved, event([7])],
-                  '2026-09': [event([8])]}
+                  '2026-09': [event([8], 101)]}
     result = {'params': params, 'events': [approved, rejected], 'timeline_month_candidates': candidates}
-    judge = Mock(return_value=([{
-        **engine.merge_timeline_events([approved], {}, {})[0], 'relevance': 2,
-    }], 0))
-    summarize = Mock(return_value=({}, 0))
+    articles[3]['url'] = 'https://example.com/3'
+
+    def chat(system, data, schema, _deadline):
+        if 'months' in data:
+            assert data['months']['2026-08'] == [articles[i]['title'] for i in [3, 5, 2, 1, 7]]
+            return {'2026-08': '21012', '2026-09': '2'}, 0
+        assert system == engine.prompts.TIMELINE_EVENT_SUMMARY
+        assert list(data['events']) == ['3', '5', '7', '8']
+        assert all(set(evidence) == {'title', 'date'} for evidence in data['events'].values())
+        assert schema['properties']['events']['minItems'] == 4
+        sentences = {
+            '3': [{'text': '삼성전자 주가가 크게 떨어졌습니다.', 'article_ids': [3]}],
+            '5': [{'text': '삼성전자 주가가 15% 올랐습니다.', 'article_ids': [5]},
+                  {'text': '급락 보도 뒤 삼성전자 주가가 신고가를 기록했습니다.', 'article_ids': [5, 3]}],
+            '7': [{'text': '삼성전자 주가는 큰 변동 없이 움직였습니다.', 'article_ids': [999]}],
+            '8': [{'text': '다음 날 삼성전자 주가가 올랐습니다.', 'article_ids': [8, 7]}],
+        }
+        return {'events': [{'article_id': int(key), 'sentences': rows} for key, rows in sentences.items()]}, 0
+
+    llm = Mock(side_effect=chat)
     monkeypatch.setattr(engine, '_timeline_cache', OrderedDict())
     monkeypatch.setattr(engine, 'query_embedding', lambda _: '[1]')
     monkeypatch.setattr(engine, 'timeline_representative_vectors', lambda events: {
         (event['grouped'], event['group_id']): [1] for event in events})
     monkeypatch.setattr(engine, 'timeline_centers', lambda *_: {})
     monkeypatch.setattr(engine, 'timeline_keywords', lambda *_: {})
-    monkeypatch.setattr(engine, 'judge_timeline_relevance', judge)
-    monkeypatch.setattr(engine, 'summarize_timeline', summarize)
+    monkeypatch.setattr(engine, 'chat_json', llm)
 
     timeline = engine.generate_timeline(result)
     data = app.timeline_json(timeline, params, {(False, i): [article] for i, article in articles.items()}, {})
-    assert [item['group_id'] for item in data['items']] == [1, 101, 102, 8]
-    assert [[article['id'] for article in item['articles']] for item in data['items']] == [[1], [3, 4], [5, 6], [8]]
+    assert [item['group_id'] for item in data['items']] == [101, 102, 7, 101]
+    assert [[article['id'] for article in item['articles']] for item in data['items']] == [[3, 4], [5, 6], [7], [8]]
     assert [(month['event_count'], month['article_count']) for month in data['months']] == [(3, 5), (1, 1)]
-    assert (data['months'][0]['text'], data['months'][0]['source']) == ('8/1 상승', '규칙')
-    assert judge.call_count == summarize.call_count == 1 and data['llm_calls'] == 2
-    assert [event['title'] for month in summarize.call_args.args[0] for event in month['events']] == [articles[1]['title']]
+    assert [month['hidden_event_count'] for month in data['months']] == [1, 0]
+    assert all('unreviewed_event_count' not in month for month in data['months'])
+    assert data['months'][0]['source'] == 'AI'
+    assert llm.call_count == data['llm_calls'] == 2 and data['summary_status'] == '일부 통과'
+    assert data['items'][0]['summary_sentences'][0]['articles'][0]['url'] == articles[3]['url']
+    assert len(data['items'][1]['summary_sentences']) == 1
+    assert [a['id'] for a in data['items'][1]['summary_sentences'][0]['articles']] == [5, 3]
+    assert data['items'][2]['summary'] is None and 'summary_sentences' not in data['items'][2]
+
+
+@pytest.mark.parametrize('failure', ['relevance', 'summary'])
+def test_monthly_timeline_keeps_title_cards_when_llm_fails(monkeypatch, failure):
+    article = dict(id=1, title='테슬라 주가 하락', published_date='2026-08-10', publisher='동아일보')
+    row = monthly_candidate_row({1: article}, [1])
+    event = {**row, 'representative': article, 'matches': [article], '_monthly_article_ids': [1]}
+    params = engine.validate_params({'keywords': '테슬라', 'q': '테슬라 주가 하락'})
+    result = {'params': params, 'events': [event], 'timeline_month_candidates': {'2026-08': [event]}}
+    monkeypatch.setattr(app, 'handle_query', lambda *_, **__: (result, 200))
+    monkeypatch.setattr(app, 'timeline_articles', lambda *_: ({(False, 1): [article]}, {}))
+    monkeypatch.setattr(engine, '_timeline_cache', OrderedDict())
+    llm = Mock(side_effect=([engine.LLMUnavailable('모의 연결 실패')] if failure == 'relevance'
+                           else [({'2026-08': '2'}, 0), engine.LLMUnavailable('모의 연결 실패')]))
+    monkeypatch.setattr(engine, 'chat_json', llm)
+
+    data, status = app.handle_timeline('', as_json=True)
+    assert status == 200 and data['ai_error'] == '모의 연결 실패'
+    assert data['items'][0]['title'] == article['title'] and not data['items'][0]['summary']
+    assert data['months'][0]['source'] == '제목'
+    assert data['llm_calls'] == (1 if failure == 'relevance' else 2)
+    assert not engine._timeline_cache
+
+
+def test_monthly_timeline_respects_display_target_without_dropping_months(monkeypatch):
+    candidates = {}
+    for year in (2025, 2026):
+        for month in range(1, 13):
+            key = f'{year}-{month:02}'
+            articles = {
+                year * 1000 + month * 10 + i: dict(id=year * 1000 + month * 10 + i,
+                    title=f'테슬라 주가 {label}', published_date=f'{key}-{i:02}', publisher='동아일보')
+                for i, label in enumerate(['급락', '하락', '반등', '회복', '상승', '약세', '이사 선임'], 1)
+            }
+            candidates[key] = [
+                {**monthly_candidate_row(articles, [i]), 'representative': article, '_monthly_article_ids': [i]}
+                for i, article in articles.items()
+            ]
+    labels = dict.fromkeys(candidates, '222110')
+    llm = Mock(side_effect=[(labels, 0), engine.LLMUnavailable('모의 연결 실패')])
+    monkeypatch.setattr(engine, 'chat_json', llm)
+    monkeypatch.setattr(engine, '_timeline_cache', OrderedDict())
+    result = {'params': engine.validate_params({'keywords': '테슬라', 'q': '테슬라 주가'}),
+              'timeline_month_candidates': candidates, 'events': []}
+
+    timeline = engine.generate_timeline(result)
+    assert len(timeline['items']) == engine.TIMELINE_DISPLAY_TARGET
+    assert {item['date_from'][:7] for item in timeline['items']} == candidates.keys()
+    assert sum(month['hidden_event_count'] for month in timeline['month_coverage'].values()) == 24 * 5 - 45
+    assert timeline['relevance_excluded_count'] == 24 * 2
+    assert all(len(rows) == 6 for rows in llm.call_args_list[0].args[1]['months'].values())
+
+
+@pytest.mark.parametrize('apply_title_rule', [False, True])
+def test_monthly_timeline_checks_overflow_for_tesla_question(monkeypatch, apply_title_rule):
+    params = engine.validate_params({'keywords': '테슬라,주가', 'q': '테슬라 주가 하락 원인'})
+    params.update(required_terms=['테슬라', '주가'], supporting_terms=['하락'])
+    patterns, exclusions = engine.monthly_timeline_title_rules(params)
+    candidates, articles = {}, {}
+    overflow = {
+        '2026-01': '테슬라 주가 급락',
+        '2026-11': '테슬라 7% 폭락',
+        '2026-12': '테슬라 주식 약세',
+    }
+    for month in ('2026-01', '2026-03', '2026-04', '2026-07', '2026-08', '2026-11', '2026-12'):
+        titles = [f'테슬라 {subject}' for subject in ('신차 공개', '신임 이사', '공장 준공', '서비스 개편', '채용', '매장 확대')]
+        if month == '2026-07':
+            titles[0] = '테슬라 주가 3% 하락'
+        if month in overflow:
+            titles.extend(('테슬라 주가 상승', '테슬라 주가 급락 전망', '테슬라 목표가 하락', '테슬라 매출 7% 급락',
+                           '현대차 주가 급락', overflow[month]))
+        candidates[month] = []
+        for day, title in enumerate(titles, 1):
+            article_id = len(articles) + 1
+            article = dict(id=article_id, title=title, published_date=f'{month}-{day:02}', publisher='동아일보')
+            articles[article_id] = article
+            title_match = all(re.search(pattern, title) for pattern in patterns) and not re.search(exclusions, title)
+            candidates[month].append({**monthly_candidate_row(articles, [article_id]), 'representative': article,
+                                       '_monthly_article_ids': [article_id],
+                                       '_timeline_title_match': apply_title_rule and title_match})
+    result = {'params': params, 'timeline_month_candidates': candidates, 'events': []}
+    labels = {month: '200000' if month == '2026-07' else '000000' for month in candidates}
+    monkeypatch.setattr(app, 'handle_query', lambda *_, **__: (result, 200))
+    monkeypatch.setattr(app, 'timeline_articles', lambda *_: ({(False, i): [a] for i, a in articles.items()}, {}))
+    monkeypatch.setattr(engine, '_timeline_cache', OrderedDict())
+
+    def chat(_system, data, _schema, _deadline):
+        if 'months' in data:
+            assert all(len(rows) == 6 for rows in data['months'].values())
+            assert data['months'].keys() == candidates.keys()
+            return labels, 0
+        return {'events': [{'article_id': int(key), 'sentences': []} for key in data['events']]}, 0
+
+    llm = Mock(side_effect=chat)
+    monkeypatch.setattr(engine, 'chat_json', llm)
+    data, status = app.handle_timeline('', as_json=True)
+
+    assert status == 200 and llm.call_count == data['llm_calls'] == 2
+    counts = {row['month']: row['event_count'] for row in data['months']}
+    assert counts == {month: int(month == '2026-07' or apply_title_rule and month in overflow)
+                      for month in candidates}
+    restored = {item['date_from'][:7]: item['title'] for item in data['items']
+                if item.get('relevance_source') == '제목 근거'}
+    assert restored == (overflow if apply_title_rule else {})
 
 
 def test_monthly_event_selection_uses_counts_and_preserves_display_order():
