@@ -102,7 +102,7 @@ function SaveButton({ article, actions }) {
 
 function ReportDetails({ label, rows, actions, sort }) {
   const reports = sort === 'similarity' ? [...rows].sort(compareArticleRelevance) : rows
-  return <details className="event-detail"><summary>{label} 보기 <span>{number(rows.length)}건　⌄</span></summary>
+  return <details className="event-detail"><summary>{label} 보기 <span className="report-detail-count">{number(rows.length)}건<i className="report-detail-chevron" aria-hidden="true" /></span></summary>
     {reports.length ? <ul>{reports.map(article => <li key={articleKey(article)}>
       <ArticleLink article={article} /><small>{articleMeta(article)}{sort === 'similarity' ? ` · 관련도 ${relevanceScore(article).toFixed(4)}` : article.score != null && ` · 관련도 ${article.score.toFixed(2)}`}</small>
       <span className="mt-1 block"><SaveButton article={article} actions={actions} /></span>
@@ -157,8 +157,8 @@ function Timeline({ data, notice, hasRelatedOnly, error, onRetry, actions }) {
                   <span className={muted}>기사 {number(spike.article_count)}건 · 평소 대비 {number(spike.ratio)}배</span>
                   <span className={muted}>월별 사건 보기 ↓</span>
                 </button>
-                {spike.text && <p className="mt-1 text-sm text-[#444]">{spike.text}</p>}
-                <SpikeArticles articles={spike.articles} />
+                {spike.text?.trim() ? <p className="mt-1 text-sm text-[#444]">{spike.text}</p>
+                  : spike.articles?.[0] && <p className="mt-1 text-sm"><ArticleLink article={spike.articles[0]} /></p>}
               </li>)}
             </ul>
           </section>}
@@ -263,7 +263,7 @@ function Trend({ stats, selectedMonth, onSelectMonth, onClear }) {
           <button type="button" className={`${small} shrink-0`} aria-label="다음 달" disabled={scrollEnds.end} onClick={() => chartRef.current?.scrollBy({ left: 240, behavior: 'smooth' })}>›</button>
         </div>
         {selectedMonth && <div className="month-results !mt-6" aria-live="polite"><div className="month-results-heading"><b>{monthLabel(selectedMonth)} 선택됨</b><button type="button" onClick={onClear}>선택 해제 ×</button></div><p>아래 관련 기사에 이 달의 기사가 표시됩니다.</p></div>}
-        <details className="chart-details"><summary>월별 기사 수와 주요 키워드 <span>＋</span></summary><div className="table-wrap"><table><thead><tr><th>월</th><th>기사 수</th><th>주요 키워드</th></tr></thead>
+        <details className="chart-details"><summary>월별 기사 수와 주요 키워드 <span className="details-indicator" aria-hidden="true" /></summary><div className="table-wrap"><table><thead><tr><th>월</th><th>기사 수</th><th>주요 키워드</th></tr></thead>
           <tbody>{visibleMonths.map(({ month, count, top_keywords: keywords }) => <tr key={month}><td>{month}</td><td>{number(count)}건</td>
             <td>{(keywords || []).map(word => `${word.keyword} (${number(word.mention_sum)}${word.lift == null ? '' : `, ×${word.lift.toFixed(1)}`})`).join(' · ') || '—'}</td></tr>)}</tbody></table></div>
           <p className={`${muted} mt-2`}>괄호는 월별 언급 수와 평소 대비 배수입니다.</p></details>
@@ -440,7 +440,7 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
     {monthView?.error && <div className="flex flex-wrap items-center gap-3 p-6"><p className={errorText} role="alert">{monthView.error}</p><button type="button" className={small} onClick={monthView.onRetry}>다시 시도</button></div>}
     {!similarityOrder && core.length > 0 && <div className="articles-list overflow-hidden bg-white" aria-label="핵심 결과">{core.map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={i} actions={actions} sort={sort} />)}</div>}
     {related.length > 0 && <div className="mt-6"><button type="button" className="text-left text-base font-bold" aria-expanded={relatedOpen} aria-controls="related-results" onClick={() => setRelatedOpen(open => !open)}>
-      연관 결과 <span className="text-[#888]">사건 {number(related.length)}건</span> <span aria-hidden="true">{relatedOpen ? '▾' : '▸'}</span></button>
+      연관 결과 <span className="text-[#888]">사건 {number(related.length)}건</span> <span className="related-toggle-icon" aria-hidden="true">{relatedOpen ? '−' : '+'}</span></button>
       <div id="related-results" hidden={!relatedOpen}><p className={`${muted} my-2`}>질문의 핵심 단어 중 하나 이상이 일치하거나 주제의 의미가 비슷한 기사입니다.</p>
         {!similarityOrder && <div className="articles-list overflow-hidden bg-white">{related.map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={core.length + i} actions={actions} sort={sort} />)}</div>}</div></div>}
     {similarityOrder && rows.length > 0 && <div className="articles-list overflow-hidden bg-white" aria-label="관련도순 결과">

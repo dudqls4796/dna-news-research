@@ -204,7 +204,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.245'
+QUERY_REVISION = 'v0.2.283'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -317,6 +317,31 @@ QUERY_VERB_ENDING = re.compile(r'([가-힣]{2,}?)(?:하(?:려면|는|기|기로|
 FOUR_DAY_WORKWEEK = re.compile(rf'(?<!\w)주\s*4일제(?:{ALIAS_PARTICLE})?(?!\w)')
 QUERY_ACTION_FILLER = re.compile(rf'(?<!\w)(?:끝나고|할\s*일)(?:{ALIAS_PARTICLE})?(?!\w)')
 QUERY_CONTEXT_FILLER = re.compile(rf'(?<!\w)(?:시즌|철|기간|끝나고|할\s*일)(?:{ALIAS_PARTICLE})?(?!\w)')
+QUESTION_META_TERMS = frozenset({'트렌드', '동향', '현황', '근황', '이슈', '소식', '정리', '추세', '추이'})
+QUESTION_REQUEST = re.compile(
+    r'(?<!\w)(?:뭐(?:야|예요|에요|죠|인가요|니)?|어때(?:요)?|어땠(?:어|어요|나요)|'
+    r'어떻게\s+됐(?:어|어요|나요)|많이\s+가(?:요|나요|는지)?|'
+    r'(?:정리해|알려|찾아|보여)\s*(?:줘|주세요))(?!\w)'
+)
+QUESTION_BROAD_TERMS = frozenset({'갈등', '분쟁', '대책', '비용', '수요', '아파트', '해외', '국내'})
+QUESTION_PLACES = LOCAL_PLACE_NAMES | {
+    '한국', '대한민국', '일본', '중국', '미국', '대만', '홍콩', '태국', '베트남', '필리핀', '싱가포르',
+    '호주', '캐나다', '영국', '프랑스', '독일', '이탈리아', '스페인', '인도', '러시아', '우크라이나',
+    '도쿄', '오사카', '교토', '후쿠오카', '베이징', '상하이', '뉴욕', '런던', '파리',
+}
+PLACE_TOPIC_WORDS = ('여행', '관광', '맛집', '축제', '부동산', '날씨', '증시')
+PLACE_TOPIC = re.compile(
+    rf'(?<!\w)({"|".join(sorted(QUESTION_PLACES))})({"|".join(PLACE_TOPIC_WORDS)})(?=(?:{ALIAS_PARTICLE})?(?!\w))'
+)
+TREND_WORD = re.compile(
+    rf'(?<!\w)(유행|인기)(?:한|하는|했던|했다|했나|했어|인|였던|였다|였어|{ALIAS_PARTICLE})?(?!\w)'
+)
+TREND_OVERVIEW = re.compile(rf'(?<!\w)(?:트렌드|동향|추세|추이)(?:{ALIAS_PARTICLE})?(?!\w)')
+YEAR_EVENT_INTENT = re.compile(
+    rf'(?<!\w)(?:사건|사고|발표|공개|발생|통계|집계)(?:{ALIAS_PARTICLE}|한|된|했어|됐어)?(?!\w)|'
+    r'(?<!\w)몇\s*건|건수|\d+\s*건(?!\w)'
+)
+DISEASE_TOPIC = re.compile(r'독감|감염병|코로나|인플루엔자|홍역|백일해|노로바이러스|수족구|폐렴')
 SAMSUNG_STOCK_ALIAS = re.compile(rf'(?<!\w)삼성(?:의)?(?=\s+주가(?:{ALIAS_PARTICLE})?(?!\w))')
 PRICE_MOVEMENT_QUESTION = re.compile(r'(?<!\w)주가(?:는|가)?\s+어떻게\s+움직였(?:어요?|나요|는지|습니까)[?？.!\s]*$')
 QUERY_ALIAS_PATTERN = re.compile(
@@ -348,7 +373,7 @@ ROLLING_PERIOD = re.compile(
 CALENDAR_WEEKEND = re.compile(rf'(?<!\w)(이번|지난|다음)\s*주말{DATE_PARTICLE}')
 CALENDAR_WEEK = re.compile(rf'(?<!\w)(이번|금|지난|저번)\s*주{DATE_PARTICLE}')
 CALENDAR_MONTH = re.compile(rf'(?<!\w)(지난|저번|이번)\s*달{CALENDAR_PERIOD_END}')
-CALENDAR_YEAR = re.compile(rf'(?<!\w)(지난해|작년|올해){CALENDAR_PERIOD_END}')
+CALENDAR_YEAR = re.compile(rf'(?<!\w)(지난해|작년|올해|금년)(?:만(?!\w)|{CALENDAR_PERIOD_END})')
 CALENDAR_YEAR_MONTH = re.compile(rf'(?<!\w)(\d{{4}})\s*년\s*(\d{{1,2}})\s*월{CALENDAR_PERIOD_END}')
 CALENDAR_SUBPERIOD = re.compile(
     rf'(?<!\w)(?:(올해|금년|작년|재작년|지난해|내년|후년|\d{{4}}\s*년)\s*)?'
@@ -385,6 +410,7 @@ QUESTION_DATE_CUE = re.compile(
     r'(?<!\d)\d{1,2}\s*월(?!요일)|'
     r'(?<!\w)(?:재작년|금년|내년|후년)(?!\w)'
 )
+CURRENT_TREND_YEAR = re.compile(rf'(?<!\w)(?:올해|금년){DATE_PARTICLE}')
 QUESTION_YEAR_CUE = re.compile(
     r'(?<!\d)(?:\d{4}(?!\d)|\d{1,2}\s*년)|(?:재)?작년|올해|금년|내년|후년|전년|(?:지난|저번|이번|다음)\s*해'
 )
@@ -438,6 +464,8 @@ def normalize_query_term(text: str, names=()) -> str:
 
     def normalize(match):
         word = match[0]
+        if trend := TREND_WORD.fullmatch(word):
+            return trend[1]
         if word in names:
             return word
         for name in names:
@@ -1041,7 +1069,7 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
     elif match := CALENDAR_YEAR.search(ask):
         if re.match(r'\s*\d{1,2}\s*(?:월|일)(?![가-힣])', ask[match.end():]):
             return None
-        if match[1] == '올해':
+        if match[1] in ('올해', '금년'):
             start, end = date(today.year, 1, 1), today
         else:
             start, end = date(today.year - 1, 1, 1), date(today.year - 1, 12, 31)
@@ -1104,11 +1132,23 @@ def has_question_date_filter(text: str) -> bool:
     return any(not UNSCOPED_QUESTION_DATE.fullmatch(match[0]) for match in QUESTION_DATE_CUE.finditer(text))
 
 
+def is_open_year_trend(ask: str) -> bool:
+    if not CURRENT_TREND_YEAR.search(ask) or YEAR_EVENT_INTENT.search(ask):
+        return False
+    if re.search(rf'(?<!\w)(?:올해|금년)\s*(?:만|동안|간|{DATE_RANGE_SUFFIX})(?!\w)', ask):
+        return False
+    if not TREND_OVERVIEW.search(ask) and (not TREND_WORD.search(ask) or DISEASE_TOPIC.search(ask)):
+        return False
+    return not has_question_date_filter(CURRENT_TREND_YEAR.sub(' ', ask))
+
+
 def ground_question_filters(result: dict, ask: str, today: date) -> dict:
     """질문에 근거가 없는 조건을 제거한다. LLM의 null 문자열·무조건 날짜 추측을 차단한다."""
     result = dict(result)
     keep_month = question_topic_month(ask)
     period_text = TOPIC_MONTH.sub(' ', ask) if keep_month else ask
+    if is_open_year_trend(ask):
+        period_text = CURRENT_TREND_YEAR.sub(' ', period_text)
     if not has_question_date_filter(period_text):
         result.update(date_from=None, date_to=None)
     if period := explicit_question_period(period_text, today) or recent_question_month(result, period_text, today):
@@ -1165,6 +1205,11 @@ def ground_query_term(word: str, source: str, names=()) -> str | None:
                              source, re.IGNORECASE):
         if (is_query_particle(match[1], match[2])
                 or any(surface == match[0] and stem == match[1] for surface, stem, _ in question_nouns(source))):
+            # 미등록 합성어는 질문에 띄어 쓴 표기를 유지한다.
+            if (' ' not in word and ' ' in match[1] and canonical == word
+                    and word not in ENTITY_ALIASES and word not in COMPANY_ALIASES
+                    and word not in QUERY_COMPOUND_ALIASES):
+                return match[1]
             return word
         # 모델이나 이전 검색 조건이 잘라낸 이름은 질문에 실제로 있는 표기로 복원한다.
         restored = restored or match[0]
@@ -1241,11 +1286,43 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
     return tuple(nouns)
 
 
+def source_question_partition(source: str, stems: dict[str, str], raw: dict,
+                              context: list[str]) -> tuple[list[str], list[str]] | None:
+    """짧은 주제 질문에 원문에서 확인되는 대상과 검색 관점을 적용한다."""
+    request_free = QUESTION_REQUEST.sub(' ', source)
+    trend = set() if DISEASE_TOPIC.search(source) else {match[1] for match in TREND_WORD.finditer(source)}
+    request_free = TREND_WORD.sub(lambda match: match[1] if trend else match[0], request_free)
+    words = list(dict.fromkeys(canonical_keyword(stems.get(word, word)) for word in TOPIC_WORD.findall(request_free)))
+    meta = QUESTION_META_TERMS.intersection(words)
+    broad = QUESTION_BROAD_TERMS.intersection(words)
+    places = QUESTION_PLACES.intersection(words) - set(context)
+    compounds = {word for field in ('keywords', 'required_terms') if isinstance(raw.get(field), list)
+                 for word in raw[field] if isinstance(word, str)}
+    joined = any(left + right in compounds and left + right not in QUERY_COMPOUND_ALIASES
+                 for left, right in zip(words, words[1:]))
+    if not (meta or broad or places or trend or request_free != source or joined):
+        return None
+    optional = broad | trend | SEASON_CONTEXT_WORDS | set(context)
+    filler = CORE_FILLER | ASK_STOPWORDS
+    candidates = [word for word in words if 2 <= len(word) <= 30 and not word.isdecimal()
+                  and not TOPIC_MONTH.fullmatch(word) and word.casefold() not in filler
+                  and word not in meta and word not in optional]
+    if not candidates:
+        candidates = [word for word in words if word in broad or word in trend]
+        if not candidates and not meta:
+            return None
+    required = sorted(candidates, key=lambda word: word not in places)
+    if broad or joined:
+        required = required[:max(2, len(places))]
+    supporting = [word for word in words if word in optional and word not in required and word not in meta]
+    return required, supporting
+
+
 def question_term_partition(raw: dict, params: dict, source: str, *, frequencies: dict[str, int] | None = None,
                             inferred_support=()) -> dict:
     """질문 표현을 검증하고 검색 대상과 등록 관점어를 필수어로 보정한다."""
-    nouns = question_nouns(source)
-    stems = {surface: noun for surface, noun, _ in nouns if surface != noun}
+    source_nouns = question_nouns(source)
+    stems = {surface: noun for surface, noun, _ in source_nouns if surface != noun}
 
     def strip_particles(text):
         return TOPIC_WORD.sub(lambda match: stems.get(match[0], match[0]), text)
@@ -1310,7 +1387,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
     modifiers_and_roles = (CORE_FILLER | QUERY_STATUS_WORDS | QUERY_TIME_WORDS | QUERY_DOMAIN_WORDS
                            | PERSON_CONTEXT_WORDS | PERSON_TITLE_WORDS | PERSON_DESCRIPTORS | SEASON_CONTEXT_WORDS
                            | set(inferred_support))
-    nouns = [(canonical_keyword(word), named) for _, word, named in nouns
+    nouns = [(canonical_keyword(word), named) for _, word, named in source_nouns
              if len(word) >= 2 and web_word_forms(word).isdisjoint(modifiers_and_roles)]
     # 등록 사전 밖의 대상도 원문의 형태소와 어순으로 복원한다.
     existing = {*subjects, *(required or [])}
@@ -1459,11 +1536,28 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
                 and general_key not in protected_general and specific_key not in context_keys):
             normalized = [specific]
             supporting.append(general)
+            # 지명이 지역 범위를 꾸미는 짧은 검색은 기존 빈도 보정을 유지한다.
+            if specific not in PLACE_TOPIC_WORDS:
+                context.append(general)
+    if not local_terms and any(LOCAL_EVENT_WORD.fullmatch(word) for word in TOPIC_WORD.findall(source)):
+        context.extend(word for word in supporting if word in QUESTION_PLACES)
+    query = {}
+    if source_partition := source_question_partition(source, stems, raw, context):
+        normalized, supporting = source_partition
+        topic = QUESTION_REQUEST.sub(' ', source)
+        if months := TOPIC_MONTH.findall(topic):
+            topic = ' '.join((TOPIC_MONTH.sub(' ', topic), *months))
+        topic = ' '.join(topic.split()).strip(' ?？.!·,~-')
+        query = {'q': topic[:200], 'keywords': normalized[:3]}
+        named = {word for _, word, is_named in source_nouns if is_named}
+        people = [name for name in people if name in normalized and name not in QUESTION_PLACES
+                  and (name in named or name in named_members or name in TITLE_REQUIRED_PEOPLE)]
     required = normalized
     required_keys = {word.casefold() for word in required}
     required_keys.update(part.casefold() for word in required for alias in QUERY_COMPOUND_ALIASES.get(word, ())
                          for part in alias.split())
     return {
+        **query,
         'required_terms': required,
         'supporting_terms': list(dict.fromkeys(word for word in supporting if word.casefold() not in required_keys
                                                and required_keys.isdisjoint(word.casefold().split()))),
@@ -1483,7 +1577,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
         raise LLMError('질문의 검색 주제를 추출하지 못했습니다. 수동 검색을 이용하세요.')
     question = standardize_question(ask)
     keep_month = question_topic_month(ask)
-    source = ' '.join(without_question_dates(question, keep_month=keep_month).split()).strip(' ·,~-')
+    source = PLACE_TOPIC.sub(r'\1 \2', without_question_dates(question, keep_month=keep_month))
+    source = ' '.join(source.split()).strip(' ·,~-')
     # 의역은 주제 임베딩과 순위에만 사용한다. 원문에 같은 표현이 있으면 기존 필수어 판정을 유지한다.
     inferred_support = ('하락',) if ('하락' in TOPIC_WORD.findall(source)
                                     and not re.search(r'(?<!\w)하락', ask)) else ()
@@ -1605,6 +1700,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     else:
         result.update(question_term_partition(raw, interpreted, source, frequencies=frequencies,
                                               inferred_support=inferred_support))
+        if not result['required_terms'] and not result['keywords']:
+            raise LLMError('질문의 검색 주제를 추출하지 못했습니다. 수동 검색을 이용하세요.')
         required = result['required_terms']
         required_by_key = {word.casefold(): word for word in required}
         keywords = [required_by_key[word.casefold()] for word in required_keyword_terms(result, result['supporting_terms'])
@@ -3905,6 +4002,7 @@ CORE_KEYWORD_ALIASES = {
     '꽃값': ('꽃 값', '꽃가격', '꽃 가격'),
     '카카오': ENTITY_ALIASES['카카오톡'], '카카오톡': ('카카오',),
     '배달앱': ('배달 앱', '배달'), '의대': ('의과대학', '의과 대학'),
+    '공연': ('해외공연', '해외 공연', '국내공연', '국내 공연'),
 }
 COMPANY_ALIASES = {
     '한국전력': '한전', '현대자동차': '현대차', '삼성전자': '삼전', 'SK텔레콤': 'SKT',
@@ -4003,6 +4101,11 @@ def selected_core_terms(params: dict, legacy: dict, people: set) -> dict[str, tu
         if required:
             terms = {word: (legacy[word][0] if word in legacy else term_title_pattern(word, person=word in people),
                             word in people) for word in required}
+            for word in terms.keys() & (QUESTION_PLACES | set(PLACE_TOPIC_WORDS)):
+                aliases = place_topic_aliases(word, terms)
+                if aliases:
+                    pattern, title_required = terms[word]
+                    terms[word] = (f'{pattern}|{title_entity_pattern(aliases, ignore_spacing=True)}', title_required)
     if '먹통' in terms and len(terms) == 2:
         # 다른 장애 기사에서 과거 사례로 언급된 서비스는 이번 장애의 핵심 기사에서 제외한다.
         subject, = terms.keys() - {'먹통'}
@@ -4055,6 +4158,10 @@ def term_title_pattern(word: str, *, person: bool = False) -> str:
 def supporting_title_pattern(word: str) -> str:
     if TOPIC_MONTH.fullmatch(word):
         return term_title_pattern(word)
+    if word in ('유행', '인기'):
+        return r'유행|트렌드|인기(?!척)|열풍|품절|화제|붐(?:이|은|을|[ .,!?]|$)'
+    if word in ('해외', '국내'):
+        return title_entity_pattern((word, word + '공연'), ignore_spacing=True)
     return title_entity_pattern(core_keyword_forms(word), ignore_spacing=True)
 
 
@@ -4064,6 +4171,14 @@ def article_term_check(word: str, pattern: str, title_required: bool) -> tuple[s
     return ('''(a.title ~* %s OR EXISTS (
         SELECT 1 FROM article_keywords k WHERE k.article_id=a.id AND k.keyword=ANY(%s::text[]) OFFSET 0
     ))''', (pattern, core_keyword_forms(word)))
+
+
+def place_topic_aliases(word: str, terms: dict) -> tuple[str, ...]:
+    if word in QUESTION_PLACES:
+        return tuple(word + topic for topic in PLACE_TOPIC_WORDS if topic in terms)
+    if word in PLACE_TOPIC_WORDS:
+        return tuple(place + word for place in terms if place in QUESTION_PLACES)
+    return ()
 
 
 def title_scan_check(word: str, pattern: str, *, aliases=None) -> tuple[str, tuple]:
@@ -4207,7 +4322,8 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
     # 제목은 진입 키워드 하나로 조회하고 나머지 공백 무시 비교는 후보 기사에만 적용한다.
     anchor, (anchor_pattern, title_required) = min(
         terms.items(), key=lambda item: (item[0] == '실적', not item[1][1], item[0] not in params['keywords']))
-    title_scan, title_scan_values = title_scan_check(anchor, anchor_pattern)
+    aliases = place_topic_aliases(anchor, terms) if params.get('required_terms') else ()
+    title_scan, title_scan_values = title_scan_check(anchor, anchor_pattern, aliases=(anchor, *aliases) if aliases else None)
     source_scope, source_scope_values = article_filter(params, correlated_publisher=True, dedupe=False)
     if len(terms) == 1:
         # 제목과 키워드의 일치 여부는 각 조회에서 이미 확인하므로 합친 뒤 다시 검사하지 않는다.
@@ -5701,6 +5817,7 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
     start = perf_counter()
     metadata = {}
     conversion_ms = 0.0
+    trend_latest = False
     if isinstance(params, dict) and "ask" in params:
         params = dict(params)
         ask = params.pop("ask")
@@ -5716,6 +5833,9 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
                               **{k: params.get(k) or conversion.get(k) for k in ('date_from', 'date_to')})
                 params.pop("mode", None)
                 metadata["conversion"] = conversion
+                trend_latest = sort != 'similarity' and is_open_year_trend(ask)
+                if trend_latest:
+                    sort = 'latest'
             except LLMError as exc:
                 if fallback['mode'] == 'empty':
                     raise QuestionConversionError(f'질문을 해석하지 못했습니다. {exc}') from None
@@ -5847,6 +5967,10 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
         raise SearchError("검색 실패: 로컬 모델 캐시·CUDA·DB 연결·읽기 권한을 확인하세요.") from None
     if stats_mode == 'deferred':
         result.pop('stats', None)
+    if trend_latest and not timeline:
+        for field in ('events', 'related_events'):
+            if result.get(field):
+                result[field] = sorted(result[field], key=lambda event: event['latest_match'], reverse=True)
     return _json_values({"params": params, **result, "elapsed_ms": round((perf_counter()-start)*1000, 1),
                          "read_only": True, **metadata})
 

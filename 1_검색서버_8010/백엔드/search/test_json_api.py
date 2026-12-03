@@ -13,6 +13,7 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 from urllib.error import URLError
+from urllib.parse import urlencode
 
 import pytest
 
@@ -673,6 +674,44 @@ def readonly_search_connection(monkeypatch):
     monkeypatch.setattr(engine, 'with_article_duplicates', lambda _, params, **__: params)
     monkeypatch.setattr(engine, 'query_embedding', lambda _: 'vector')
     return connection
+
+
+@pytest.mark.parametrize(('filters', 'period', 'sort'), [
+    ({}, (None, None), 'latest'),
+    ({'date_from': '2025-01-01'}, ('2025-01-01', None), 'latest'),
+    ({'date_from': '2025-01-01', 'date_to': '2025-12-31'}, ('2025-01-01', '2025-12-31'), 'latest'),
+    ({'sort': 'similarity'}, (None, None), 'similarity'),
+])
+def test_trend_ask_uses_core_terms_and_respects_detail_filters(
+        monkeypatch, readonly_search_connection, filters, period, sort):
+    monkeypatch.setattr(engine, 'list_publishers', lambda: [])
+    monkeypatch.setattr(engine, '_ask_cache', engine.OrderedDict())
+    raw = {'q': '트렌드', 'keywords': ['트렌드'], 'required_terms': ['트렌드'], 'supporting_terms': [],
+           'date_from': '2026-01-01', 'date_to': '2026-12-03'}
+    chat = Mock(return_value=(raw, 1))
+    monkeypatch.setattr(engine, 'chat_json', chat)
+    postprocess = engine.postprocess_question
+    monkeypatch.setattr(engine, 'postprocess_question', lambda raw: postprocess(raw, lambda words: dict.fromkeys(words, 1)))
+
+    def snapshot(conn, params, vector, **options):
+        assert conn is readonly_search_connection
+        assert (params['date_from'], params['date_to']) == period
+        assert options['sort'] == sort
+        terms = engine.core_terms(params)
+        assert list(terms) == ['일본', '여행']
+        sql, values = engine.core_article_query(params, vector, terms)
+        assert ('published_date >= %s::date' in sql) == bool(period[0])
+        assert ('published_date <= %s::date' in sql) == bool(period[1])
+        assert all(value in values for value in period if value)
+        return {**engine.empty_search_result('정상 처리'), 'events': [
+            {'latest_match': '2025-06-01'}, {'latest_match': '2025-12-01'},
+        ]}
+
+    monkeypatch.setattr(engine, 'search_snapshot_results', snapshot)
+    result, status = app.handle_query(urlencode({'ask': '올해 일본여행 트렌드는 뭐야?', **filters}), as_json=True)
+    assert status == 200 and result['term_partition']['required_terms'] == ['일본', '여행']
+    assert result['events'][0]['latest_match'] == ('2025-12-01' if sort == 'latest' else '2025-06-01')
+    chat.assert_called_once()
 
 
 def test_resolved_search_removes_stale_company_person_name(client, monkeypatch, readonly_search_connection):

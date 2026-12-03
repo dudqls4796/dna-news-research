@@ -206,6 +206,89 @@ def convert_with_model(monkeypatch):
     return convert
 
 
+@pytest.mark.parametrize(('question', 'model_terms', 'required', 'supporting', 'topic'), [
+    ('올해 일본여행 트렌드는 뭐야?', ['트렌드'], ['일본', '여행'], [], '일본 여행 트렌드는'),
+    ('일본 여행 수요', ['여행'], ['일본', '여행'], ['수요'], '일본 여행 수요'),
+    ('요즘 일본 여행 많이 가?', ['여행'], ['일본', '여행'], [], '일본 여행'),
+    ('K팝 해외 공연', ['K팝', '해외공연'], ['K팝', '공연'], ['해외'], 'K팝 해외 공연'),
+    ('올해 유행한 음식 뭐야?', ['음식'], ['음식'], ['유행'], '유행한 음식'),
+    ('아파트 층간소음 분쟁', ['아파트', '층간소음', '분쟁'], ['층간소음'], ['아파트', '분쟁'], '아파트 층간소음 분쟁'),
+    ('중국여행 동향', ['동향'], ['중국', '여행'], [], '중국 여행 동향'),
+    ('서울 미세먼지 현황', ['현황'], ['서울', '미세먼지'], [], '서울 미세먼지 현황'),
+    ('캠핑 용품', ['캠핑용품'], ['캠핑', '용품'], [], '캠핑 용품'),
+])
+def test_natural_question_repairs_model_terms(convert_with_model, question, model_terms, required, supporting, topic):
+    result = convert_with_model(question, q=' '.join(model_terms), keywords=model_terms,
+                                required_terms=model_terms, supporting_terms=[],
+                                date_from='2026-01-01', date_to='2026-12-03', today=date(2026, 12, 3))
+    assert result['keywords'] == result['required_terms'] == required
+    assert result['supporting_terms'] == supporting and not result['person_names']
+    assert (result['q'], result['date_from'], result['date_to']) == (topic, None, None)
+    assert list(engine.core_terms(result)) == required
+
+
+@pytest.mark.parametrize(('question', 'required', 'supporting'), [
+    ('의대 증원 갈등', ['의대', '증원'], ['갈등']),
+    ('손흥민 이적', ['손흥민', '이적'], []),
+    ('김장 비용', ['김장'], ['비용']),
+    ('최저임금 인상', ['최저임금', '인상'], []),
+    ('삼성전자 주가', ['삼성전자', '주가'], []),
+    ('크리스마스 송년회', ['크리스마스', '송년회'], []),
+    ('올겨울 독감 유행', ['올겨울', '독감', '유행'], []),
+])
+def test_ordinary_natural_question_keeps_core_topics(convert_with_model, question, required, supporting):
+    words = question.split()
+    result = convert_with_model(question, keywords=words, required_terms=words, supporting_terms=[])
+    assert set(engine.core_terms(result)) == set(result['required_terms']) == set(required)
+    assert result['supporting_terms'] == supporting
+
+
+@pytest.mark.parametrize(('question', 'expected'), [
+    ('올해 일본 여행 트렌드는 뭐야?', (None, None)),
+    ('금년 인기였던 음식', (None, None)),
+    ('올해 일본 여행 사고 발표 동향', ('2026-01-01', '2026-12-03')),
+    ('올해 인기 음식 기사는 몇 건?', ('2026-01-01', '2026-12-03')),
+    ('올해 상반기 일본 여행 동향', ('2026-01-01', '2026-06-30')),
+    ('올해만 일본 여행 동향', ('2026-01-01', '2026-12-03')),
+    ('2026년 10월 일본 여행 동향', ('2026-10-01', '2026-10-31')),
+    ('올해 삼성전자 주가 어땠어?', ('2026-01-01', '2026-12-03')),
+    ('올해 독감 유행', ('2026-01-01', '2026-12-03')),
+])
+def test_year_trend_preserves_explicit_date_and_event_scope(question, expected):
+    result = engine.ground_question_filters({'q': question, 'keywords': [],
+                                             'date_from': '2026-01-01', 'date_to': '2026-12-03'},
+                                            question, date(2026, 12, 3))
+    assert (result['date_from'], result['date_to']) == expected
+
+
+def test_japan_demand_cache_and_cold_conversion_agree(convert_with_model, monkeypatch):
+    question = '일본 여행 수요'
+    first = convert_with_model(question, q='수요', keywords=['여행', '수요'],
+                               required_terms=['여행', '수요'], supporting_terms=[])
+    chat = Mock(side_effect=AssertionError('질문 해석 캐시 미사용'))
+    monkeypatch.setattr(engine, 'chat_json', chat)
+    cached = engine.convert_question(question, TODAY)
+    chat.assert_not_called()
+    assert cached == {**first, 'cached': True}
+
+    engine._ask_cache.clear()
+    second = convert_with_model(question, q='여행', keywords=['여행'], required_terms=['여행'], supporting_terms=['일본'])
+    assert second == first
+
+
+def test_article_titles_match_spacing_variants_and_food_trend_context(convert_with_model):
+    travel = convert_with_model('일본여행 트렌드', keywords=['트렌드'], required_terms=['트렌드'], supporting_terms=[])
+    travel_terms = engine.core_terms(travel)
+    for title in ('일본여행 늘었다', '일본 여행 늘었다'):
+        assert engine.article_match_reason({'title': title}, travel_terms, [])['title'] == ['일본', '여행']
+    assert engine.article_match_reason({'title': '중국 여행 증가'}, travel_terms, [])['title'] == ['여행']
+
+    food = convert_with_model('올해 유행한 음식 뭐야?', keywords=['음식'], required_terms=['음식'], supporting_terms=[])
+    food_terms = engine.core_terms(food)
+    assert engine.article_match_reason({'title': '한정판 음식에 품절 열풍'}, food_terms, ['유행'])['title'] == ['음식', '유행']
+    assert engine.article_match_reason({'title': '몸을 생각하는 음식 칼럼'}, food_terms, ['유행'])['title'] == ['음식']
+
+
 @pytest.mark.parametrize(('ask', 'counts', 'model_term', 'model_support', 'required', 'supporting'), [
     ('테슬라 한국', {'테슬라': 1775, '한국': 50001}, '한국', ['테슬라'], '테슬라', '한국'),
     ('선거 FIFA', {'선거': 32494, 'FIFA': 2358}, '선거', ['FIFA'], 'FIFA', '선거'),
