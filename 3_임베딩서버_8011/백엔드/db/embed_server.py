@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import threading
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -20,6 +21,12 @@ TOKEN_HEADER = "X-Embed-Trigger"  # 우발적 호출 방지용 고정 헤더(비
 lock = threading.Lock()
 
 
+def log(message: str) -> None:
+    timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    for line in message.splitlines():
+        print(f"{timestamp} [embed_server] {line}", flush=True)
+
+
 def notify_search_warmup() -> None:
     try:
         url = os.environ.get("SEARCH_WARMUP_URL", "http://127.0.0.1:8010/api/warmup")
@@ -28,7 +35,7 @@ def notify_search_warmup() -> None:
                 raise ValueError(f"HTTP {response.status}")
     except Exception as exc:
         # Do not log exception details, which may include credentials.
-        print(f"[embed_server] Search warmup request failed ({type(exc).__name__})", flush=True)
+        log(f"Search warmup request failed ({type(exc).__name__})")
 
 
 def run_embed() -> tuple[int, dict]:
@@ -42,12 +49,12 @@ def run_embed() -> tuple[int, dict]:
                 )
                 lines = [line for line in proc.stdout.splitlines() if line.strip()]
                 result[stage] = lines[-1] if lines else "출력 없음"
-                print(f"[embed_server] {stage}: {result[stage]} (returncode={proc.returncode})", flush=True)
+                log(f"{stage}: {result[stage]} (returncode={proc.returncode})")
                 if proc.returncode != 0:
                     break
             except (OSError, subprocess.SubprocessError) as exc:
                 result[stage] = f"실행 실패: {exc}"
-                print(f"[embed_server] {stage}: {result[stage]}", flush=True)
+                log(f"{stage}: {result[stage]}")
                 break
             if stage == "result":
                 match = re.fullmatch(r"읽음=\d+ 제목없음=\d+ 신규임베딩=(\d+)", result[stage])
@@ -61,7 +68,7 @@ def run_embed() -> tuple[int, dict]:
                 result["ok"] = True
                 notify_search_warmup()
         if result["group"] == "skipped":
-            print(f"[embed_server] group: skipped{'; ' + result['error'] if 'error' in result else ''}", flush=True)
+            log(f"group: skipped{'; ' + result['error'] if 'error' in result else ''}")
         return (200 if result["ok"] else 500), result
 
 
@@ -79,7 +86,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def log_message(self, fmt, *args):
-        print(f"[embed_server] {self.address_string()} {fmt % args}", flush=True)
+        log(f"{self.address_string()} {fmt % args}")
 
 
 def self_test():
@@ -126,5 +133,11 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         self_test()
     else:
-        print(f"[embed_server] 대기 중: 127.0.0.1:{PORT}/embed", flush=True)
-        ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+        with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
+            log(f"대기 중: 127.0.0.1:{PORT}/embed")
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                log("서버 종료")

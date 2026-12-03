@@ -163,7 +163,14 @@ async function main() {
   assert.strictEqual(nodeOf('DB 저장').parameters.query, source('db_insert.sql'));
   assert.deepStrictEqual(workflow.connections['다음 검색 쪽 여부'].main.map(branch => branch[0].node), ['검색 요청 만들기', '원문 대상 만들기']);
   assert.strictEqual(workflow.connections['DB 저장'].main[0][0].node, '임베딩 요청');
-  assert.deepStrictEqual(['CSV 저장', '임베딩 요청'].map(name => workflow.connections[name].main[0][0].index), [0, 1]);
+  assert.deepStrictEqual(['CSV 저장', '임베딩 요청'].map(name => workflow.connections[name].main[0][0]), [
+    { node: '저장 분기 완료', type: 'main', index: 0 }, { node: '저장 분기 완료', type: 'main', index: 1 },
+  ]);
+  assert.strictEqual(workflow.connections['저장 분기 완료'].main[0][0].node, '수집 요약');
+  assert.strictEqual(workflow.connections['수집 요약'].main[0][0].node, '임베딩 실패 확인');
+  assert.strictEqual(workflow.settings.saveDataErrorExecution, 'all');
+  assert.strictEqual(nodeOf('임베딩 요청').onError, 'continueRegularOutput');
+  assert.deepStrictEqual(nodeOf('임베딩 요청').parameters.options.response.response, { fullResponse: true, neverError: true });
   const requestNode = workflow.nodes.find(n => n.id === 'n2');
   const initial = () => runCode(requestNode.parameters.jsCode, [{ json: {} }]);
   const window = (await initial())[0].json.window;
@@ -188,11 +195,35 @@ async function main() {
   const runWithSmallerCap = (name, items, extra) => runCode(nodeOf(name).parameters.jsCode.replace(
     'const SEARCH_API_CALL_CAP = 1000;', `const SEARCH_API_CALL_CAP = ${keywords.length + 3};`), items, extra);
   await checkCallCap(runNode, runWithSmallerCap, window, groups, keywords);
-  const summaryNode = workflow.nodes.find(n => n.id === 'n16');
-  const summary = await runCode(summaryNode.parameters.jsCode, [], {
-    $: () => ({ first: () => ({ json: { window_id: window.window_id, stats } }) }),
+  const summarize = response => runNode('수집 요약', [], {
+    $: name => {
+      assert.ok(['원문 대상 만들기', '임베딩 요청'].includes(name));
+      return { first: () => ({ json: name === '임베딩 요청' ? response : { window_id: window.window_id, stats } }) };
+    },
   });
-  assert.deepStrictEqual(plain(summary[0].json.stats), plain(stats));
+  const summary = await summarize({ statusCode: 200, body: { ok: true, group: 'skipped' } });
+  assert.deepStrictEqual(plain(summary[0].json), { status: 'finished', window_id: window.window_id, stats: plain(stats) });
+  assert.strictEqual(await runNode('임베딩 실패 확인', summary), summary);
+
+  const embeddingFailures = [
+    [{ error: 'connect ECONNREFUSED' }, 'connect ECONNREFUSED'],
+    [{ error: { code: 'ETIMEDOUT' } }, 'ETIMEDOUT'],
+    [{ error: { message: 'socket hang up', code: 'ECONNRESET' } }, 'socket hang up'],
+    [{ statusCode: 500, body: { ok: false, result: '신규임베딩=5', group: '묶음 실패' } }, 'HTTP 500 / 묶음 실패'],
+    [{ statusCode: 503, statusMessage: 'Service Unavailable', body: '<html>' }, 'HTTP 503 / Service Unavailable'],
+    [{ statusCode: 200, body: { ok: false, result: '모델 준비 실패', group: 'skipped' } }, '모델 준비 실패'],
+    [{ statusCode: 200, body: { ok: false, error: '출력 파싱 실패' } }, '출력 파싱 실패'],
+    [{ statusCode: 200, body: {} }, '응답에 ok=true가 없습니다.'],
+    [{}, '응답에 HTTP 상태 코드가 없습니다.'],
+  ];
+  for (const [response, reason] of embeddingFailures) {
+    const failed = await summarize(response);
+    const message = '임베딩 실패: ' + reason;
+    assert.deepStrictEqual(plain(failed[0].json), {
+      status: 'failed', window_id: window.window_id, stats: plain(stats), embedding_error: message,
+    });
+    await assert.rejects(runNode('임베딩 실패 확인', failed), { message });
+  }
   const prepare = pages => run('prepare_articles.js', [{ json: { window, pages } }]);
   assert.strictEqual(publishers.publisherOf('https://sports.donga.com/article'), '스포츠동아');
   assert.strictEqual(publishers.publisherOf('https://www.sports.donga.com/article'), '스포츠동아');

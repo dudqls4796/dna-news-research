@@ -3,7 +3,8 @@
   "settings": {
     "executionOrder": "v1",
     "timezone": "Asia/Seoul",
-    "executionTimeout": 3300
+    "executionTimeout": 3300,
+    "saveDataErrorExecution": "all"
   },
   "nodes": [
     {
@@ -242,7 +243,7 @@
         180
       ],
       "alwaysOutputData": true,
-      "notes": "서버가 꺼져 있어도 수집은 성공으로 끝나고, 다음 호출 때 밀린 기사까지 임베딩한다.",
+      "notes": "응답 상태와 연결 오류를 수집 요약에 전달한다. 다음 호출은 밀린 기사도 임베딩한다.",
       "notesInFlow": true,
       "parameters": {
         "method": "POST",
@@ -257,7 +258,13 @@
           ]
         },
         "options": {
-          "timeout": 3600000
+          "timeout": 3600000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
         }
       },
       "onError": "continueRegularOutput"
@@ -285,7 +292,20 @@
         0
       ],
       "parameters": {
-        "jsCode": "const { window_id, stats } = $('원문 대상 만들기').first(0, 0).json;\nreturn [{ json: { status: 'finished', window_id, stats } }];"
+        "jsCode": "const { window_id, stats } = $('원문 대상 만들기').first(0, 0).json;\nconst { statusCode, statusMessage, body, error } = $('임베딩 요청').first()?.json ?? {};\nconst detail = body?.error || (body?.group && body.group !== 'skipped' ? body.group : body?.result);\nlet reason;\nif (error) {\n  reason = typeof error === 'string' ? error : error.message || error.code || '요청 오류';\n} else if (!Number.isInteger(statusCode)) {\n  reason = '응답에 HTTP 상태 코드가 없습니다.';\n} else if (statusCode < 200 || statusCode >= 300) {\n  reason = ['HTTP ' + statusCode, detail || statusMessage].filter(Boolean).join(' / ');\n} else if (body?.ok !== true) {\n  reason = detail || '응답에 ok=true가 없습니다.';\n}\nconst summary = { status: reason ? 'failed' : 'finished', window_id, stats };\nif (reason) summary.embedding_error = '임베딩 실패: ' + reason;\nreturn [{ json: summary }];"
+      }
+    },
+    {
+      "id": "n17",
+      "name": "임베딩 실패 확인",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { embedding_error } = $input.first().json;\nif (embedding_error) throw new Error(embedding_error);\nreturn $input.all();"
       }
     }
   ],
@@ -446,6 +466,17 @@
         [
           {
             "node": "수집 요약",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "수집 요약": {
+      "main": [
+        [
+          {
+            "node": "임베딩 실패 확인",
             "type": "main",
             "index": 0
           }

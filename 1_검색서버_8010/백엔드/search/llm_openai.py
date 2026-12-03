@@ -16,6 +16,7 @@ from dotenv import dotenv_values
 LLM_TIMEOUT = 60
 _ENV_FILE = Path(__file__).resolve().parents[1] / '.env'
 _SETTING_NAMES = ('OPENAI_API_KEY', 'OPENAI_MODEL')
+_OPTIONAL_SETTING_NAMES = ('OPENAI_REASONING_EFFORT',)
 _lock = Lock()
 _RESPONSE_ERROR = 'OpenAI 응답을 처리하지 못했습니다. 잠시 후 다시 시도하세요.'
 
@@ -34,12 +35,13 @@ class LLMConfigurationError(LLMError):
 
 def _settings() -> dict[str, str]:
     file_values = {}
-    if any(name not in os.environ for name in _SETTING_NAMES):
+    names = _SETTING_NAMES + _OPTIONAL_SETTING_NAMES
+    if any(name not in os.environ for name in names):
         try:
             file_values = dotenv_values(_ENV_FILE, encoding='utf-8-sig', interpolate=False)
         except (OSError, UnicodeError):
             pass
-    return {name: os.environ.get(name, file_values.get(name) or '').strip() for name in _SETTING_NAMES}
+    return {name: os.environ.get(name, file_values.get(name) or '').strip() for name in names}
 
 
 def llm_model() -> str | None:
@@ -82,6 +84,8 @@ def chat_message(messages: list[dict], *, schema: dict, tools: list[dict] | None
             'name': 'search_result', 'strict': True, 'schema': schema,
         }},
     }
+    if settings['OPENAI_REASONING_EFFORT'] in ('low', 'medium', 'high', 'xhigh', 'max'):
+        payload['reasoning_effort'] = settings['OPENAI_REASONING_EFFORT']
     if tools:
         payload.update(tools=tools, parallel_tool_calls=False)
     request = Request('https://api.openai.com/v1/chat/completions',
