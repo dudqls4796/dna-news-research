@@ -366,6 +366,44 @@ def test_report_ignores_blank_search_criteria(client, report_request):
     search.assert_called_once_with({'keywords': '삼성전자', 'q': '삼성전자 주가'}, timeline=True, cover_months=True)
 
 
+def test_stats_monthly_issues_match_report_representatives_without_openai(client, monkeypatch, report_request):
+    body, search = report_request
+    body['outline'] = ['월별 보도 추이']
+    stats = search.return_value['stats']
+    stats['monthly'] += [{'month': '2026-11', 'count': 1, 'top_keywords': []},
+                         {'month': '2026-12', 'count': 0, 'top_keywords': []}]
+    chat = Mock(side_effect=AssertionError('월별 주요 이슈에 OpenAI를 호출하지 않는다'))
+    monkeypatch.setattr(llm_openai, 'chat_json', chat)
+    monkeypatch.setattr(engine, 'chat_json', chat)
+
+    response = client.get('/api/stats', params={**body['criteria'], 'monthly_issues': 1})
+    report_response = client.post('/api/report', json=body)
+    assert response.status_code == report_response.status_code == 200
+    data = response.json()
+    months = data['stats']['monthly']
+    report_months = report_response.json()['sections'][0]['months']
+    assert [{key: row[key] for key in ('month', 'count', 'representative')} for row in months] == report_months
+    assert [row['representative'] for row in months[1:]] == [None, None]
+    representative = months[0]['representative']
+    assert (representative['publisher_count'], representative['article_count']) == (2, 2)
+    assert representative['article']['url'] == 'https://example.com/5'
+    assert months[0]['top_keywords'] == stats['monthly'][0]['top_keywords']
+    assert 'representative' not in stats['monthly'][0]
+    assert 'events' not in data and 'content' not in representative['article']
+    assert data['timings']['monthly_issues_ms'] >= 0
+    assert search.call_count == 2
+    assert search.call_args_list[0] == search.call_args_list[1]
+    chat.assert_not_called()
+
+
+def test_stats_monthly_issues_require_resolved_question_without_calling_search(client, monkeypatch):
+    search = Mock()
+    monkeypatch.setattr(app, 'search', search)
+    response = client.get('/api/stats', params={'ask': '삼성전자 주가', 'monthly_issues': 1})
+    assert response.status_code == 400
+    search.assert_not_called()
+
+
 def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_sentences(client, monkeypatch, report_request):
     body, _ = report_request
     body['outline'] = ['개요', '기사 간 차이', '후속 취재 아이디어', '주요 사건 타임라인']

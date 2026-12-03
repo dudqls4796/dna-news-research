@@ -20,6 +20,7 @@ const errorText = 'text-sm text-[#b3261e]'
 const scopeEmpty = '해당 언론사·기간 기사가 DB에 없습니다.'
 const flowLabels = { AI: 'AI 흐름 요약', 규칙: '제목 기반 흐름', 제목: '대표 제목' }
 const number = value => value.toLocaleString('ko-KR')
+const sameReportCountNote = '(동일 보도 포함)'
 const editableConditions = criteria => Object.fromEntries(Object.keys(emptyConditions).map(key => [key, criteria[key] || '']))
 const loginIdPattern = /^[A-Za-z0-9_]{4,20}$/
 const favoriteBatchSize = 500
@@ -206,7 +207,7 @@ function Timeline({ data, notice, hasRelatedOnly, error, onRetry, actions }) {
   </div></section>
 }
 
-function Trend({ stats, selectedMonth, onSelectMonth, onClear }) {
+export function Trend({ stats, selectedMonth, onSelectMonth, onClear }) {
   const { monthly } = stats
   const chartRef = useRef(null)
   const [selectedYear, setSelectedYear] = useState('전체')
@@ -239,7 +240,7 @@ function Trend({ stats, selectedMonth, onSelectMonth, onClear }) {
         <select aria-label="연도" value={activeYear} onChange={event => setSelectedYear(event.target.value)}
           className="rounded-md border border-[#ddd] bg-white px-2.5 py-1 text-xs text-[#555]">{['전체', ...years].map(year => <option key={year} value={year}>{year}</option>)}</select></div>
       {monthly.length === 0 ? <p className={`${muted} mt-4`}>집계할 기사가 없습니다.</p> : <>
-        <p className="chart-instruction">막대를 선택하면 아래 관련 기사에 해당 월의 기사가 표시됩니다.</p>
+        <p className="chart-instruction">막대를 선택하면 아래 관련 기사에 해당 월의 기사가 표시됩니다. <small className="trend-count-note">{sameReportCountNote}</small></p>
         <div className="mt-4 flex min-w-0 items-center gap-2">
           <button type="button" className={`${small} shrink-0`} aria-label="이전 달" disabled={scrollEnds.start} onClick={() => chartRef.current?.scrollBy({ left: -240, behavior: 'smooth' })}>‹</button>
           <div ref={chartRef} onScroll={updateScrollEnds} tabIndex={0} className="min-w-0 flex-1 overflow-x-auto" role="group" aria-label="월별 기사 수 막대 그래프">
@@ -247,10 +248,13 @@ function Trend({ stats, selectedMonth, onSelectMonth, onClear }) {
               const selected = selectedMonth === month
               const boundary = index === 0 || month.slice(0, 4) !== visibleMonths[index - 1].month.slice(0, 4)
               const Bar = count > 0 ? 'button' : 'div'
-              const control = count > 0 ? { type: 'button', 'aria-label': `${monthLabel(month)} 기사 ${number(count)}건 보기`, 'aria-pressed': selected, onClick: () => onSelectMonth(month, count) } : {}
+              const label = `${monthLabel(month)} 기사 ${number(count)}건 ${sameReportCountNote}`
+              const control = count > 0
+                ? { type: 'button', 'aria-label': `${label} 보기`, 'aria-pressed': selected, onClick: () => onSelectMonth(month, count) }
+                : { role: 'img', 'aria-label': label }
               return <div key={month} style={{ width: `max(40px, ${100 / Math.min(12, visibleMonths.length)}%)` }} className={`shrink-0 ${boundary ? 'border-l border-[#ddd]' : ''}`}>
                 <div className="h-5 pl-1 text-[11px] font-bold text-[#999]" aria-hidden="true">{boundary ? month.slice(0, 4) : ''}</div>
-                <Bar {...control} className={`chart-month flex w-full flex-col items-center text-[#888] ${selected ? 'is-selected' : ''}`}>
+                <Bar {...control} title={label} className={`chart-month flex w-full flex-col items-center text-[#888] ${selected ? 'is-selected' : ''}`}>
                   <span className="flex h-[180px] w-full flex-col items-center justify-end gap-1 text-[11px] sm:h-[260px] lg:text-xs">
                     <span>{number(count)}</span>
                     <span aria-hidden="true" className={`bar w-3/5 ${count === peak ? 'highlight' : ''}`} style={{ height: `${count / peak * 85}%` }} />
@@ -262,10 +266,16 @@ function Trend({ stats, selectedMonth, onSelectMonth, onClear }) {
           <button type="button" className={`${small} shrink-0`} aria-label="다음 달" disabled={scrollEnds.end} onClick={() => chartRef.current?.scrollBy({ left: 240, behavior: 'smooth' })}>›</button>
         </div>
         {selectedMonth && <div className="month-results !mt-6" aria-live="polite"><div className="month-results-heading"><b>{monthLabel(selectedMonth)} 선택됨</b><button type="button" onClick={onClear}>선택 해제 ×</button></div><p>아래 관련 기사에 이 달의 기사가 표시됩니다.</p></div>}
-        <details className="chart-details"><summary>월별 기사 수와 주요 키워드 <span className="details-indicator" aria-hidden="true" /></summary><div className="table-wrap"><table><thead><tr><th>월</th><th>기사 수</th><th>주요 키워드</th></tr></thead>
-          <tbody>{visibleMonths.map(({ month, count, top_keywords: keywords }) => <tr key={month}><td>{month}</td><td>{number(count)}건</td>
-            <td>{(keywords || []).map(word => `${word.keyword} (${number(word.mention_sum)}${word.lift == null ? '' : `, ×${word.lift.toFixed(1)}`})`).join(' · ') || '—'}</td></tr>)}</tbody></table></div>
-          <p className={`${muted} mt-2`}>괄호는 월별 언급 수와 평소 대비 배수입니다.</p></details>
+        <details className="chart-details"><summary>월별 기사 수와 주요 이슈 <span className="details-indicator" aria-hidden="true" /></summary>
+          <div className="table-wrap"><table><thead><tr><th>월</th><th>기사 수 <small className="trend-count-note">{sameReportCountNote}</small></th><th>주요 이슈</th></tr></thead>
+            <tbody>{visibleMonths.map(({ month, count, representative }) => <tr key={month}>
+              <td className="whitespace-nowrap">{month}</td><td className="whitespace-nowrap">{number(count)}건</td>
+              <td>{representative ? <>
+                <ArticleLink article={representative.article} />{' '}
+                <small className="trend-count-note">언론사 {number(representative.publisher_count)}곳 · {number(representative.article_count)}건</small>
+              </> : '—'}</td>
+            </tr>)}</tbody></table></div>
+          <p className={`${muted} mt-2`}>그달 보도 언론사가 가장 많은 사건입니다.</p></details>
       </>}
     </div>
   </div></section>
@@ -330,7 +340,7 @@ function splitSearchCandidates(result, question) {
     .map(value => value.trim()).filter(value => value && value.toLocaleLowerCase() !== original.toLocaleLowerCase()))].slice(0, 4)
 }
 
-function ArticleResults({ result, question, filters, sort, onDisplayChange, actions, absenceNotice, monthView, onSearch }) {
+export function ArticleResults({ result, question, filters, sort, onDisplayChange, actions, absenceNotice, monthView, onSearch }) {
   const [note, setNote] = useState('')
   const [shareUrl, setShareUrl] = useState('')
   const [relatedOpen, setRelatedOpen] = useState(false)
@@ -403,7 +413,7 @@ function ArticleResults({ result, question, filters, sort, onDisplayChange, acti
 
   return <section id="articles" className="section"><div className="section-inner rounded-[14px] bg-white p-8">
     <div className="section-heading flex flex-wrap items-end justify-between gap-4"><div>
-      <h2 id="article-list-heading" tabIndex={-1}>{monthView ? <>{monthLabel(monthView.month)} 기사 <span>{number(monthView.count)}</span></> : <>관련 기사 <span>{number(visibleArticles.length)}</span></>}</h2>
+      <h2 id="article-list-heading" tabIndex={-1}>{monthView ? <>{monthLabel(monthView.month)} 기사 <span>{number(monthView.count)}</span> <small className="trend-count-note">{sameReportCountNote}</small></> : <>관련 기사 <span>{number(visibleArticles.length)}</span></>}</h2>
       {monthView && <p className="month-filter-label">그래프에서 선택한 달의 기사입니다. <button type="button" className="underline" onClick={monthView.onClear}>전체 기간 보기</button></p>}
       <p>관련도는 기사 제목과 검색 주제의 유사도 또는 제목·키워드 일치를 반영한 참고값입니다.</p></div>
       <div className="actions flex flex-wrap gap-1.5">
@@ -642,6 +652,8 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
   const statsResponse = stats && stats.result === result && stats.retry === statsRetry ? stats : null
   const trendStats = result?.stats || statsResponse?.data
   const effective = result ? resolvedCriteria(criteria, result) : criteria
+  const reportCriteria = result && !result.conversion ? searchConditions(result.params) : effective
+  const statsQuery = queryString({ ...reportCriteria, monthly_issues: '1' })
   const favoriteQuery = (criteria.ask || [criteria.kw, criteria.q].filter(Boolean).join(' ')).trim().replace(/\s+/g, ' ').slice(0, 500)
 
   useEffect(() => {
@@ -685,10 +697,7 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
   useEffect(() => {
     if (!result || !result.events.length || result.stats || result.params.mode === 'empty') return
     const controller = new AbortController()
-    const { date_from, date_to } = result.params
-    const statsCriteria = result.ai_error ? searchConditions(result.params)
-      : date_from || date_to ? resolvedCriteria(criteria, result) : criteria
-    readApi(`stats?${queryString({ ...statsCriteria, followups: '1' })}`, authorization, controller.signal).then(data => {
+    readApi(`stats?${statsQuery}`, authorization, controller.signal).then(data => {
       if (!controller.signal.aborted) setStats({ result, retry: statsRetry, data: data.stats })
     }).catch(failure => {
       if (controller.signal.aborted) return
@@ -696,7 +705,7 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
       else setStats({ result, retry: statsRetry, error: failure.message })
     })
     return () => controller.abort()
-  }, [result, criteria, statsRetry, authorization, onAuthRequired])
+  }, [result, statsQuery, statsRetry, authorization, onAuthRequired])
 
   useEffect(() => {
     if (!monthSelection) return
@@ -970,7 +979,7 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
         <SearchBox ask={ask} setAsk={setAsk} criteria={criteria} conditions={conditions} setConditions={setConditions} onSearch={submitSearch} publishers={publishers} status={status} showIntro={showIntro} />
         {hasResults && <>
           <TrendReport key={queryString(criteria)} queryLabel={queryLabel}
-            criteria={result.ai_error ? searchConditions(result.params) : effective}
+            criteria={reportCriteria}
             authorization={authorization} onAuthRequired={onAuthRequired} />
           {hasCoreResults && <>
           <Timeline data={timelineData?.data} notice={absenceNotice} actions={actions} hasRelatedOnly={!result.events.length && Boolean(result.related_events?.length)}
@@ -980,7 +989,7 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
               <div className="section-heading"><h2>월별 기사 추이</h2></div>
               {statsResponse?.error
                 ? <div className="flex flex-wrap items-center gap-3"><p role="alert" className={errorText}>{statsResponse.error}</p><button type="button" className={small} onClick={() => setStatsRetry(count => count + 1)}>다시 시도</button></div>
-                : <p className={muted} role="status">월별 기사와 키워드를 집계하고 있습니다.</p>}
+                : <p className={muted} role="status">월별 기사와 주요 이슈를 집계하고 있습니다.</p>}
             </div></section>}
           </>}
           <ArticleResults key={queryString(criteria)} result={result} question={criteria.ask} filters={filters} sort={sort} onDisplayChange={updateDisplay} actions={actions} absenceNotice={absenceNotice} monthView={monthView} onSearch={submitSearch} />

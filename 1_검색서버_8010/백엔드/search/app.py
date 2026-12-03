@@ -17,13 +17,13 @@ from pathlib import Path
 import re
 from statistics import median
 from threading import Lock, Thread
-from time import monotonic
+from time import monotonic, perf_counter
 from urllib.parse import parse_qs, urlsplit, urlencode
 
 from psycopg.errors import QueryCanceled
 
 try:
-    from .report import build_report, report_outline
+    from .report import build_report, monthly_representatives, report_outline
     from .llm_openai import configuration_error, llm_model
     from .engine import (SearchError, LLMConfigurationError, LLMError, LLMUnavailable, QuestionConversionError, search, start_model_warmup, warm_duplicate_snapshot,
                          cached_monthly_timeline, generate_timeline, SEARCH_TIMEOUT_MESSAGE,
@@ -33,7 +33,7 @@ try:
                          PERSON_BRANCH_CONTEXTS, REGISTERED_PERSON_NAMES, MAJOR_CATEGORIES, TIMELINE_SPIKE_ARTICLE_LIMIT,
                          followup_key, FOLLOWUP_WINDOW_DAYS, list_publishers, major_publishers, OTHER_PUBLISHERS)
 except ImportError:
-    from report import build_report, report_outline
+    from report import build_report, monthly_representatives, report_outline
     from llm_openai import configuration_error, llm_model
     from engine import (SearchError, LLMConfigurationError, LLMError, LLMUnavailable, QuestionConversionError, search, start_model_warmup, warm_duplicate_snapshot,
                         cached_monthly_timeline, generate_timeline, SEARCH_TIMEOUT_MESSAGE,
@@ -899,6 +899,7 @@ def handle_query(query: str, as_json: bool = False, timeline: bool = False, *,
         return failure("검색 조건이 너무 깁니다.", 400)
     try:
         parsed = parse_qs(query, max_num_fields=20, keep_blank_values=True)
+        monthly_issues = stats_only and parsed.get('monthly_issues') == ['1']
         values.update({k: parsed.get(k, [""])[0] for k in ("q", "kw", "ask", "date_from", "date_to", "publisher")})
         values.update({key: parsed.get(key, [''])[0][:size] for key, size in RESULT_FILTERS.items()})
         if 'sort' in parsed:
@@ -933,9 +934,13 @@ def handle_query(query: str, as_json: bool = False, timeline: bool = False, *,
             options['cover_months'] = True
         if 'sort' in values:
             options['sort'] = values['sort']
-        if as_json and not timeline and parsed.get('followups') == ['1']:
+        if as_json and not timeline and not monthly_issues and parsed.get('followups') == ['1']:
             options['include_followups'] = True
-        if stats_only:
+        if monthly_issues:
+            if 'ask' in params:
+                return failure('해석된 검색 조건으로 월별 주요 이슈를 조회하세요.', 400)
+            options.update(timeline=True, cover_months=True)
+        elif stats_only:
             options['stats_mode'] = 'only'
         elif as_json and not timeline and parsed.get('stats') == ['0']:
             options['stats_mode'] = 'deferred'
@@ -949,6 +954,14 @@ def handle_query(query: str, as_json: bool = False, timeline: bool = False, *,
                 values['_term_partition'] = options['term_partition'] = partition
         result = search(params, **options)
         if stats_only:
+            if monthly_issues:
+                started = perf_counter()
+                try:
+                    stats = stats_with_monthly_issues(result)
+                except QueryCanceled:
+                    return failure(SEARCH_TIMEOUT_MESSAGE, 400)
+                result = {**result, 'stats': stats, 'timings': {**result.get('timings', {}),
+                          'monthly_issues_ms': (perf_counter() - started) * 1000}}
             return {key: result[key] for key in ('stats', 'elapsed_ms', 'timings', 'cache_hit') if key in result}, 200
         if 'sort' not in parsed and result.get('params', {}).get('mode') == 'digest':
             values['sort'] = 'similarity'
@@ -1130,6 +1143,22 @@ def handle_publishers(_query: str) -> tuple[dict, int]:
                           + [{'value': OTHER_PUBLISHERS, 'label': '기타 언론사'}]}, 200
 
 
+def report_timeline_data(result: dict) -> tuple[dict, list[dict]]:
+    generated = generate_timeline(result, data_only=True)
+    reports, _ = timeline_articles(generated['items'], timeline_params(result), report_only=True)
+    return generated, timeline_display_items(generated['items'], reports, {})
+
+
+def stats_with_monthly_issues(result: dict) -> dict:
+    stats = result['stats']
+    rows = stats['monthly']
+    selected = {}
+    if any(row['count'] for row in rows):
+        _, items = report_timeline_data(result)
+        selected = monthly_representatives(items, article_url, result['params']['keywords'])
+    return {**stats, 'monthly': [{**row, 'representative': selected.get(row['month'], (None,))[0]} for row in rows]}
+
+
 def handle_report(body: dict) -> tuple[dict, int]:
     criteria = body.get('criteria')
     if not isinstance(criteria, dict) or not all(type(value) in (str, int) for value in criteria.values()):
@@ -1143,9 +1172,7 @@ def handle_report(body: dict) -> tuple[dict, int]:
     if status != 200:
         return result, status
     try:
-        generated = generate_timeline(result, data_only=True)
-        reports, _ = timeline_articles(generated['items'], timeline_params(result), report_only=True)
-        items = timeline_display_items(generated['items'], reports, {})
+        generated, items = report_timeline_data(result)
         report = build_report(outline, result, items, article_url)
         for section in report['sections']:
             if section['type'] == 'timeline' and (spikes := report_timeline_spikes(result, generated)):

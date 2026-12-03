@@ -207,6 +207,11 @@
 
 /* Keep disclosure counts and controls next to their labels. */
 .event-detail > summary > span,.chart-details > summary > span{float:none;margin-left:6px;white-space:nowrap}.chart-details .details-indicator::after{content:'+'}.chart-details[open] .details-indicator::after{content:'−'}
+.trend-count-note{display:inline-block;color:#737373;font-size:12px;font-weight:400;white-space:nowrap}
+@media (max-width: 720px) {
+  .chart-details th .trend-count-note { display:block; }
+  .chart-details td,.chart-details th { padding-inline:6px; }
+}
 
 .report-detail-count{display:inline-flex;align-items:center;gap:8px;vertical-align:middle;line-height:1.4}.report-detail-chevron{display:inline-block;width:6px;height:6px;border-right:1px solid currentColor;border-bottom:1px solid currentColor;transform:translateY(-2px) rotate(45deg)}.event-detail[open] > summary .report-detail-chevron{transform:translateY(2px) rotate(225deg)}
 
