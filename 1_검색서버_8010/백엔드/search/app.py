@@ -1035,8 +1035,8 @@ def handle_report(body: dict) -> tuple[dict, int]:
     if status != 200:
         return result, status
     generated = generate_timeline(result, data_only=True)
-    reports, followups = timeline_articles(generated['items'], timeline_params(result))
-    items = timeline_display_items(generated['items'], reports, followups)
+    reports, _ = timeline_articles(generated['items'], timeline_params(result), report_only=True)
+    items = timeline_display_items(generated['items'], reports, {})
     return build_report(outline, result, items, article_url), 200
 
 

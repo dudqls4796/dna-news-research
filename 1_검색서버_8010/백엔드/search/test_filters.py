@@ -233,6 +233,26 @@ def test_duplicate_cache_tracks_article_and_source_versions_only():
                                 'article_categories', 'article_embeddings'}
 
 
+def test_scoped_duplicate_cache_reuses_only_matching_dates_and_snapshot(monkeypatch):
+    conn = Mock()
+    dates = {'date_from': '2026-09-01', 'date_to': '2026-11-30'}
+    monkeypatch.setattr(engine, '_scoped_duplicate_snapshots', engine.OrderedDict())
+    find = Mock(side_effect=[[1], [2], [3], [4]])
+    monkeypatch.setattr(engine, 'article_duplicate_ids', find)
+
+    def read(scope, snapshot):
+        return engine.with_article_duplicates(conn, scope, reuse_snapshot=True,
+                                              snapshot_key=snapshot)['_duplicate_article_ids']
+
+    read(dates, ('initial',)).append(99)
+    assert read(dates, ('initial',)) == [1]
+    assert read({**dates, 'date_to': None}, ('initial',)) == [2]
+    assert read(dates, ('changed',)) == [3]
+    assert read(dates, None) == [4]
+    assert find.call_count == 4
+    find.assert_called_with(conn, '2026-09-01', '2026-11-30')
+
+
 def test_article_snapshot_uses_visible_insert_and_search_only_relations():
     conn = Mock()
     versions = [[index, index, 10, 0, 0] for index in range(6)]

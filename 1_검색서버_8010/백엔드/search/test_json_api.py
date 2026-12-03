@@ -117,7 +117,7 @@ def report_request(monkeypatch, news_result):
     monkeypatch.setattr(engine, 'query_embedding', lambda _: [1.0])
     monkeypatch.setattr(engine, 'judge_timeline_relevance', Mock(side_effect=AssertionError('타임라인 AI 판정 호출')))
     monkeypatch.setattr(engine, 'summarize_timeline', Mock(side_effect=AssertionError('타임라인 AI 요약 호출')))
-    monkeypatch.setattr(app, 'timeline_articles', lambda *_: ({(True, 1): [latest, first, latest]}, {}))
+    monkeypatch.setattr(app, 'timeline_articles', lambda *_, report_only: ({(True, 1): [latest, first, latest]}, {}))
     return {'criteria': criteria, 'outline': ['개요', '월별 보도 추이', '주요 사건 타임라인', '쟁점']}, search
 
 
@@ -429,6 +429,35 @@ def test_search_cache_uses_normalized_input_and_snapshot_and_reuses_stats_plan(c
     clock.return_value += engine.SEARCH_RESULT_CACHE_SECONDS
     assert not client.get('/api/search', params={**query, 'stats': 0}).json()['cache_hit']
     assert search_db.call_count == 4
+
+
+def test_timeline_and_report_share_monthly_search_until_article_snapshot_changes(client, monkeypatch, news_result):
+    connection = Mock()
+    connection.transaction.side_effect = nullcontext
+    connection.execute.return_value.fetchone.return_value = {'transaction_read_only': 'on'}
+    monkeypatch.setattr(engine.psycopg, 'connect', lambda **_: nullcontext(connection))
+    monkeypatch.setattr(engine, 'connection_options', lambda _: {})
+    monkeypatch.setattr(engine, '_search_result_cache', engine.OrderedDict())
+    monkeypatch.setattr(engine, 'with_article_duplicates', lambda _, params, **__: params)
+    snapshot = Mock(return_value=(('duplicates',), ('initial',)))
+    monkeypatch.setattr(engine, 'article_data_snapshot', snapshot)
+    search = Mock(side_effect=lambda *_args, **_kwargs: {
+        'events': [], 'related_events': [], 'stats': news_result['stats'], 'timings': {},
+        'timeline_month_candidates': {},
+    })
+    monkeypatch.setattr(engine, 'search_snapshot_results', search)
+    criteria = {'kw': '삼성전자', 'date_from': '2026-10-01', 'date_to': '2026-10-31'}
+    body = {'criteria': criteria, 'outline': ['월별 보도 추이']}
+    assert client.get('/api/timeline', params=criteria).status_code == 200
+    first = client.post('/api/report', json=body)
+    assert first.status_code == 200
+    assert first.json()['sections'][0]['months'] == [{'month': '2026-10', 'count': 2, 'representative': None}]
+    search.assert_called_once()
+    snapshot.return_value = (('duplicates',), ('updated',))
+    news_result['stats']['monthly'][0]['count'] = 3
+    updated = client.post('/api/report', json=body)
+    assert updated.json()['sections'][0]['months'][0]['count'] == 3
+    assert search.call_count == 2
 
 
 def test_login_search_shares_warmup_cache_under_uncommitted_article_write(client, monkeypatch, news_result):

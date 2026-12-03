@@ -1174,7 +1174,7 @@ def test_keyword_search_and_timeline_cover_all_months(monkeypatch):
     monkeypatch.setattr(engine, 'find_core_articles', lambda _, params, *_args: {
         i: True for i in scoped_ids(conn, params) if '김도영' in articles[i]['title']
     })
-    monkeypatch.setattr(engine, 'collect_core_stats', lambda *_, cover_months=False: {
+    monkeypatch.setattr(engine, 'collect_core_stats', lambda *_, cover_months=False, include_keywords=True: {
         'basis': '핵심', 'monthly': monthly,
         **({'monthly_event_candidates': [monthly_candidate_row(articles, [month * 100 + 1])
                                          for month in range(1, 12)]} if cover_months else {}),
@@ -1239,6 +1239,7 @@ def test_json_timeline_keeps_chart_months_beyond_search_and_ai_limits(monkeypatc
         if 'AS monthly_event_candidates' in sql:
             assert values[0] == chart_ids
             assert values[-2:] == (chart_ids if has_core else [], engine.TIMELINE_CANDIDATES + engine.TIMELINE_MONTH_LIMIT)
+            assert 'keyword_sums AS' not in sql and sql.count('%s') == len(values)
             assert 'PARTITION BY month ORDER BY context_hit DESC, (publisher_count > 1) DESC' in sql
             assert 'title_hit DESC, publisher_count DESC, article_count DESC' in sql
             return Mock(**{'fetchone.return_value': {'monthly': chart, 'monthly_event_candidates': [

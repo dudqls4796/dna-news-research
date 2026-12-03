@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from collections import OrderedDict
 from concurrent.futures import Future
+from contextlib import contextmanager
 from copy import deepcopy
 from functools import lru_cache
 import json
@@ -1855,21 +1856,29 @@ def filter_timeline_by_query(events: list[dict], vectors: dict, query_vector,
     return [event for i, event, _, _ in scored if i in chosen]
 
 
+@contextmanager
+def timeline_read_snapshot(params: dict):
+    with psycopg.connect(**connection_options(Path(os.environ.get('BIGKINDS_ENV_FILE', str(DEFAULT_ENV)))),
+                          autocommit=True, row_factory=dict_row, connect_timeout=10,
+                          options='-c default_transaction_read_only=on -c statement_timeout=10000') as conn:
+        conn.read_only = True
+        prior = article_data_snapshot(conn)
+        with conn.transaction():
+            conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+            conn.execute("SET LOCAL statement_timeout='10s'; SET LOCAL jit=off; SET LOCAL work_mem='32MB'")
+            duplicate_key, _ = stable_article_data_snapshot(conn, prior)
+            yield conn, with_article_duplicates(conn, params, reuse_snapshot=True, snapshot_key=duplicate_key)
+
+
 def timeline_centers(events: list[dict], params: dict | None = None) -> dict:
     """후보 사건의 전체 구성 기사 평균을 단일 SQL로 읽는다."""
     if not events:
         return {}
     groups = [e['group_id'] for e in events if e['grouped']]
     singles = [e['group_id'] for e in events if not e['grouped']]
-    with psycopg.connect(**connection_options(Path(os.environ.get('BIGKINDS_ENV_FILE', str(DEFAULT_ENV)))),
-                          autocommit=True, row_factory=dict_row, connect_timeout=10,
-                          options='-c default_transaction_read_only=on') as conn:
-        conn.read_only = True
-        with conn.transaction():
-            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            conn.execute("SET LOCAL statement_timeout='10s'; SET LOCAL jit=off; SET LOCAL work_mem='32MB'")
-            conditions, filter_values = timeline_article_filter(with_article_duplicates(conn, params or {}))
-            rows = conn.execute(f"""
+    with timeline_read_snapshot(params or {}) as (conn, scoped):
+        conditions, filter_values = timeline_article_filter(scoped)
+        rows = conn.execute(f"""
                 SELECT members.grouped, members.group_id, avg(e.embedding)::text AS center
                 FROM (
                     SELECT true AS grouped, wanted.group_id, g.article_id
@@ -1893,15 +1902,9 @@ def timeline_keywords(events: list[dict], required_keywords: list[str], params: 
     groups = sorted({e['group_id'] for e in events if e['grouped']})
     singles = sorted({e['group_id'] for e in events if not e['grouped']})
     excluded = sorted(KEYWORD_STOPWORDS | MERGE_GENERAL_WORDS | set(required_keywords))
-    with psycopg.connect(**connection_options(Path(os.environ.get('BIGKINDS_ENV_FILE', str(DEFAULT_ENV)))),
-                          autocommit=True, row_factory=dict_row, connect_timeout=10,
-                          options='-c default_transaction_read_only=on') as conn:
-        conn.read_only = True
-        with conn.transaction():
-            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            conn.execute("SET LOCAL statement_timeout='10s'; SET LOCAL jit=off; SET LOCAL work_mem='32MB'")
-            conditions, filter_values = timeline_article_filter(with_article_duplicates(conn, params or {}))
-            rows = conn.execute(f'''
+    with timeline_read_snapshot(params or {}) as (conn, scoped):
+        conditions, filter_values = timeline_article_filter(scoped)
+        rows = conn.execute(f'''
                 WITH members AS (
                     SELECT true AS grouped, wanted.group_id, g.article_id
                     FROM unnest(%s::bigint[]) wanted(group_id)
@@ -3032,6 +3035,8 @@ def duplicate_filter(params: dict, id_column: str) -> tuple[str, tuple]:
 
 _duplicate_snapshot_lock = Lock()
 _duplicate_snapshot: tuple[tuple, tuple[int, ...]] | None = None
+_scoped_duplicate_snapshots = OrderedDict()
+SCOPED_DUPLICATE_CACHE_LIMIT = 8
 _search_result_cache = OrderedDict()
 SEARCH_RESULT_CACHE_SECONDS = 300
 SEARCH_RESULT_CACHE_LIMIT = 64
@@ -3140,13 +3145,27 @@ def stable_article_data_snapshot(conn, prior) -> tuple[tuple | None, tuple | Non
             result_key if result_key == prior[1] else None)
 
 
-def snapshot_duplicate_ids(conn, key=_UNREAD_SNAPSHOT) -> list[int]:
+def snapshot_duplicate_ids(conn, key=_UNREAD_SNAPSHOT, *, bounds=()) -> list[int]:
     """발행일·제목·언론사 판정에 영향을 주는 테이블만 중복 캐시 키에 넣는다."""
     global _duplicate_snapshot
     if key is _UNREAD_SNAPSHOT:
         key, _ = article_data_snapshot(conn)
     if key is None:
-        return article_duplicate_ids(conn)
+        return article_duplicate_ids(conn, *bounds)
+    if any(bounds):
+        scope_key = (key, bounds)
+        with _duplicate_snapshot_lock:
+            cached_ids = _scoped_duplicate_snapshots.get(scope_key)
+            if cached_ids is not None:
+                _scoped_duplicate_snapshots.move_to_end(scope_key)
+                return list(cached_ids)
+        ids = article_duplicate_ids(conn, *bounds)
+        with _duplicate_snapshot_lock:
+            _scoped_duplicate_snapshots[scope_key] = tuple(ids)
+            _scoped_duplicate_snapshots.move_to_end(scope_key)
+            if len(_scoped_duplicate_snapshots) > SCOPED_DUPLICATE_CACHE_LIMIT:
+                _scoped_duplicate_snapshots.popitem(last=False)
+        return ids
     with _duplicate_snapshot_lock:
         cached = _duplicate_snapshot
         if cached is not None and cached[0] == key:
@@ -3203,7 +3222,8 @@ def warm_duplicate_snapshot() -> None:
 def with_article_duplicates(conn, params: dict, *, unbounded: bool = False, reuse_snapshot: bool = False,
                             snapshot_key=_UNREAD_SNAPSHOT) -> dict:
     bounds = () if unbounded else (params.get('date_from'), params.get('date_to'))
-    ids = (snapshot_duplicate_ids(conn, snapshot_key) if reuse_snapshot and not any(bounds)
+    ids = (snapshot_duplicate_ids(conn, snapshot_key, bounds=bounds)
+           if reuse_snapshot and (snapshot_key is not _UNREAD_SNAPSHOT or not any(bounds))
            else article_duplicate_ids(conn, *bounds))
     return {**params, '_duplicate_article_ids': ids}
 
@@ -4425,7 +4445,8 @@ def stats_aspects(params: dict) -> dict[str, str]:
 
 def stats_query(keywords: list[str], candidate_ids=None, params: dict | None = None, *,
                 aspects: dict[str, str] | None = None, core_scope: bool = False,
-                monthly_title_ids: list[int] | None = None, excluded_keywords: list[str] | None = None) -> tuple[str, tuple]:
+                monthly_title_ids: list[int] | None = None, excluded_keywords: list[str] | None = None,
+                include_keywords: bool = True) -> tuple[str, tuple]:
     """같은 집합 전체 대비 월별 비중 상승을 한 SQL에서 계산한다."""
     params = {'keywords': keywords, **(params or {})}
     if aspects is None:
@@ -4513,25 +4534,7 @@ def stats_query(keywords: list[str], candidate_ids=None, params: dict | None = N
         excluded_keywords = sorted(KEYWORD_STOPWORDS | aspects.keys() | {
             alias for k in keywords for alias in ENTITY_ALIASES.get(k, (k,))
         })
-    return f"""
-        WITH matched AS MATERIALIZED ({source}),
-        dated AS MATERIALIZED (
-            SELECT m.article_id, date_trunc('month', a.published_date)::date AS month
-                   {', a.published_date' if representatives else ''}
-                   {title_column}
-            FROM matched m CROSS JOIN LATERAL (
-                SELECT id, published_date{', title' if context_conditions or representatives else ''}
-                FROM articles WHERE id=m.article_id OFFSET 0
-            ) a
-            WHERE TRUE {conditions}
-        ), {context_cte}monthly_counts AS (
-            SELECT month, count(*) AS count FROM {relation} GROUP BY month
-        ), months AS (
-            SELECT generate_series(LEAST('2026-01-01'::date, (SELECT min(month) FROM monthly_counts)),
-                GREATEST('2026-01-01'::date, date_trunc('month', (
-                    SELECT published_date FROM articles ORDER BY published_date DESC LIMIT 1
-                ))::date), '1 month'::interval)::date AS month
-        ), keyword_sums AS (
+    keyword_ctes = f""", keyword_sums AS (
             SELECT d.month, k.keyword COLLATE "C" AS keyword,
                    sum(k.mention_count) AS mention_sum, count(*) AS article_count
             FROM {relation} d CROSS JOIN LATERAL (
@@ -4568,25 +4571,47 @@ def stats_query(keywords: list[str], candidate_ids=None, params: dict | None = N
                        'mention_sum', mention_sum, 'article_count', article_count,
                        'lift', NULL) ORDER BY rank) AS items
             FROM frequency_ranked WHERE rank <= 4 GROUP BY month
-        )
-        SELECT ARRAY(SELECT article_id FROM dated) AS article_ids,
+        )""" if include_keywords else ''
+    keyword_column = ", 'top_keywords', COALESCE(k.items, f.items, '[]'::jsonb)" if include_keywords else ''
+    keyword_joins = ('LEFT JOIN top_keywords k USING (month) LEFT JOIN frequency_keywords f USING (month)'
+                     if include_keywords else '')
+    return f"""
+        WITH matched AS MATERIALIZED ({source}),
+        dated AS MATERIALIZED (
+            SELECT m.article_id, date_trunc('month', a.published_date)::date AS month
+                   {', a.published_date' if representatives else ''}
+                   {title_column}
+            FROM matched m CROSS JOIN LATERAL (
+                SELECT id, published_date{', title' if context_conditions or representatives else ''}
+                FROM articles WHERE id=m.article_id OFFSET 0
+            ) a
+            WHERE TRUE {conditions}
+        ), {context_cte}monthly_counts AS (
+            SELECT month, count(*) AS count FROM {relation} GROUP BY month
+        ), months AS (
+            SELECT generate_series(LEAST('2026-01-01'::date, (SELECT min(month) FROM monthly_counts)),
+                GREATEST('2026-01-01'::date, date_trunc('month', (
+                    SELECT published_date FROM articles ORDER BY published_date DESC LIMIT 1
+                ))::date), '1 month'::interval)::date AS month
+        ){keyword_ctes}
+        SELECT {'ARRAY(SELECT article_id FROM dated) AS article_ids,' if include_keywords else ''}
                (SELECT jsonb_agg(jsonb_build_object('month', to_char(m.month, 'YYYY-MM'),
-                       'count', COALESCE(c.count, 0), 'top_keywords', COALESCE(k.items, f.items, '[]'::jsonb))
+                       'count', COALESCE(c.count, 0){keyword_column})
                        ORDER BY m.month)
-                FROM months m LEFT JOIN monthly_counts c USING (month)
-                LEFT JOIN top_keywords k USING (month)
-                LEFT JOIN frequency_keywords f USING (month)) AS monthly{representatives}
-    """, (*values, *filter_values, *context_values, *aspect_values, excluded_keywords, *representative_values)
+                FROM months m LEFT JOIN monthly_counts c USING (month) {keyword_joins}) AS monthly{representatives}
+    """, (*values, *filter_values, *context_values, *aspect_values,
+          *((excluded_keywords,) if include_keywords else ()), *representative_values)
 
 
 def collect_core_stats(conn, params: dict, core: dict[int, bool], terms: dict, *, related_ids: list[int] | None = None,
-                       cover_months: bool = False) -> dict:
+                       cover_months: bool = False, include_keywords: bool = True) -> dict:
     # 기사와 기사 키워드의 ID 인덱스를 순서대로 읽어 빈도가 높은 검색의 무작위 접근을 줄인다.
     ids = sorted(related_ids if related_ids is not None else core)
     title_ids = [article_id for article_id in ids if core.get(article_id)] if cover_months else None
     # 표시용 키워드에서 질문에 이미 쓰인 핵심어와 별칭을 뺀다.
     exclusions = sorted(KEYWORD_STOPWORDS | {alias for word in terms for alias in core_keyword_forms(word)})
-    sql, values = stats_query([], ids, params, core_scope=True, monthly_title_ids=title_ids, excluded_keywords=exclusions)
+    sql, values = stats_query([], ids, params, core_scope=True, monthly_title_ids=title_ids,
+                              excluded_keywords=exclusions, include_keywords=include_keywords)
     row = conn.execute(sql, values).fetchone()
     basis = '핵심 결과 판정을 통과한 전체 기사'
     if related_ids is not None:
@@ -4909,26 +4934,22 @@ def event_followups(conn, events: list[dict], params: dict, *, vector: str | Non
     return _json_values(by_event)
 
 
-def timeline_articles(items: list[dict], params: dict) -> tuple[dict, dict]:
+def timeline_articles(items: list[dict], params: dict, *, report_only: bool = False) -> tuple[dict, dict]:
     if not items:
         return {}, {}
-    with psycopg.connect(**connection_options(Path(os.environ.get('BIGKINDS_ENV_FILE', str(DEFAULT_ENV)))),
-                          autocommit=True, row_factory=dict_row, connect_timeout=10,
-                          options='-c default_transaction_read_only=on') as conn:
-        conn.read_only = True
-        with conn.transaction():
-            conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-            conn.execute("SET LOCAL statement_timeout='10s'; SET LOCAL jit=off; SET LOCAL work_mem='32MB'")
-            params = with_article_duplicates(conn, params, unbounded=True)
-            members = [s for item in items if '_monthly_article_ids' not in item
-                       for s in (item.get('sub_events') or [item])]
-            scoped_ids = sorted({article_id for item in items for article_id in item.get('_monthly_article_ids', ())})
-            vector = query_embedding(params['q']) if params.get('target_category') else None
-            reports = event_articles(conn, members, params, vector, timeline=True,
-                                     **({'scoped_ids': scoped_ids} if scoped_ids else {}))
-            followup_items = [item for item in items if not item.get('_timeline_additional')]
-            occupied = {article['id'] for articles in reports.values() for article in articles}
-            followups = event_followups(conn, followup_items + members, params, occupied_ids=occupied)
+    # 동일 기사 판정은 발행일별이다. 사건 기사와 후속 기사 모두 검색 날짜 조건을 적용한다.
+    with timeline_read_snapshot(params) as (conn, scoped):
+        members = [s for item in items if '_monthly_article_ids' not in item
+                   for s in (item.get('sub_events') or [item])]
+        scoped_ids = sorted({article_id for item in items for article_id in item.get('_monthly_article_ids', ())})
+        vector = query_embedding(params['q']) if params.get('target_category') else None
+        reports = event_articles(conn, members, scoped, vector, timeline=True,
+                                 **({'scoped_ids': scoped_ids} if scoped_ids else {}))
+        if report_only:
+            return reports, {}
+        followup_items = [item for item in items if not item.get('_timeline_additional')]
+        occupied = {article['id'] for articles in reports.values() for article in articles}
+        followups = event_followups(conn, followup_items + members, scoped, occupied_ids=occupied)
     return reports, followups
 
 
@@ -5149,6 +5170,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
     if stats_mode != 'deferred':
         stats_params, stats_core, stats_terms, stats_options = stats_plan
         stats = collect_core_stats(conn, stats_params, stats_core, stats_terms, **stats_options,
+                                   **({'include_keywords': False} if timeline and cover_months else {}),
                                    **({'cover_months': True} if cover_months else {}))
         timings['stats_ms'] = (perf_counter() - monthly_started) * 1000
         monthly_candidates = stats.pop('monthly_event_candidates', [])
@@ -5486,7 +5508,7 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
                 cache_key = (QUERY_REVISION, article_key,
                              json.dumps(search_params, sort_keys=True, ensure_ascii=False),
                              timeline, sort, cover_months, include_followups)
-                use_cache = article_key is not None and not timeline and 'ai_error' not in metadata
+                use_cache = article_key is not None and (not timeline or cover_months) and 'ai_error' not in metadata
                 cached = cached_search_result((*cache_key, stats_mode)) if use_cache else None
                 if os.environ.get('SEARCH_SNAPSHOT_DIAGNOSTICS') == '1':
                     logger.warning('search cache diagnostic pid=%s duplicate_key=%s result_key=%s hit=%s',
@@ -5575,7 +5597,7 @@ def self_test() -> None:
     with patch.object(psycopg, 'connect', return_value=connection), patch.dict(globals(), connection_options=lambda _p: {}, article_duplicate_ids=lambda *_args: []):
         loaded = timeline_centers([a, dict(b, grouped=False)])
     assert loaded == {(True, 1): [.6, .8], (False, 2): [0., 1.]}
-    assert connection.read_only is True and connection.execute.call_count == 3
+    assert connection.read_only is True and connection.execute.call_count == 5
     sql, values = connection.execute.call_args.args
     assert 'avg(e.embedding)' in sql and 'GROUP BY' in sql and 'unnest' in sql
     assert values == ([1], [2])
@@ -5587,8 +5609,8 @@ def self_test() -> None:
             globals(), connection_options=lambda _p: {}, article_duplicate_ids=lambda *_args: []):
         features = timeline_keywords([a, a, dict(b, grouped=False)], ['강선우', '공천헌금'])
     assert features == {(True, 1): {'김경'}, (False, 2): {'김경'}}
-    assert connection.execute.call_count == 3 and connection.read_only is True
-    assert connect.call_args.kwargs['options'] == '-c default_transaction_read_only=on'
+    assert connection.execute.call_count == 5 and connection.read_only is True
+    assert '-c default_transaction_read_only=on' in connect.call_args.kwargs['options']
     sql, values = connection.execute.call_args.args
     assert values[:3] == ([1], [2], 10)
     assert set(values[3]) == KEYWORD_STOPWORDS | MERGE_GENERAL_WORDS | {'강선우', '공천헌금'}
