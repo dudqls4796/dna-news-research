@@ -180,7 +180,7 @@ TITLE_SIGNALS_SQL = """a.title ~* %s AS name_match, a.title ~* %s AS context_mat
 TITLE_RANK_SQL = """COALESCE(score, 0.78) + 0.035 * name_match::int
     + 0.20 * (name_match AND context_match)::int + 0.10 * (name_match AND focus_match)::int
     - 0.30 * wrong_context::int"""
-HNSW_EF_SEARCH = 200
+HNSW_CANDIDATES = min(800, 1000)  # pgvector 0.7의 ef_search 상한
 MAX_LIMIT = 50
 MERGE_GAP_DAYS = 3
 MERGE_MIN_COS = 0.88
@@ -4320,11 +4320,11 @@ def date_window_absence(params: dict, terms: dict) -> dict:
 
 
 def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, core=None, lexical=False,
-                    partial_terms=None) -> tuple[str, tuple]:
+                    partial_terms=None, exact_topic=False) -> tuple[str, tuple]:
     prefix = ""
     extra = ""
+    result_order = ""
     select_values = ()
-    scope, scope_values = article_filter(params, dedupe=False)
     conditions, filter_values = article_filter(params)
     if params['mode'] == 'digest':
         return f"""
@@ -4478,30 +4478,35 @@ def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, cor
             extra = ", c.ranked_candidate_count"
             values = (candidate_ids, vector, vector, VECTOR_CANDIDATES)
     else:
-        # 조건이 있으면 해당 집합 안에서 정확 거리 평가한다. HNSW 후필터로 후보가 고갈되는 것을 막는다.
-        # 조건이 없으면 기존 HNSW 거리 정렬/LIMIT을 그대로 사용한다.
-        if scope:
-            # 정확 검색을 유지하면서 중간 결과에 전체 벡터 대신 거리만 저장한다.
+        if exact_topic:
+            # ANN 후필터로 부족할 때만 범위 전체의 정확 거리를 계산한다.
             prefix = f'''eligible AS MATERIALIZED (
                 SELECT e.article_id, e.embedding <=> %s::vector AS distance FROM articles a
                 JOIN article_embeddings e ON e.article_id=a.id WHERE TRUE {conditions}
             ), '''
             source = 'SELECT article_id, distance FROM eligible ORDER BY distance LIMIT %s'
+            values = (vector, *filter_values, VECTOR_CANDIDATES)
         else:
-            unique, unique_values = duplicate_filter(params, 'article_id')
-            predicate = f' WHERE TRUE{unique}' if unique else ''
-            source = f"""SELECT article_id, embedding <=> %s::vector AS distance
-                        FROM article_embeddings{predicate} ORDER BY distance LIMIT %s"""
+            # 날짜·언론사·중복 조건이 HNSW 스캔의 LIMIT 안으로 밀려들지 않게 한다.
+            prefix = '''ann AS MATERIALIZED (
+                SELECT article_id, embedding <=> %s::vector AS distance
+                FROM article_embeddings ORDER BY distance LIMIT %s
+            ), '''
+            source = f'''SELECT ann.article_id, ann.distance FROM ann JOIN articles a ON a.id=ann.article_id
+                         WHERE TRUE {conditions} ORDER BY ann.distance LIMIT %s'''
+            values = (vector, HNSW_CANDIDATES, *filter_values, VECTOR_CANDIDATES)
         score = "1-c.distance"
-        values = (vector, *filter_values, VECTOR_CANDIDATES) if scope else (vector, *unique_values, VECTOR_CANDIDATES)
+        result_order = 'ORDER BY c.distance'
         if category_sql:
             extra = f', {category_sql} AS {category_column}'
             values += category_values
         if aspect:
             extra += ', a.title ~* %s AS aspect_match'
             select_values = (aspect,)
-    if params['mode'] != 'keyword' or candidate_ids is not None:
-        conditions, filter_values = scope, scope_values
+    if params['mode'] == 'topic':
+        conditions, filter_values = '', ()
+    elif params['mode'] == 'combined' or candidate_ids is not None:
+        conditions, filter_values = article_filter(params, dedupe=False)
     return f"""
         WITH {prefix}candidates AS MATERIALIZED ({source})
         SELECT a.id, a.published_date, g.group_id, {score} AS score{extra}{partial_column},
@@ -4515,6 +4520,7 @@ def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, cor
             SELECT group_id FROM article_groups WHERE article_id=a.id OFFSET 0
         ) g ON TRUE
         WHERE TRUE {conditions}
+        {result_order}
     """, (*values, *select_values, *partial_values, ROUTINE_TITLE, *((additional,) if additional else ()), *filter_values)
 
 
@@ -5226,6 +5232,28 @@ def search_stage(conn, params, incomplete, stage, operation, fallback, *, limit_
     return fallback
 
 
+def load_topic_candidates(conn, params, vector, incomplete, stage, *, limit_ms, reserve_ms):
+    started = perf_counter()
+    sql, values = candidate_query(params, vector)
+
+    def approximate():
+        conn.execute(f'SET LOCAL hnsw.ef_search = {HNSW_CANDIDATES}')
+        return conn.execute(sql, values).fetchall()
+
+    rows = search_stage(conn, params, incomplete, stage, approximate, None,
+                        limit_ms=limit_ms, reserve_ms=reserve_ms)
+    if rows is None:
+        return []
+    if len(rows) >= VECTOR_CANDIDATES:
+        return rows
+
+    exact_sql, exact_values = candidate_query(params, vector, exact_topic=True)
+    remaining_ms = limit_ms - math.ceil((perf_counter() - started) * 1000)
+    # 정확 검색이 시간 안에 끝나지 않으면 확보한 후보를 부분 결과로 유지한다.
+    return search_stage(conn, params, incomplete, stage, lambda: conn.execute(exact_sql, exact_values).fetchall(),
+                        rows, limit_ms=remaining_ms, reserve_ms=reserve_ms)
+
+
 def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *, count_only: bool = False,
                sort: str | None = None, cover_months: bool = False, stats_mode: str = 'full') -> dict:
     conditions, filter_values = article_filter(params)
@@ -5241,6 +5269,13 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
     def load_rows(stage, sql, values, *, limit_ms=10000, reserve_ms=1100):
         return search_stage(conn, params, incomplete, stage, lambda: conn.execute(sql, values).fetchall(), [],
                             limit_ms=limit_ms, reserve_ms=reserve_ms)
+
+    def semantic_rows():
+        started = perf_counter()
+        rows = load_topic_candidates(conn, {**params, 'mode': 'topic'}, vector, incomplete, 'semantic',
+                                     limit_ms=3300, reserve_ms=1100)
+        timings['semantic_candidates_ms'] += (perf_counter() - started) * 1000
+        return rows
 
     started = perf_counter()
     terms = core_terms(params) if params['mode'] != 'digest' else {}
@@ -5316,16 +5351,16 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
                     and not required_title_flag(params)[0]):
                 candidate_ids = []
             else:
-                semantic_started = perf_counter()
-                sql, values = candidate_query(params, vector)
-                candidate_ids = [row['id'] for row in load_rows('semantic', sql, values, limit_ms=3300)]
-                timings['semantic_candidates_ms'] += (perf_counter() - semantic_started) * 1000
+                candidate_ids = [row['id'] for row in semantic_rows()]
         candidate_ids = list(dict.fromkeys((*candidate_ids, *core)))
         ranking_params = {**params, 'mode': 'combined'}
-    sql, values = candidate_query(ranking_params, vector, candidate_ids, core=core, lexical=bool(lexical or compound),
-                                  partial_terms=compound or None)
     ranking_started = perf_counter()
-    rows = load_rows('ranking', sql, values, limit_ms=5100, reserve_ms=1500)
+    if ranking_params['mode'] == 'topic':
+        rows = load_topic_candidates(conn, ranking_params, vector, incomplete, 'ranking', limit_ms=5100, reserve_ms=1500)
+    else:
+        sql, values = candidate_query(ranking_params, vector, candidate_ids, core=core, lexical=bool(lexical or compound),
+                                      partial_terms=compound or None)
+        rows = load_rows('ranking', sql, values, limit_ms=5100, reserve_ms=1500)
     if 'ranking' in incomplete and (core or lexical):
         # 순위 계산이 중단되어도 검증된 일치 후보는 최근 기사 순으로 반환한다.
         ids = sorted(core or lexical, key=lambda article_id: (core.get(article_id, False), article_id),
@@ -5337,11 +5372,8 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
             and (('required_terms' in params and core)
                  or (ranking_params['mode'] == 'combined' and not core and len(lexical) < 20 and 'related' not in incomplete))
             and not (sports or params.get('target_category') or params.get('excluded_categories'))):
-        semantic_started = perf_counter()
-        sql, values = candidate_query({**params, 'mode': 'topic'}, vector)
         existing = {row['id'] for row in rows}
-        rows.extend(row for row in load_rows('semantic', sql, values, limit_ms=3300) if row['id'] not in existing)
-        timings['semantic_candidates_ms'] += (perf_counter() - semantic_started) * 1000
+        rows.extend(row for row in semantic_rows() if row['id'] not in existing)
     for row in rows:
         row['tier'] = 'core' if row['id'] in core or params['mode'] == 'digest' else 'related'
         row['title_core'] = core.get(row['id'], False)
@@ -5752,8 +5784,6 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
                 conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 # 월×키워드 정렬 유출과 JIT 준비 비용을 줄이고 임베딩 조인의 공유 메모리 한도를 피한다.
                 conn.execute("SET LOCAL jit = off; SET LOCAL work_mem = '32MB'; SET LOCAL enable_parallel_hash = off")
-                if params["mode"] == "topic":
-                    conn.execute(f"SET LOCAL hnsw.ef_search = {HNSW_EF_SEARCH}")
                 if conn.execute("SHOW transaction_read_only").fetchone()["transaction_read_only"] != "on":
                     raise SearchError("읽기 전용 트랜잭션을 확인하지 못했습니다.")
                 connection_ms += (perf_counter() - transaction_start) * 1000
@@ -6247,7 +6277,7 @@ def self_test() -> None:
     assert "INTERSECT" in sql and "embedding" not in sql and values[:2] == ("a", "b")
     assert "AS partial_match" in sql and sql.count("%s") == len(values) and values[-1] == ROUTINE_TITLE
     sql, values = candidate_query(validate_params({"mode": "topic", "q": "주제"}), "[]")
-    assert "ORDER BY distance LIMIT" in sql and values[:2] == ("[]", 200)
+    assert "ORDER BY distance LIMIT" in sql and values[:3] == ("[]", HNSW_CANDIDATES, VECTOR_CANDIDATES)
     assert sql.count("%s") == len(values) and values[-1] == ROUTINE_TITLE
     sql, values = candidate_query(validate_params({"keywords": "a,b", "q": "주제"}), "[]", [1, 2])
     assert "eligible AS MATERIALIZED" in sql and "OFFSET 0" in sql

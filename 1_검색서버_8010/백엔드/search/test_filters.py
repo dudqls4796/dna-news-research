@@ -1,4 +1,5 @@
 """기간·언론사 해석, 공통 SQL, 수동 수정 및 장애 복귀 검사."""
+from contextlib import nullcontext
 from datetime import date
 from io import BytesIO
 import json
@@ -368,9 +369,10 @@ def test_topic_search_only_fetches_semantic_seed_when_it_can_change_ranking(core
         params['excluded_categories'] = ['스포츠']
     title_flag = ('a.title ~* %s', ('관세',)) if partition == 'title' else ('', ())
     core = {article_id: bool(article_id % 2) for article_id in range(1, core_size + 1)}
-    semantic_id = core_size + 1
+    semantic_ids = list(range(core_size + 1, core_size + engine.VECTOR_CANDIDATES + 1)) if needs_semantic else []
     conn, queries = mock_search_queries
-    queries.return_value.fetchall.side_effect = [[{'id': semantic_id}], []] if needs_semantic else [[]]
+    semantic_rows = [{'id': article_id} for article_id in semantic_ids]
+    queries.return_value.fetchall.side_effect = [semantic_rows, []] if needs_semantic else [[]]
 
     with (patch.object(engine, 'find_core_articles', return_value=core),
           patch.object(engine, 'required_title_flag', return_value=title_flag),
@@ -382,7 +384,7 @@ def test_topic_search_only_fetches_semantic_seed_when_it_can_change_ranking(core
         assert candidate_query.call_args_list[0].args == (params, '[1]')
     ranking_params, _, ids = candidate_query.call_args.args
     assert ranking_params['mode'] == 'combined'
-    assert ids == ([semantic_id] if needs_semantic else []) + list(core)
+    assert ids == semantic_ids + list(core)
     assert candidate_query.call_args.kwargs['core'] == core
     ranking_sql = queries.call_args.args[0]
     assert 'core_match DESC, title_core DESC' in ranking_sql
@@ -672,9 +674,66 @@ def test_shared_parameterized_sql():
         assert fields['publisher'] not in sql and fields['publisher'] in values
         assert sql.count('%s') == len(values)
     sql, _ = engine.candidate_query(engine.validate_params({'q': '수출', **fields}), '[]')
-    assert sql.index('fs.publisher=%s') < sql.index('ORDER BY distance LIMIT')
-    assert 'eligible AS MATERIALIZED' in sql and 'FROM eligible ORDER BY distance LIMIT' in sql
+    assert sql.index('ORDER BY distance LIMIT') < sql.index('fs.publisher=%s') < sql.index('ORDER BY ann.distance LIMIT')
+    assert 'ann AS MATERIALIZED' in sql
     assert 'fs.publisher=%s OFFSET 0)' in engine.stats_query(['반도체'], params=p)[0]
+
+
+@pytest.mark.parametrize(('ann_count', 'exact_timeout'), [(200, False), (199, False), (199, True)])
+def test_topic_ann_filters_before_limit_and_retries_exact_with_remaining_budget(monkeypatch, ann_count, exact_timeout):
+    params = {
+        **engine.validate_params({'q': '삼성전자 주가', 'date_from': '2026-11-01',
+                                  'date_to': '2026-11-30', 'publisher': '동아일보'}),
+        'mode': 'topic',
+        '_duplicate_article_ids': [11, 12],
+    }
+    ann_rows = [{'id': article_id} for article_id in range(1000, 1000 + ann_count)]
+    exact_rows = [{'id': article_id} for article_id in range(2000, 2200)]
+    calls = []
+    conn = Mock(transaction=nullcontext)
+    monkeypatch.setattr(engine, 'perf_counter', Mock(side_effect=[0., .25]))
+
+    def execute(sql, values=None):
+        calls.append((sql, values))
+        if 'ann AS MATERIALIZED' in sql:
+            return Mock(**{'fetchall.return_value': ann_rows})
+        if 'eligible AS MATERIALIZED' in sql:
+            if exact_timeout:
+                raise engine.psycopg.errors.QueryCanceled()
+            return Mock(**{'fetchall.return_value': exact_rows})
+
+    conn.execute.side_effect = execute
+    incomplete = []
+    rows = engine.load_topic_candidates(conn, params, '[1]', incomplete, 'semantic',
+                                        limit_ms=3300, reserve_ms=1100)
+
+    setting = "SELECT set_config('statement_timeout', %s, true)"
+    reset = "SET LOCAL statement_timeout = '10s'"
+    assert calls[:2] == [(setting, ('3300',)), ('SET LOCAL hnsw.ef_search = 800', None)]
+    ann_sql, ann_values = calls[2]
+    ann_cte, filtered = ann_sql.split('candidates AS MATERIALIZED', 1)
+    assert 'ORDER BY distance LIMIT %s' in ann_cte
+    assert all(expr not in ann_cte for expr in ('NOT IN', 'published_date', 'article_sources'))
+    assert 'JOIN articles a ON a.id=ann.article_id' in filtered
+    assert filtered.index('a.id NOT IN (SELECT unnest(%s::bigint[]))') < filtered.index('ORDER BY ann.distance LIMIT %s')
+    filters = ('2026-11-01', '2026-11-30', '동아일보', [11, 12])
+    assert ann_values[:7] == ('[1]', 800, *filters, 200)
+    assert ann_sql.count('%s') == len(ann_values)
+    assert '1-c.distance AS score' in filtered and 'ORDER BY c.distance' in filtered
+    assert calls[3] == (reset, None)
+    if ann_count == 200:
+        assert rows == ann_rows and not incomplete and len(calls) == 4
+        return
+    assert calls[4] == (setting, ('3050',))
+    exact_sql, exact_values = calls[5]
+    assert 'ann AS MATERIALIZED' not in exact_sql
+    assert 'eligible AS MATERIALIZED' in exact_sql and 'FROM eligible ORDER BY distance LIMIT %s' in exact_sql
+    assert exact_values[:6] == ('[1]', *filters, 200)
+    assert exact_sql.count('%s') == len(exact_values)
+    if exact_timeout:
+        assert incomplete == ['semantic'] and rows == ann_rows and len(calls) == 6
+    else:
+        assert not incomplete and rows == exact_rows and calls[6:] == [(reset, None)]
 
 
 def test_ai_failure_keeps_manual_filters():

@@ -7,7 +7,7 @@ import TrendReport from './TrendReport.jsx'
 import {
   articleKey, articleMatchesFilters, articleUrl, downloadArticles, emptyConditions, emptyFilters, eventReports, filterEvents,
   monthDateRange, queryString, readApi, readSearchUrl, resolvedCriteria, searchConditions, searchQuery, uniqueArticles, writeSearchUrl,
-  compareArticleRelevance, relevanceScore,
+  compareArticleRelevance, relevanceScore, resetSearchDraft,
 } from './search.js'
 import './index.css'
 
@@ -274,18 +274,25 @@ function Trend({ stats, selectedMonth, onSelectMonth, onClear }) {
 
 function SearchBox({ ask, setAsk, criteria, conditions, setConditions, onSearch, publishers, status, showIntro }) {
   const [advanced, setAdvanced] = useState(!criteria.ask && Object.keys(emptyConditions).some(key => criteria[key]))
+  const queryInput = useRef(null)
   const setField = (key, value) => setConditions(current => ({ ...current, [key]: value }))
+  const resetDraft = clearQuestion => {
+    const reset = resetSearchDraft(ask, clearQuestion)
+    setConditions(reset.conditions)
+    if (clearQuestion) { setAsk(reset.ask); queryInput.current?.focus() }
+  }
   useEffect(() => { if (!criteria.ask && (criteria.kw || criteria.q)) setAdvanced(true) }, [criteria])
   return <section id="search">
     <div className="hero-top flex items-center justify-center text-center"><div className="hero-title-wrap">{showIntro && <div className="dna-intro" aria-hidden="true"><span className="dna-word"><span>D</span><span className="dna-word-tail">ICE</span></span><span className="dna-word"><span className="dna-initial-n">N</span><span className="dna-word-tail">ews</span></span><span className="dna-word"><span>A</span><span className="dna-word-tail">rchive</span></span></div>}<h1 className={showIntro ? 'intro-title' : undefined}>뉴스를 읽고,<br /><em>흐름을 발견하세요</em></h1></div></div>
     <form className="search-box flex items-center" onSubmit={e => { e.preventDefault(); if (ask.trim()) onSearch({ ask: ask.trim() }) }}>
       <span className="search-icon">⌕</span><label className="sr-only" htmlFor="query">검색어</label>
-      <input id="query" value={ask} maxLength={500} onChange={e => setAsk(e.target.value)} placeholder="지난달 삼성전자 주가는 어떻게 움직였어?" />
+      <input ref={queryInput} id="query" value={ask} maxLength={500} onChange={e => setAsk(e.target.value)} placeholder="지난달 삼성전자 주가는 어떻게 움직였어?" />
+      <button type="button" className="search-reset" aria-label="검색어와 상세검색 초기화" disabled={!ask && !Object.values(conditions).some(Boolean)} onClick={() => resetDraft(true)}>×</button>
       <button className="button dark whitespace-nowrap rounded-lg px-[17px] py-3 text-xs font-bold">검색하기 <span>↗</span></button>
     </form>
     <div className="search-meta flex items-center justify-between"><div>시작해 보세요 <button type="button" onClick={() => setAsk('삼성전자 주가')}>삼성전자 주가 ↗</button></div><button type="button" className="text-button" onClick={() => setAdvanced(!advanced)} aria-expanded={advanced} aria-controls="advanced-search">세부 검색 {advanced ? '−' : '+'}</button></div>
     {advanced && <form id="advanced-search" className="advanced" onSubmit={e => { e.preventDefault(); onSearch(conditions) }}>
-      <p>질문 대신 조건을 직접 입력해 검색합니다. 필수 키워드나 주제 중 하나는 입력하세요.</p>
+      <div className="advanced-heading"><p>질문 대신 조건을 직접 입력해 검색합니다. 필수 키워드나 주제 중 하나는 입력하세요.</p><button type="button" className={small} onClick={() => resetDraft(false)}>초기화</button></div>
       <label>필수 키워드<input value={conditions.kw} maxLength={100} placeholder="반드시 포함할 단어 (예: 삼성전자)" onChange={e => setField('kw', e.target.value)} /></label>
       <label>자연어 주제<input value={conditions.q} maxLength={200} placeholder="알고 싶은 내용 (예: 주가가 왜 떨어졌는지)" onChange={e => setField('q', e.target.value)} /></label>
       <label>언론사<select value={conditions.publisher} onChange={e => setField('publisher', e.target.value)}><option value="">전체 언론사</option>{publishers.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}

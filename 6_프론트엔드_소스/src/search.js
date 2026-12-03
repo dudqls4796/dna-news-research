@@ -1,4 +1,7 @@
 export const emptyConditions = { kw: '', q: '', publisher: '', date_from: '', date_to: '' }
+export function resetSearchDraft(ask, clearQuestion = false) {
+  return { ask: clearQuestion ? '' : ask, conditions: { ...emptyConditions } }
+}
 export const emptyFilters = { within: '', within_from: '', within_to: '', within_publisher: [] }
 const searchKeys = ['ask', ...Object.keys(emptyConditions), 'mode', 'resolved', 'web_term', 'web_name', 'term_partition']
 

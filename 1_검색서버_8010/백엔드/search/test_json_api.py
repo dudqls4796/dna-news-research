@@ -835,10 +835,10 @@ def test_ask_returns_available_events_after_a_subquery_timeout(client, monkeypat
             rows = [article.copy()]
         return Mock(**{'fetchall.return_value': rows, 'fetchone.return_value': {'transaction_read_only': 'on'}})
 
-    def candidates(params, *_args, **kwargs):
+    def candidates(params, *_args, **_kwargs):
         if params['mode'] == 'keyword':
             return 'lexical_ranking', ()
-        stage = 'ranking' if kwargs else 'semantic'
+        stage = 'semantic' if params['mode'] == 'topic' else 'ranking'
         return stage, ()
 
     conn = Mock(execute=Mock(side_effect=execute))
@@ -881,8 +881,9 @@ def test_ask_returns_available_events_after_a_subquery_timeout(client, monkeypat
 
 
 @pytest.mark.parametrize('path', ['/api/timeline', '/api/report'])
-def test_yearly_search_keeps_events_and_skips_caches_after_semantic_timeout(
-        client, monkeypatch, readonly_search_connection, news_result, path):
+@pytest.mark.parametrize('semantic_timeout', [False, True])
+def test_yearly_search_returns_events_with_or_without_semantic_timeout(
+        client, monkeypatch, readonly_search_connection, news_result, path, semantic_timeout):
     conn = readonly_search_connection
     article = news_result['events'][0]['representative']
     candidate = {**article, 'group_id': None, 'score': .96}
@@ -910,17 +911,24 @@ def test_yearly_search_keeps_events_and_skips_caches_after_semantic_timeout(
     def execute(sql, values=None):
         nonlocal timeout, canceled
         assert not canceled
+        rows = []
         if "set_config('statement_timeout'" in sql:
             timeout = int(values[0])
         elif 'SET LOCAL statement_timeout' in sql:
             timeout = 10_000
-        elif 'FROM eligible ORDER BY distance LIMIT' in sql:
-            assert values[:3] == ('[1]', '2026-01-01', '2026-12-03')
+        elif sql.startswith('SET LOCAL hnsw.ef_search'):
+            assert sql == 'SET LOCAL hnsw.ef_search = 800' and savepoints == 2 and timeout == 3300
+        elif 'FROM ann JOIN articles' in sql:
+            assert values[:4] == ('[1]', 800, '2026-01-01', '2026-12-03')
             assert timeout == 3300
-            canceled = True
-            raise engine.psycopg.errors.QueryCanceled('canceling statement due to statement timeout')
-        rows = []
-        if 'ranked_candidate_count' in sql:
+            if semantic_timeout:
+                canceled = True
+                raise engine.psycopg.errors.QueryCanceled('canceling statement due to statement timeout')
+            rows = [candidate.copy(), *({**candidate, 'id': article['id'] + i, 'score': .1}
+                                        for i in range(1, engine.VECTOR_CANDIDATES))]
+        elif 'FROM eligible ORDER BY distance LIMIT' in sql:
+            pytest.fail('충분한 ANN 후보가 있으면 정확 검색을 실행하지 않는다')
+        elif 'ranked_candidate_count' in sql:
             rows = [candidate.copy()]
         elif 'WHERE a.id=ANY' in sql:
             rows = [article.copy()]
@@ -955,21 +963,25 @@ def test_yearly_search_keeps_events_and_skips_caches_after_semantic_timeout(
     monkeypatch.setattr(engine, 'summarize_timeline', lambda *_args, **_kwargs: ({}, 0))
     monkeypatch.setattr(app, 'timeline_articles', lambda *_args, **_kwargs: ({}, {}))
     query = {'ask': '올해 삼성전자 주가 어땠어?'}
-    for _ in range(2):
+    for _ in range(2 if semantic_timeout else 1):
         if path == '/api/timeline':
             response = client.get(path, params=query)
         else:
             response = client.post(path, json={'criteria': query, 'outline': ['월별 보도 추이']})
         assert response.status_code == 200
         data = response.json()
-        assert data['incomplete'] == ['semantic']
-        assert '검색 시간 제한' in data['notice']
+        if semantic_timeout:
+            assert data['incomplete'] == ['semantic']
+            assert '검색 시간 제한' in data['notice']
+        else:
+            assert 'incomplete' not in data
         if path == '/api/timeline':
             assert data['items'][0]['representative']['title'] == article['title']
         else:
             assert data['sections'][0]['months'][0]['representative']['article']['title'] == article['title']
-    assert rollbacks == [3300, 3300] and timeout == 10_000
-    assert not engine._search_result_cache and not engine._timeline_cache
+    assert rollbacks == ([3300, 3300] if semantic_timeout else []) and timeout == 10_000
+    if semantic_timeout:
+        assert not engine._search_result_cache and not engine._timeline_cache
 
 
 def test_followups_use_current_read_only_search_and_keep_results_on_timeout(monkeypatch, news_result):

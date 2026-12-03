@@ -13,7 +13,8 @@ def mock_search_queries():
     queries = Mock()
 
     def execute(sql, *args):
-        if sql.startswith(("SELECT set_config('statement_timeout'", "SET LOCAL statement_timeout")):
+        if sql.startswith(("SELECT set_config('statement_timeout'", "SET LOCAL statement_timeout",
+                           "SET LOCAL hnsw.ef_search")):
             return None
         return queries(sql, *args)
 

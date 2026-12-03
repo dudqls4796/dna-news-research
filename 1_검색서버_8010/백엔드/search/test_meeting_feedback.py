@@ -596,6 +596,7 @@ def test_model_partition_cannot_drop_drug_keyword_or_treat_occupation_as_person(
         Mock(**{'fetchall.return_value': [{'article_id': 3}]}),
         Mock(**{'fetchall.return_value': rows[:1] + rows[2:]}),
         Mock(**{'fetchall.return_value': rows[1:2]}),
+        Mock(**{'fetchall.return_value': rows[1:2]}),
         Mock(**{'fetchone.return_value': {'monthly': []}}),
         Mock(**{'fetchall.return_value': [dict(group_id=8, article_count=2, date_from=day, date_to=day,
                                                representative_id=2)]}),
@@ -796,8 +797,10 @@ def test_empty_required_partition_filters_results_and_chart(monkeypatch, has_cor
     queries.side_effect = [
         Mock(**{'fetchall.return_value': core_rows}),
         *([] if has_core else [Mock(**{'fetchall.return_value': [{'id': 1}]})]),
+        *([candidate_rows, candidate_rows] if has_core else []),
         candidate_rows,
-        *([candidate_rows, candidate_rows] if has_core else [candidate_rows]),
+        candidate_rows,
+        candidate_rows,
         Mock(**{'fetchone.return_value': {'monthly': monthly}}),
         Mock(**{'fetchall.return_value': [article]}),
     ]
@@ -953,6 +956,7 @@ def test_surname_honorific_accepts_exact_keyword_and_rejects_semantic_only_resul
         Mock(**{'fetchall.return_value': [{'article_id': article['id']}]}),
         Mock(**{'fetchall.return_value': [row]}),
         Mock(**{'fetchall.return_value': semantic}),
+        Mock(**{'fetchall.return_value': semantic}),
         Mock(**{'fetchone.return_value': {'monthly': [{'month': '2026-11', 'count': 1}]}}),
         Mock(**{'fetchall.return_value': [article]}),
     ]
@@ -1063,7 +1067,7 @@ def test_related_chart_counts_full_term_and_semantic_matches(monkeypatch, lexica
         Mock(**{'fetchall.return_value': []}),
         Mock(**{'fetchall.return_value': [{'id': i} for i in range(1, lexical_count + 1)]}),
         Mock(**{'fetchall.return_value': rows}),
-        *([Mock(**{'fetchall.return_value': semantic})] if lexical_count == 1 else []),
+        *([Mock(**{'fetchall.return_value': semantic})] * 2 if lexical_count == 1 else []),
         Mock(**{'fetchone.return_value': {'monthly': monthly}}),
         Mock(**{'fetchall.return_value': [article]}),
     ]
