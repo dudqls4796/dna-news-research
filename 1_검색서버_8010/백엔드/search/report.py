@@ -18,6 +18,13 @@ SECTION_TYPES = {'개요': 'overview', '월별 보도 추이': 'monthly', '주�
 MAX_SECTIONS = 12
 MAX_TITLE_LENGTH = 80
 MAX_EVIDENCE = 60
+TIMELINE_MIN_SENTENCES = 3
+TIMELINE_MAX_SENTENCES = 5
+TIMELINE_DATE = re.compile(
+    r'(?<!\d)(?:\d{4}|[’\x27]?\d{2})\s*년'
+    r'|(?<!\d)(?:0?[1-9]|1[0-2])\s*월'
+    r'|(?<!\d)\d{4}\s*[-./]\s*(?:0?[1-9]|1[0-2])(?!\d)'
+)
 COVERAGE_NOTE = '취재 지원 지표는 수집된 보도를 비교하고 원문을 대조할 때 쓰는 참고 정보이며, 사실 판정에 사용하지 않습니다.'
 REPRESENTATIVE_BASIS = '대표 기사: 제목에 필수 키워드가 있는 사건 중 그달 보도 언론사 수가 가장 많은 사건'
 
@@ -25,9 +32,6 @@ SENTENCE_SCHEMA = {'type': 'object', 'properties': {
     'text': {'type': 'string'},
     'article_ids': {'type': 'array', 'items': {'type': 'integer'}},
 }, 'required': ['text', 'article_ids'], 'additionalProperties': False}
-TIMELINE_SENTENCE_SCHEMA = {**SENTENCE_SCHEMA, 'properties': {
-    'month': {'type': 'string'}, **SENTENCE_SCHEMA['properties'],
-}, 'required': ['month', *SENTENCE_SCHEMA['required']]}
 
 
 def report_outline(value) -> list[str]:
@@ -125,23 +129,30 @@ def verified_sentences(values, evidence: dict, limit: int) -> list[dict]:
     return sentences
 
 
-def verified_timeline(values, groups: list[dict], evidence: dict) -> list[dict]:
+def verified_timeline(values, evidence: dict) -> list[dict]:
     if not isinstance(values, list):
         return []
-    month_ids = {group['month']: {article['article_id'] for article in group['articles']} for group in groups}
-    sentences = {}
+    sentences = []
+    previous_date = ''
     for entry in values:
         if not isinstance(entry, dict):
             continue
-        month, text, ids = entry.get('month'), entry.get('text'), entry.get('article_ids')
-        if not isinstance(month, str) or month not in month_ids or month in sentences:
+        text, ids = entry.get('text'), entry.get('article_ids')
+        if (not isinstance(text, str) or not text.strip() or TIMELINE_DATE.search(text)
+                or not isinstance(ids, list) or not ids):
             continue
-        if not isinstance(text, str) or not text.strip() or not isinstance(ids, list) or not ids:
+        if any(type(i) is not int or i not in evidence for i in ids):
             continue
-        if any(type(i) is not int or i not in month_ids[month] for i in ids):
-            continue
-        sentences[month] = {'month': month, 'text': text.strip(), 'sources': [evidence[i] for i in dict.fromkeys(ids)]}
-    return list(sentences.values())
+        sources = [evidence[i] for i in dict.fromkeys(ids)]
+        # 앞선 보도를 비교 근거로 다시 인용해도 문장의 기준 시점은 가장 최근 기사다.
+        latest_date = max(source['published_date'] for source in sources)
+        if latest_date < previous_date:
+            return []
+        previous_date = latest_date
+        sentences.append({'text': text.strip(), 'sources': sources})
+        if len(sentences) == TIMELINE_MAX_SENTENCES:
+            break
+    return sentences if len(sentences) >= TIMELINE_MIN_SENTENCES else []
 
 
 def generate_sentences(sections: dict, monthly: list[dict], winners: dict, article_url) -> str:
@@ -153,8 +164,7 @@ def generate_sentences(sections: dict, monthly: list[dict], winners: dict, artic
     if not evidence:
         return 'no_evidence'
     schema = {'type': 'object', 'properties': {
-        key: {'type': 'array', 'items': TIMELINE_SENTENCE_SCHEMA if section['type'] == 'timeline' else SENTENCE_SCHEMA}
-        for key, section in sections.items()
+        key: {'type': 'array', 'items': SENTENCE_SCHEMA} for key in sections
     }, 'required': list(sections), 'additionalProperties': False}
     data = {'sections': {key: section['title'] for key, section in sections.items()},
             'monthly_counts': [{key: row[key] for key in ('month', 'count')} for row in monthly], 'events': groups}
@@ -164,7 +174,7 @@ def generate_sentences(sections: dict, monthly: list[dict], winners: dict, artic
         return 'failed'
     for key, section in sections.items():
         if section['type'] == 'timeline':
-            section['sentences'] = verified_timeline(raw.get(key), groups, evidence)
+            section['sentences'] = verified_timeline(raw.get(key), evidence)
         else:
             section['sentences'] = verified_sentences(raw.get(key), evidence, 3)
     return 'complete' if any(section['sentences'] for section in sections.values()) else 'no_evidence'
@@ -179,13 +189,26 @@ def quoted_title(title: str) -> str:
     return f'「{title}」'
 
 
-def timeline_fallback(winners: dict) -> list[dict]:
-    sentences = []
-    for month, (indicators, _) in winners.items():
+def timeline_fallback(winners: dict, extra=()) -> list[dict]:
+    by_article = {}
+    candidates = [indicators for indicators, _ in winners.values()]
+    for indicators in [*candidates, *extra]:
         article = indicators['article']
-        text = (f'{korean_month(month)}에는 {quoted_title(article["title"])} 관련 보도가 '
+        if article['url'] and type(article['article_id']) is int:
+            by_article.setdefault(article['article_id'], indicators)
+    events = sorted(by_article.values(), key=lambda indicators: indicators['article'].get('published_date') or '')
+    if len(events) > TIMELINE_MAX_SENTENCES:
+        last = TIMELINE_MAX_SENTENCES - 1
+        events = [events[index * (len(events) - 1) // last] for index in range(TIMELINE_MAX_SENTENCES)]
+    sentences = []
+    for index, indicators in enumerate(events):
+        article = indicators['article']
+        phase = '초반에는' if index == 0 else '최근에는' if index == len(events) - 1 else '이후'
+        coverage = (f'{quoted_title(article["title"])} 관련 보도가'
+                    if not TIMELINE_DATE.search(article['title']) else '관련 보도가')
+        text = (f'{phase} {coverage} '
                 f'{indicators["publisher_count"]:,}개 언론사에서 {indicators["article_count"]:,}건 나왔습니다.')
-        sentences.append({'month': month, 'text': text, 'sources': [article]})
+        sentences.append({'text': text, 'sources': [article]})
     return sentences
 
 
@@ -227,7 +250,8 @@ def number_footnotes(sections: list[dict]) -> list[dict]:
 
 def build_report(outline: list[str], result: dict, items: list[dict], article_url) -> dict:
     stats = result.get('stats', {})
-    selected = monthly_representatives(items, article_url, result.get('params', {}).get('keywords', ()))
+    keywords = result.get('params', {}).get('keywords', ())
+    selected = monthly_representatives(items, article_url, keywords)
     monthly, winners = [], {}
     for row in sorted(stats.get('monthly', []), key=lambda row: row['month']):
         month = row['month']
@@ -247,9 +271,12 @@ def build_report(outline: list[str], result: dict, items: list[dict], article_ur
         sections.append(section)
     status = generate_sentences(prose, monthly, winners, article_url)
     for section in prose.values():
-        if section['type'] == 'timeline':
-            generated = {sentence['month']: sentence for sentence in section['sentences']}
-            section['sentences'] = [generated.get(fallback['month'], fallback) for fallback in timeline_fallback(winners)]
+        if section['type'] == 'timeline' and not section['sentences']:
+            section['sentences'] = timeline_fallback(winners)
+            if len(section['sentences']) < TIMELINE_MIN_SENTENCES and len(items) > len(winners):
+                extra = [indicators for item in items for month, (indicators, _) in
+                         monthly_representatives([item], article_url, keywords).items() if month in winners]
+                section['sentences'] = timeline_fallback(winners, extra)
         elif section['type'] == 'overview' and not section['sentences']:
             section['sentences'] = overview_fallback(result.get('params', {}), monthly)
     footnotes = number_footnotes(sections)

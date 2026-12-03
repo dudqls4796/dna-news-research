@@ -813,7 +813,7 @@ def test_empty_required_partition_filters_results_and_chart(monkeypatch, has_cor
     assert result['stats']['core_terms'] == (['귀성길'] if has_core else ['귀성길', '정체'])
     events = result['events'] if has_core else result['related_events']
     assert len(events) == 1 and events[0]['representative_id'] == 1
-    assert result['stats']['basis'] == ('핵심 결과 판정을 통과한 전체 기사' if has_core else 'related')
+    assert result['stats']['basis'] == ('핵심 결과와 동일 보도 기사 (중복 수집 제외, 발행월 기준)' if has_core else 'related')
 
 
 @pytest.mark.parametrize(('keyword', 'title', 'unrelated'), [
@@ -1002,7 +1002,7 @@ def test_core_chart_uses_all_passed_articles_before_event_limit(monkeypatch, moc
     assert stats_values[0] == expected_ids and 'FROM unnest(%s::bigint[])' in stats_sql
     assert result['stats']['monthly'] == monthly
     assert sum(month['count'] for month in result['stats']['monthly']) == 3
-    assert result['stats']['basis'] == '핵심 결과 판정을 통과한 전체 기사'
+    assert result['stats']['basis'] == '핵심 결과와 동일 보도 기사 (중복 수집 제외, 발행월 기준)'
     core, = result['events']
     assert core['representative_id'] == 1
     assert core['tier'] == 'core'
@@ -1234,25 +1234,35 @@ def test_json_timeline_keeps_chart_months_beyond_search_and_ai_limits(monkeypatc
                 for i, month in enumerate(months, 1) if month != '2025-06'}
     chart_ids = list(articles)
     chart = [{'month': month, 'count': int(month != '2025-06'), 'top_keywords': []} for month in months]
+    spike = chart[-1]
+    spike['count'] = 11
+    spike_id = chart_ids[-1]
+    articles[spike_id]['url'] = 'https://example.com/representative'
+    fallback = {**articles[spike_id], 'id': 999, 'title': '삼성전자 주가 주요 보도',
+                'url': 'https://example.com/fallback'}
 
     def execute(sql, values):
         if 'AS monthly_event_candidates' in sql:
             assert values[0] == chart_ids
-            assert values[-3:] == (chart_ids if has_core else [], engine.TIMELINE_MONTH_REVIEW_LIMIT,
-                                   engine.TIMELINE_CANDIDATES + engine.TIMELINE_MONTH_LIMIT)
+            assert values[-4:] == (chart_ids if has_core else [], engine.TIMELINE_MONTH_REVIEW_LIMIT,
+                                   engine.TIMELINE_CANDIDATES + engine.TIMELINE_MONTH_LIMIT,
+                                   engine.TIMELINE_SPIKE_ARTICLE_LIMIT)
             assert 'keyword_sums AS' not in sql and sql.count('%s') == len(values)
             assert 'PARTITION BY month ORDER BY context_hit DESC, (publisher_count > 1) DESC' in sql
             assert 'title_hit DESC, publisher_count DESC, article_count DESC' in sql
             assert 'd.title ~* ALL(%s::text[])' in sql
             assert 'WHEN rank <= %s THEN 0 WHEN title_relevance THEN 1 ELSE 2 END, rank' in sql
-            return Mock(**{'fetchone.return_value': {'monthly': chart, 'monthly_event_candidates': [
-                monthly_candidate_row(articles, [i]) for i in chart_ids]}})
+            display = [{**monthly_candidate_row(articles, [i]), 'overview_candidate': False} for i in chart_ids]
+            extra = {**monthly_candidate_row({999: fallback}, [999]), 'display_candidate': False,
+                     'overview_candidate': True, 'article_count': 9}
+            return Mock(**{'fetchone.return_value': {'monthly': chart, 'monthly_event_candidates': [*display, extra]}})
         if 'FROM candidates c JOIN articles' in sql:
             rows = [dict(id=i, group_id=None, score=.98, published_date=articles[i]['published_date'], publisher='동아일보')
                     for i in chart_ids[2:]]
             return Mock(**{'fetchall.return_value': rows})
         assert 'WHERE a.id=ANY' in sql
-        return Mock(**{'fetchall.return_value': [articles[i].copy() for i in values[0]]})
+        details = {**articles, 999: fallback}
+        return Mock(**{'fetchall.return_value': [details[i].copy() for i in values[0]]})
 
     conn, queries = mock_search_queries
     queries.side_effect = execute
@@ -1289,10 +1299,18 @@ def test_json_timeline_keeps_chart_months_beyond_search_and_ai_limits(monkeypatc
     assert status == 200 and bool(data['notice']) is not accept
     assert [month['month'] for month in data['months']] == [row['month'] for row in chart if row['count']]
     assert [item['representative']['id'] for item in data['items']] == (chart_ids if accept else [])
-    assert all(month['text'] and month['event_count'] == month['article_count'] == int(accept) for month in data['months'])
+    assert all(month['text'] and month['event_count'] == int(accept) for month in data['months'])
+    assert [month['article_count'] for month in data['months']] == [row['count'] for row in chart if row['count']]
+    overview, = data['spike_months']
+    assert overview['article_count'] == overview['ratio'] == 11
+    assert data['months'][-1]['article_spike'] is True
+    assert ('text' in overview) is accept
+    assert overview['articles'] == [{key: article[key] for key in ('id', 'title', 'publisher', 'published_date', 'url')}
+                                    for article in [articles[spike_id] if accept else fallback]]
     assert all(item['tier'] == ('core' if has_core else 'related') for item in data['items'])
     assert llm.call_count == data['llm_calls'] == 1 + int(accept)
     assert len(llm.call_args_list[0].args[1]['months']) == len(chart_ids) > engine.TIMELINE_CANDIDATES
+    assert fallback['title'] not in llm.call_args_list[0].args[1]['months'][months[-1]]
     if accept:
         assert all(item['relevance'] == 2 and item['summary_sentences'] for item in data['items'])
 

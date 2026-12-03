@@ -7,6 +7,7 @@ from datetime import date
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -16,6 +17,64 @@ from urllib.error import URLError
 import pytest
 
 from search import llm_openai, app, engine, report
+
+
+@pytest.mark.parametrize(('counts', 'expected'), [
+    ([1, 11], {}),
+    ([0, 0, 0], {}),
+    ([0, 11, 0], {}),
+    ([2, 4, 1], {'2026-02': 2}),
+    ([1, 0, 0, 11, 0], {'2026-04': 11}),
+    ([10, 10, 10, 10, 2, 2, 2, 2, 2], {'2026-04': 5, '2026-03': 5, '2026-02': 5}),
+])
+def test_timeline_article_spikes_use_visible_months_median_and_top_three(counts, expected):
+    rows = [{'month': f'2026-{index:02d}', 'count': count} for index, count in enumerate(counts, 1)]
+    assert list(app.timeline_spike_months(rows).items()) == list(expected.items())
+
+
+def test_spike_articles_rank_by_article_then_publisher_count_and_use_only_metadata():
+    events = []
+    for ident, articles, publishers in [(1, 3, 3), (2, 4, 2), (3, 4, 2), (4, 5, 1), (5, 4, 3)]:
+        day = f'2026-11-0{ident}'
+        article = dict(id=ident, title=f'기사 {ident}', publisher='언론사', published_date=day,
+                       url=f'https://example.com/{ident}')
+        events.append(dict(representative=article, article_count=articles, publisher_count=publishers, date_to=day))
+    articles = app.timeline_spike_articles(events)
+    assert [article['id'] for article in articles] == [4, 5, 3]
+    assert set(articles[0]) == {'id', 'title', 'publisher', 'published_date', 'url'}
+
+
+def test_monthly_report_source_counts_each_scoped_report_in_its_publication_month():
+    params = engine.validate_params({'keywords': '크리스마스 송년회', 'date_from': '2026-10-01',
+                                     'date_to': '2026-11-30', 'publisher': '동아일보'})
+    params['_duplicate_article_ids'] = [13]
+    source, values = engine.monthly_report_source(params, [1, 4, 7])
+    # 쓰기 없이 VALUES로 검증한다. PostgreSQL의 배열 입력과 날짜 형변환만 SQLite 문법으로 바꾼다.
+    seed_sql = 'SELECT article_id FROM unnest(%s::bigint[]) AS seed(article_id)'
+    duplicate_sql = 'SELECT unnest(%s::bigint[])'
+    source = (source.replace(seed_sql, 'SELECT value AS article_id FROM json_each(?)')
+              .replace(duplicate_sql, 'SELECT value FROM json_each(?)')
+              .replace('::date', '').replace(' OFFSET 0', '').replace('%s', '?'))
+    with sqlite3.connect(':memory:') as conn:
+        rows = conn.execute(f"""
+            WITH article_groups(article_id, group_id) AS (
+                VALUES (1, 101), (2, 101), (3, 101), (4, 102), (5, 102), (6, 102),
+                       (7, 103), (8, 103), (9, 103), (10, 103), (11, 103),
+                       (12, 101), (13, 103), (14, 102), (15, 103), (16, 104)
+            ), articles AS (
+                SELECT article_id AS id, CASE article_id
+                    WHEN 12 THEN '2026-10-31' WHEN 15 THEN '2026-12-01'
+                    ELSE '2026-11-01' END AS published_date
+                FROM article_groups
+            ), article_sources AS (
+                SELECT article_id, CASE article_id WHEN 14 THEN '다른 언론사' ELSE '동아일보' END AS publisher
+                FROM article_groups
+            ), matched AS ({source})
+            SELECT substr(published_date, 1, 7), count(*)
+            FROM matched JOIN articles ON id=article_id GROUP BY 1 ORDER BY 1
+        """, (json.dumps(values[0]), *values[1:-1], json.dumps(values[-1]))).fetchall()
+    assert len(values[0]) == 3
+    assert rows == [('2026-10', 1), ('2026-11', 11)]
 
 
 def test_frontend_dist_environment_variable(fixture_dir):
@@ -146,8 +205,7 @@ def test_report_builds_data_without_openai(client, monkeypatch, report_request, 
     assert '2026년 10월의 기사는 2건' in peak['text']
     assert article == {'text': '그달 대표 기사는 「삼성전자 주가 상승」입니다.', 'citations': [1]}
     assert timeline['sentences'] == [{
-        'month': '2026-10',
-        'text': '2026년 10월에는 「삼성전자 주가 상승」 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
+        'text': '초반에는 「삼성전자 주가 상승」 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
     }]
     assert not issues['sentences']
     assert data['footnotes'] == [{'number': 1, **representative['article']}]
@@ -188,7 +246,7 @@ def test_report_selects_by_publication_month_and_breaks_ties_deterministically(m
     assert february['article']['article_id'] == 9101
     assert (february['article_count'], february['publisher_count']) == (3, 3)
     assert march is None
-    assert [sentence['month'] for sentence in timeline['sentences']] == ['2025-12', '2026-01', '2026-02']
+    assert [sentence['text'].split()[0] for sentence in timeline['sentences']] == ['초반에는', '이후', '최근에는']
     assert [sentence['citations'] for sentence in timeline['sentences']] == [[1], [2], [3]]
     assert [item['article_id'] for item in result['footnotes']] == [900, 300, 9101]
     generate.assert_not_called()
@@ -215,7 +273,7 @@ def test_report_requires_all_keywords_in_a_title_and_uses_relevance_for_ties(mon
     monthly, _, timeline = result['sections']
     assert monthly['months'][0]['representative']['article']['article_id'] == 3
     assert monthly['months'][1]['representative'] is None
-    assert [row['month'] for row in timeline['sentences']] == ['2026-01']
+    assert [sentence['citations'] for sentence in timeline['sentences']] == [[1], [2]]
     assert [row['month'] for row in generate.call_args.args[1]['events']] == ['2026-01']
     assert 4 not in [a['article_id'] for e in generate.call_args.args[1]['events'] for a in e['articles']]
     topic_only = report.monthly_representatives([missing], lambda a: a['url'], [])
@@ -259,7 +317,9 @@ def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_se
                       {'text': '자료에 없는 문장', 'article_ids': [9999]}],
         'section_1': [{'text': '한국일보도 상승 소식을 보도했다.', 'article_ids': [6]}],
         'section_2': [{'text': '어떤 자료를 근거로 상승 원인을 설명했는가?', 'article_ids': [5]}],
-        'section_3': [{'month': '2026-10', 'text': '이후 한국일보도 주가 상승을 보도했다.', 'article_ids': [6]}],
+        'section_3': [{'text': '초반에는 동아일보가 주가 상승을 보도했다.', 'article_ids': [5]},
+                      {'text': '이후 한국일보도 주가 상승을 보도했다.', 'article_ids': [6]},
+                      {'text': '최근에는 두 언론사에서 상승 소식이 확인됐다.', 'article_ids': [5, 6]}],
         'section_4': [{'text': '제외된 항목', 'article_ids': [5]}],
     }, 1.2))
     monkeypatch.setattr(llm_openai, 'chat_json', generate)
@@ -275,7 +335,9 @@ def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_se
     assert custom['sentences'][0]['citations'] == [2]
     assert followups['sentences'][0]['citations'] == [1]
     assert timeline['sentences'] == [
-        {'month': '2026-10', 'text': '이후 한국일보도 주가 상승을 보도했다.', 'citations': [2]},
+        {'text': '초반에는 동아일보가 주가 상승을 보도했다.', 'citations': [1]},
+        {'text': '이후 한국일보도 주가 상승을 보도했다.', 'citations': [2]},
+        {'text': '최근에는 두 언론사에서 상승 소식이 확인됐다.', 'citations': [1, 2]},
     ]
     assert [(source['number'], source['url']) for source in data['footnotes']] == [
         (1, 'https://example.com/5'), (2, 'https://example.com/6'),
@@ -284,7 +346,7 @@ def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_se
     _, payload, schema = generate.call_args.args
     assert set(schema['properties']) == {'section_0', 'section_1', 'section_2', 'section_3'}
     assert schema['properties']['section_0']['items']['required'] == ['text', 'article_ids']
-    assert schema['properties']['section_3']['items']['required'] == ['month', 'text', 'article_ids']
+    assert schema['properties']['section_3']['items']['required'] == ['text', 'article_ids']
     assert payload['monthly_counts'] == [{'month': '2026-10', 'count': 2}]
     event, = payload['events']
     assert set(event) == {'month', 'representative_article_id', 'publisher_count', 'article_count', 'articles'}
@@ -295,8 +357,8 @@ def test_report_sends_one_structured_request_and_keeps_only_selected_grounded_se
     assert next(a for a in articles if a['article_id'] == 5)['keywords'] == ['삼성전자']
 
 
-def test_report_timeline_fills_only_missing_or_invalid_months(monkeypatch):
-    months = [f'2026-{number:02d}' for number in range(1, 6)]
+def test_report_timeline_keeps_grounded_flow_and_rejects_dates_and_invalid_citations(monkeypatch):
+    months = [f'2026-{number:02d}' for number in range(1, 10)]
     stats = {'monthly': [{'month': month, 'count': 2} for month in reversed(months)]}
     items = []
     for number, month in enumerate(months, start=1):
@@ -305,35 +367,39 @@ def test_report_timeline_fills_only_missing_or_invalid_months(monkeypatch):
         additional = {**article, 'id': number + 10, 'publisher': '한국일보', 'url': f'https://example.com/{number + 10}'}
         items.append({'group_id': number, 'representative': article, 'articles': [article, additional]})
 
-    def row(month, text, ids):
-        return {'month': month, 'text': text, 'article_ids': ids}
+    def row(text, ids):
+        return {'text': text, 'article_ids': ids}
 
     generate = Mock(return_value=({'section_0': [
-        row('2026-05', '이후 준비가 이어졌다고 한국일보가 보도했다.', [15, 15]),
-        row('2026-06', '입력에 없는 달', [4]),
-        row('2026-02', '다른 달의 기사까지 인용한 문장', [2, 11]),
-        row('2026-03', '입력에 없는 기사까지 인용한 문장', [3, 9999]),
-        row('2026-01', '동아일보가 준비 소식을 보도했다.', [1]),
-        row('2026-05', '중복된 달', [5]),
+        row('초반에는 동아일보가 준비 소식을 보도했다.', [1]),
+        row('2026년 2월에는 준비가 이어졌다.', [2]),
+        row('2026-03에 준비가 이어졌다.', [3]),
+        row('4월 보도에는 연월 표기가 있다.', [4]),
+        row('입력에 없는 기사까지 인용한 문장', [3, 9999]),
+        row('이후 여러 단계의 준비 소식이 이어졌다.', [2, 4, 2]),
+        row('최근에는 한국일보가 후속 준비를 전했다.', [19]),
     ]}, 0))
     monkeypatch.setattr(llm_openai, 'chat_json', generate)
     data = report.build_report(['주요 사건 타임라인'], {'stats': stats}, items, lambda a: a['url'])
     section, = data['sections']
     assert data['generation_status'] == 'complete'
-    assert [sentence['month'] for sentence in section['sentences']] == months
-    assert [sentence['text'] for sentence in section['sentences']] == [
-        '동아일보가 준비 소식을 보도했다.',
-        '2026년 2월에는 「2단계 준비」 관련 보도가 2개 언론사에서 2건 나왔습니다.',
-        '2026년 3월에는 「3단계 준비」 관련 보도가 2개 언론사에서 2건 나왔습니다.',
-        '2026년 4월에는 「4단계 준비」 관련 보도가 2개 언론사에서 2건 나왔습니다.',
-        '이후 준비가 이어졌다고 한국일보가 보도했다.',
+    assert section['sentences'] == [
+        {'text': '초반에는 동아일보가 준비 소식을 보도했다.', 'citations': [1]},
+        {'text': '이후 여러 단계의 준비 소식이 이어졌다.', 'citations': [2, 3]},
+        {'text': '최근에는 한국일보가 후속 준비를 전했다.', 'citations': [4]},
     ]
-    assert [sentence['citations'] for sentence in section['sentences']] == [[1], [2], [3], [4], [5]]
-    assert [(source['number'], source['article_id']) for source in data['footnotes']] == [
-        (1, 1), (2, 2), (3, 3), (4, 4), (5, 15),
-    ]
+    assert [source['article_id'] for source in data['footnotes']] == [1, 2, 4, 19]
     generate.assert_called_once()
 
+    generate.return_value = ({'section_0': [row('최근 준비 보도', [19]), row('초반 준비 보도', [1])]}, 0)
+    items[0]['representative']['title'] = '2026년 1월 준비 상황'
+    fallback = report.build_report(['주요 사건 타임라인'], {'stats': stats}, items, lambda a: a['url'])
+    sentences = fallback['sections'][0]['sentences']
+    assert len(sentences) == 5 and all(not report.TIMELINE_DATE.search(s['text']) for s in sentences)
+    assert sentences[0]['text'].startswith('초반에는 관련 보도가')
+    assert sentences[-1]['text'].startswith('최근에는')
+    assert [a['article_id'] for a in fallback['footnotes']] == [1, 3, 5, 7, 9]
+    assert generate.call_count == 2
 
 def test_report_preserves_data_when_openai_fails_and_skips_call_for_data_only(client, monkeypatch, report_request):
     body, _ = report_request
@@ -345,8 +411,7 @@ def test_report_preserves_data_when_openai_fails_and_skips_call_for_data_only(cl
     overview, monthly, timeline, issues = failed['sections']
     assert overview['sentences']
     assert timeline['sentences'] == [{
-        'month': '2026-10',
-        'text': '2026년 10월에는 「삼성전자 주가 상승」 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
+        'text': '초반에는 「삼성전자 주가 상승」 관련 보도가 2개 언론사에서 2건 나왔습니다.', 'citations': [1],
     }]
     assert issues['sentences'] == []
     body['outline'] = ['월별 보도 추이']
@@ -651,7 +716,7 @@ def test_deferred_keyword_search_reads_monthly_counts_only_to_limit_a_tier(monke
     assert len(result['events']) == 1 and len(result['related_events']) == 2 - len(core_ids)
     collect.assert_not_called()
     if len(core_ids) > params['limit']:
-        monthly.assert_called_once_with(conn, dict.fromkeys(core_ids, True))
+        monthly.assert_called_once_with(conn, params, dict.fromkeys(core_ids, True))
     else:
         monthly.assert_not_called()
 

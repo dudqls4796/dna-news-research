@@ -15,6 +15,7 @@ from mimetypes import guess_type
 import os
 from pathlib import Path
 import re
+from statistics import median
 from threading import Lock, Thread
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit, urlencode
@@ -29,7 +30,7 @@ try:
                          clean_month_title, timeline_articles, timeline_month_input, match_timeline_months,
                          event_coverage, timeline_context_label, timeline_month_representative, timeline_params,
                          unique_articles, normalized_title, consolidate_result_events,
-                         PERSON_BRANCH_CONTEXTS, REGISTERED_PERSON_NAMES, MAJOR_CATEGORIES,
+                         PERSON_BRANCH_CONTEXTS, REGISTERED_PERSON_NAMES, MAJOR_CATEGORIES, TIMELINE_SPIKE_ARTICLE_LIMIT,
                          followup_key, FOLLOWUP_WINDOW_DAYS, list_publishers, major_publishers, OTHER_PUBLISHERS)
 except ImportError:
     from report import build_report, report_outline
@@ -39,7 +40,7 @@ except ImportError:
                         clean_month_title, timeline_articles, timeline_month_input, match_timeline_months,
                         event_coverage, timeline_context_label, timeline_month_representative, timeline_params,
                         unique_articles, normalized_title, consolidate_result_events,
-                        PERSON_BRANCH_CONTEXTS, REGISTERED_PERSON_NAMES, MAJOR_CATEGORIES,
+                        PERSON_BRANCH_CONTEXTS, REGISTERED_PERSON_NAMES, MAJOR_CATEGORIES, TIMELINE_SPIKE_ARTICLE_LIMIT,
                         followup_key, FOLLOWUP_WINDOW_DAYS, list_publishers, major_publishers, OTHER_PUBLISHERS)
 
 HOST, PORT = "127.0.0.1", 8010
@@ -50,6 +51,10 @@ DATA_ABSENCE_MESSAGES = {
     'scope_empty': '해당 언론사·기간 기사가 DB에 없습니다.',
 }
 PARTIAL_SEARCH_NOTICE = '검색 시간 제한으로 현재까지 확인한 결과를 표시합니다.'
+TIMELINE_SPIKE_MIN_MONTHS = 3
+TIMELINE_SPIKE_MIN_RATIO = 2
+TIMELINE_SPIKE_MIN_BASELINE = 1
+TIMELINE_SPIKE_MAX_MONTHS = 3
 TIMELINE_SCRIPT = """const slot=document.getElementById('timeline-slot');
 if(slot){fetch(slot.dataset.url,{credentials:'same-origin'}).then(async r=>{
 if(!r.ok)throw new Error();const html=await r.text();
@@ -435,7 +440,7 @@ data-original-latest="{esc(latest)}" data-representative="{esc(rep.get('id', '')
 def render_stats(stats: dict, stats_ms: float = 0) -> str:
     monthly = stats["monthly"]
     total = sum(m["count"] for m in monthly)
-    basis = '연관 결과 기준' if stats['basis'] == 'related' else stats['basis']
+    basis = stats.get('basis_label') or ('연관 결과 기준' if stats['basis'] == 'related' else stats['basis'])
     aspects = ' · '.join(stats.get('aspects', ()))
     aspect_label = f' · 관점 적용 ({esc(aspects)})' if aspects else ''
     heading = f'''<section class="panel stats-panel" id="monthly-stats" aria-labelledby="monthly-heading">
@@ -992,8 +997,41 @@ def read_term_partition(value: str) -> dict | None:
     return partition
 
 
+def timeline_spike_months(rows: list[dict]) -> dict[str, float]:
+    active = [row['month'] for row in rows if row['count'] > 0]
+    if not active:
+        return {}
+    # 타임라인의 첫 보도월부터 마지막 보도월까지 빈 달도 중앙값에 넣는다.
+    first, last = min(active), max(active)
+    visible = [row for row in rows if first <= row['month'] <= last]
+    if len(visible) < TIMELINE_SPIKE_MIN_MONTHS:
+        return {}
+    baseline = max(TIMELINE_SPIKE_MIN_BASELINE, median(row['count'] for row in visible))
+    ranked = sorted(visible, key=lambda row: (row['count'], row['month']), reverse=True)
+    return {row['month']: round(row['count'] / baseline, 2) for row in ranked[:TIMELINE_SPIKE_MAX_MONTHS]
+            if row['count'] >= baseline * TIMELINE_SPIKE_MIN_RATIO}
+
+
+def timeline_spike_articles(events: list[dict]) -> list[dict]:
+    ranked = sorted(events, key=lambda event: (event['article_count'], event['publisher_count'],
+                                               str(event['date_to']), event['representative']['id']), reverse=True)
+    articles = []
+    seen = set()
+    for event in ranked:
+        article = event['representative']
+        if article['id'] in seen:
+            continue
+        seen.add(article['id'])
+        articles.append({key: article.get(key) for key in ('id', 'title', 'publisher', 'published_date')}
+                        | {'url': article_url(article)})
+        if len(articles) == TIMELINE_SPIKE_ARTICLE_LIMIT:
+            break
+    return articles
+
+
 def timeline_json(generated: dict, params: dict, reports: dict, followups: dict, *, notice: str = '',
-                  incomplete: list[str] | None = None) -> dict:
+                  incomplete: list[str] | None = None, monthly_counts: list[dict] | None = None,
+                  overview_candidates: dict | None = None) -> dict:
     items = []
     coverage = generated.get('month_coverage', {})
     by_month = {month: [] for month in coverage}
@@ -1006,6 +1044,12 @@ def timeline_json(generated: dict, params: dict, reports: dict, followups: dict,
         items.append(data)
         by_month.setdefault(start[:7], []).append(data)
     summaries = {month['month']: month for month in generated.get('months', [])}
+    monthly_counts = monthly_counts or []
+    counts = {row['month']: row['count'] for row in monthly_counts}
+    spikes = timeline_spike_months(monthly_counts)
+    for month in spikes:
+        by_month.setdefault(month, [])
+    overview = {}
     months = []
     for month, events in sorted(by_month.items()):
         summary = summaries.get(month)
@@ -1015,8 +1059,15 @@ def timeline_json(generated: dict, params: dict, reports: dict, followups: dict,
             label = clean_month_title(representative['representative']['title']) if events else '관련 사건 없음'
             summary = {'month': month, 'text': description or label,
                        'source': 'AI' if description else '제목' if events else '', 'checks': []}
-        months.append({**summary, **coverage.get(month, {}), 'event_count': len(events),
-                       'article_count': sum(len(event['articles']) for event in events)})
+        article_count = counts.get(month, sum(len(event['articles']) for event in events))
+        months.append({**summary, **coverage.get(month, {}), 'event_count': len(events), 'article_count': article_count,
+                       **({'article_spike': True} if month in spikes else {})})
+        if month in spikes:
+            overview[month] = {
+                'month': month, 'article_count': article_count, 'ratio': spikes[month],
+                'articles': timeline_spike_articles(events or (overview_candidates or {}).get(month, [])),
+                **({'text': summary['text']} if summary.get('source') not in ('제목', '') and summary.get('text') else {}),
+            }
     topic = params['q'] or ' · '.join(params['keywords']) or '주제'
     if coverage:
         first = params.get('date_from') or min(coverage)
@@ -1027,6 +1078,7 @@ def timeline_json(generated: dict, params: dict, reports: dict, followups: dict,
     status = generated.get('summary_status', '생략')
     return {
         'header': header, 'headline': generated.get('headline', ''), 'months': months, 'items': items,
+        'spike_months': [overview[month] for month in spikes],
         'lead': generated.get('lead') if status in ('통과', '재생성 통과') else None,
         'summary_status': status, 'summary_checks': generated.get('summary_checks', []),
         'llm_ms': generated.get('llm_ms', 0), 'llm_calls': generated.get('llm_calls', 0),
@@ -1099,7 +1151,9 @@ def handle_timeline(query: str, *, as_json: bool = False) -> tuple[str | dict, i
                 return {'error': '관련성 판정을 완료하지 못했습니다. 잠시 후 다시 시도하세요.'}, 503
             reports, followups = timeline_articles(generated['items'], params)
             if as_json:
-                return timeline_json(generated, params, reports, followups, notice=notice, incomplete=incomplete), 200
+                return timeline_json(generated, params, reports, followups, notice=notice, incomplete=incomplete,
+                                     monthly_counts=result.get('stats', {}).get('monthly', []),
+                                     overview_candidates=result.get('timeline_overview_candidates')), 200
             html = render_timeline(generated, params['keywords'], reports, followups,
                                    context_label=timeline_context_label(params),
                                    topic_label=params['q'] if params.get('mode') != 'digest' else '',

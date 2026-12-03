@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { timelineMonthRows } from './timelineMonths.js'
+import { revealTimelineMonth, timelineMonthRows } from './timelineMonths.js'
 import logoUrl from './assets/dice-logo-vector.svg'
 import { folderName, loadFavorites, memberApi } from './account.js'
 import { printArticles } from './articlePrint.js'
@@ -110,7 +110,17 @@ function ReportDetails({ label, rows, actions, sort }) {
   </details>
 }
 
+function SpikeArticles({ articles }) {
+  return <ul className="mt-2 space-y-2 [overflow-wrap:anywhere]">
+    {articles.map(article => <li key={article.id} className="text-sm">
+      <ArticleLink article={article} />
+      <span className={`${muted} block`}>{articleMeta(article)}</span>
+    </li>)}
+  </ul>
+}
+
 function Timeline({ data, notice, hasRelatedOnly, error, onRetry, actions }) {
+  const spikes = new Map((data?.spike_months ?? []).map(spike => [spike.month, spike]))
   const years = new Map()
   for (const month of data?.months ?? []) {
     const year = month.month.slice(0, 4)
@@ -134,20 +144,40 @@ function Timeline({ data, notice, hasRelatedOnly, error, onRetry, actions }) {
             {onRetry && <button type="button" className={small} onClick={onRetry}>다시 시도</button>}
           </div>}
           {data.items.length > 0 && data.filter_relaxed && <p className={`${muted} px-4`}>주제와 가까운 사건이 적어 유사도 기준을 완화했습니다.</p>}
+          {data.lead && <details className="ai-summary"><summary>✳ &nbsp; AI 요약 보기{data.model && ` (${data.model})`} <span>＋</span></summary><p>{data.lead}</p></details>}
+          {spikes.size > 0 && <section className="border-b border-[#eee] bg-[#fafafa] px-5 py-4 sm:px-8">
+            <h3 className="text-base font-bold">기사가 몰린 달</h3>
+            <p className={muted}>첫 보도월부터 마지막 보도월까지 월별 기사 수의 중앙값(최소 1건)과 비교합니다.</p>
+            <ul className="mt-2 divide-y divide-[#eee]">
+              {[...spikes.values()].map(spike => <li key={spike.month} className="py-3">
+                <button type="button" className="flex flex-wrap items-baseline gap-x-2 text-left hover:underline"
+                  aria-controls={`timeline-month-${spike.month}`}
+                  onClick={() => revealTimelineMonth(document.getElementById(`timeline-month-${spike.month}`))}>
+                  <strong>{monthLabel(spike.month)}</strong>
+                  <span className={muted}>기사 {number(spike.article_count)}건 · 평소 대비 {number(spike.ratio)}배</span>
+                  <span className={muted}>월별 사건 보기 ↓</span>
+                </button>
+                {spike.text && <p className="mt-1 text-sm text-[#444]">{spike.text}</p>}
+                <SpikeArticles articles={spike.articles} />
+              </li>)}
+            </ul>
+          </section>}
           {[...years.entries()].reverse().map(([year, months], index) => {
             const rows = timelineMonthRows(months)
             const count = rows.at(-1).end - rows[0].start + 1
             return <details key={year} open={index === 0} className="border-b border-[#eee] last:border-0">
             <summary className="flex flex-wrap items-baseline gap-3 px-[33px] py-4"><b className="text-[22px] font-extrabold">{year}년</b>
               <span className={muted}>{number(count)}개월 · 표시 사건 {number(months.reduce((sum, m) => sum + m.event_count, 0))}개 · 보도 {number(months.reduce((sum, m) => sum + m.article_count, 0))}건</span></summary>
-            <div className="pl-2">{rows.map(({ start, end, month }) => !month
+            <div className="pl-2">{rows.map(({ start, end, month, hasArticles }) => !month
               ? <p key={start} className={`${muted} month border-t border-[#eee] py-2`}>
-                {start === end ? start : `${start}~${end}`}월 관련 보도 없음</p>
-              : <details key={start} className="month">
+                {start === end ? start : `${start}~${end}`}월 관련 {hasArticles ? '사건' : '보도'} 없음</p>
+              : <details key={start} id={`timeline-month-${month.month}`} className="month scroll-mt-6">
               <summary><span className="month-number">{Number(month.month.slice(5))}월</span><span><b>{month.text}</b>
+                {month.article_spike && <span className={`${tag} ml-2 inline-block !px-2 !py-0.5 !text-[11px]`}>기사 급증</span>}
                 <small>{month.source && `${flowLabels[month.source] || month.source} · `}사건 {number(month.event_count)}개
-                  {month.hidden_event_count > 0 && ` 외 ${number(month.hidden_event_count)}개`} · 표시된 보도 {number(month.article_count)}건</small>
+                  {month.hidden_event_count > 0 && ` 외 ${number(month.hidden_event_count)}개`} · 관련 보도 {number(month.article_count)}건</small>
               </span><i>⌄</i></summary>
+              {month.event_count === 0 && <div className="mb-5 pl-2 sm:pl-20"><SpikeArticles articles={spikes.get(month.month)?.articles ?? []} /></div>}
               <div className="events">{(eventsByMonth.get(month.month) ?? []).map(event => <article className="event [overflow-wrap:anywhere]" key={event.event_index}>
                 <div className="event-dot"></div><div className="event-date">{event.date_label}</div>
                 {event.summary_sentences?.map(({ text, articles }, index) => <p key={index} className="my-2 leading-relaxed !text-[#333]">
@@ -171,7 +201,6 @@ function Timeline({ data, notice, hasRelatedOnly, error, onRetry, actions }) {
             </details>)}</div>
             </details>
           })}
-          {data.lead && <details className="ai-summary"><summary>✳ &nbsp; AI 요약 보기{data.model && ` (${data.model})`} <span>＋</span></summary><p>{data.lead}</p></details>}
           {data.items.length > 0 && <p className={`${muted} p-4`}>기사 제목과 키워드를 바탕으로 정리했습니다. 자세한 내용은 근거 기사를 확인하세요.</p>}
         </>}
     </div>
@@ -204,7 +233,8 @@ function Trend({ stats, selectedMonth, onSelectMonth, onClear }) {
   const total = visibleMonths.reduce((sum, month) => sum + month.count, 0)
   const range = visibleMonths.length ? `${visibleMonths[0].month.replace('-', '.')} — ${visibleMonths.at(-1).month.replace('-', '.')}` : ''
   return <section id="trend" className="section"><div className="section-inner rounded-[14px] bg-white p-8">
-    <div className="section-heading flex items-end justify-between gap-4"><div><h2>월별 기사 추이</h2><p>{stats.basis === 'related' ? '연관 결과 기준 · ' : ''}관련 기사 수 {number(total)}건</p></div>{range && <span className={tag}>{range}</span>}</div>
+    <div className="section-heading flex items-end justify-between gap-4"><div><h2>월별 기사 추이</h2><p>관련 기사 수 {number(total)}건</p>
+      {(stats.basis_label || stats.basis) && <p>{stats.basis_label || (stats.basis === 'related' ? '연관 결과 기준' : stats.basis)}</p>}</div>{range && <span className={tag}>{range}</span>}</div>
     <div className="chart-card bg-white">
       <div className="chart-title flex flex-wrap items-center justify-between gap-2"><div><span>ARTICLE TREND</span><b>월별 보도량</b></div>
         <select aria-label="연도" value={activeYear} onChange={event => setSelectedYear(event.target.value)}

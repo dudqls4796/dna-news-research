@@ -199,6 +199,7 @@ TIMELINE_RELEVANCE_BATCH = 8
 TIMELINE_Q_MIN_COS = 0.83
 TIMELINE_LIMIT = 10
 TIMELINE_MONTH_LIMIT = 3
+TIMELINE_SPIKE_ARTICLE_LIMIT = 3
 TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
@@ -4638,6 +4639,29 @@ def stats_aspects(params: dict) -> dict[str, str]:
     return aspects
 
 
+def monthly_report_source(params: dict, ids) -> tuple[str, tuple]:
+    scope, values = article_filter(params, correlated_publisher=True, dedupe=False)
+    context, context_values = context_filter(params)
+    unique, unique_values = duplicate_filter(params, 'g.article_id')
+    article_join = 'JOIN articles a ON a.id=g.article_id' if scope or context else ''
+    # 검색에 걸린 동일 보도 묶음은 한 번만 확장하고, 기사 ID를 합집합으로 센다.
+    # 월은 묶음의 대표 날짜가 아닌 각 기사의 발행일로 정한다.
+    return f"""
+        WITH seeds AS MATERIALIZED (SELECT article_id FROM unnest(%s::bigint[]) AS seed(article_id)),
+        matched_groups AS (
+            SELECT DISTINCT g.group_id FROM seeds s
+            JOIN article_groups g ON g.article_id=s.article_id
+        )
+        SELECT article_id FROM seeds
+        UNION
+        SELECT g.article_id FROM matched_groups mg
+        JOIN article_groups g ON g.group_id=mg.group_id
+        {article_join}
+        WHERE TRUE {scope} {context} {unique}
+        ORDER BY article_id
+    """, (ids, *values, *context_values, *unique_values)
+
+
 def stats_query(keywords: list[str], candidate_ids=None, params: dict | None = None, *,
                 aspects: dict[str, str] | None = None, core_scope: bool = False,
                 monthly_title_ids: list[int] | None = None, excluded_keywords: list[str] | None = None,
@@ -4655,7 +4679,7 @@ def stats_query(keywords: list[str], candidate_ids=None, params: dict | None = N
         if params['mode'] == 'digest':
             source, values = f'SELECT a.id AS article_id FROM articles a WHERE TRUE {conditions}', filter_values
         else:
-            source, values = 'SELECT article_id FROM unnest(%s::bigint[]) c(article_id)', (candidate_ids,)
+            source, values = monthly_report_source(params, candidate_ids)
         conditions, filter_values = '', ()
         context_conditions, context_values = '', ()
         aspects, keywords = {}, []
@@ -4724,18 +4748,24 @@ def stats_query(keywords: list[str], candidate_ids=None, params: dict | None = N
                 SELECT *, row_number() OVER (
                     PARTITION BY month ORDER BY context_hit DESC, (publisher_count > 1) DESC,
                         title_hit DESC, publisher_count DESC, article_count DESC, date_to DESC, representative_id DESC
-                ) AS rank FROM coverage
+                ) AS rank, row_number() OVER (
+                    PARTITION BY month ORDER BY article_count DESC, publisher_count DESC, date_to DESC, representative_id DESC
+                ) AS overview_rank FROM coverage
             ), display_candidates AS (
                 SELECT *, row_number() OVER (
                     PARTITION BY month ORDER BY CASE WHEN rank <= %s THEN 0 WHEN title_relevance THEN 1 ELSE 2 END, rank
                 ) AS display_rank FROM ranked_events
             )
-            SELECT COALESCE(jsonb_agg(to_jsonb(r) - 'rank' - 'display_rank' ORDER BY month, rank), '[]'::jsonb)
-            FROM display_candidates r WHERE display_rank <= %s
+            SELECT COALESCE(jsonb_agg(to_jsonb(r) - 'rank' - 'display_rank' - 'overview_rank'
+                       || jsonb_build_object('display_candidate', r.display_rank <= limits.display_limit,
+                                             'overview_candidate', r.overview_rank <= limits.overview_limit)
+                       ORDER BY month, rank), '[]'::jsonb)
+            FROM display_candidates r CROSS JOIN (SELECT %s::int AS display_limit, %s::int AS overview_limit) limits
+            WHERE r.display_rank <= limits.display_limit OR r.overview_rank <= limits.overview_limit
         ) AS monthly_event_candidates"""
         # LLM 후보 자리를 먼저 확보하고 나머지는 전체 월에서 제목 근거가 있는 사건부터 읽는다.
         representative_values = (*representative_values, monthly_title_ids, TIMELINE_MONTH_REVIEW_LIMIT,
-                                 TIMELINE_CANDIDATES + TIMELINE_MONTH_LIMIT)
+                                 TIMELINE_CANDIDATES + TIMELINE_MONTH_LIMIT, TIMELINE_SPIKE_ARTICLE_LIMIT)
     title_column = (', a.id' if context_conditions else '') + (', a.title' if context_conditions or representatives else '')
     if excluded_keywords is None:
         excluded_keywords = sorted(KEYWORD_STOPWORDS | aspects.keys() | {
@@ -4820,23 +4850,27 @@ def collect_core_stats(conn, params: dict, core: dict[int, bool], terms: dict, *
     sql, values = stats_query([], ids, params, core_scope=True, monthly_title_ids=title_ids,
                               excluded_keywords=exclusions, include_keywords=include_keywords)
     row = conn.execute(sql, values).fetchone()
-    basis = '핵심 결과 판정을 통과한 전체 기사'
+    basis = '핵심 결과와 동일 보도 기사 (중복 수집 제외, 발행월 기준)'
     if related_ids is not None:
         basis = 'related'
     elif params['mode'] == 'digest':
         basis = '지정 기간·분류에 해당하는 전체 기사'
     return {'basis': basis, 'monthly': row['monthly'], **({'core_terms': list(terms)} if terms else {}),
+            **({'basis_label': '연관 결과와 동일 보도 기사 (중복 수집 제외, 발행월 기준)'}
+               if related_ids is not None else {}),
             **({'monthly_event_candidates': row['monthly_event_candidates']} if cover_months else {})}
 
 
-def monthly_counts_for_selection(conn, ids) -> list[dict]:
+def monthly_counts_for_selection(conn, params: dict, ids) -> list[dict]:
     # 사건 배분에는 기사 수만 필요하다. 차트의 빈 달과 키워드 순위는 별도 요청에서 계산한다.
-    return conn.execute("""
+    source, values = monthly_report_source(params, sorted(ids))
+    return conn.execute(f"""
+        WITH matched AS MATERIALIZED ({source})
         SELECT to_char(date_trunc('month', a.published_date), 'YYYY-MM') AS month, count(*) AS count
-        FROM unnest(%s::bigint[]) matched(id)
-        CROSS JOIN LATERAL (SELECT published_date FROM articles WHERE id=matched.id OFFSET 0) a
+        FROM matched m
+        CROSS JOIN LATERAL (SELECT published_date FROM articles WHERE id=m.article_id OFFSET 0) a
         GROUP BY 1
-    """, (sorted(ids),)).fetchall()
+    """, values).fetchall()
 
 
 def collect_stats(conn, params: dict, candidate_ids=None) -> tuple[dict, list[int]]:
@@ -5389,7 +5423,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
                                    for tier in ('core', 'related')):
         # 표시 한도를 넘는 등급이 있을 때만 사건 배분용 월별 건수를 읽는다.
         monthly = search_stage(conn, params, incomplete, 'monthly',
-                               lambda: monthly_counts_for_selection(conn, related_ids if related_ids is not None else core),
+                               lambda: monthly_counts_for_selection(conn, params, related_ids if related_ids is not None else core),
                                [], limit_ms=2000, reserve_ms=1100)
     timings['monthly_ms'] = (perf_counter() - monthly_started) * 1000
     if stats_mode == 'only':
@@ -5479,10 +5513,18 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         if not event['publishers'] and (publisher := event['representative']['publisher']):
             event.update(publishers=[publisher])
             event.update(event_coverage(event))
-    month_candidates = {}
+    month_candidates, overview_candidates = {}, {}
     for event in monthly_candidates:
         article = by_id[event['representative_id']]
-        month_candidates.setdefault(event['month'][:7], []).append({
+        month = event['month'][:7]
+        if event.get('overview_candidate', True):
+            overview_candidates.setdefault(month, []).append({
+                'representative': article, 'article_count': event['article_count'],
+                'publisher_count': len(event['publishers'] or []), 'date_to': event['date_to'],
+            })
+        if not event.get('display_candidate', True):
+            continue
+        month_candidates.setdefault(month, []).append({
             **{key: event[key] for key in ('group_id', 'grouped', 'date_from', 'date_to', 'article_count')},
             'tier': 'related' if stats['basis'] == 'related' else 'core',
             'representative': article, 'matches': [article], 'publishers': event['publishers'] or [],
@@ -5519,7 +5561,8 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
     return {"events": primary, "related_events": related,
             **({'incomplete': incomplete} if incomplete else {}),
             **({'monthly_event_selection': True} if timeline and monthly_selection else {}),
-            **({'timeline_month_candidates': month_candidates} if cover_months else {}),
+            **({'timeline_month_candidates': month_candidates, 'timeline_overview_candidates': overview_candidates}
+               if cover_months else {}),
             "candidate_count": len(rows), "excluded_candidate_count": len(rows) - similarity_count,
             "excluded_articles": excluded_articles, "excluded_categories": params.get('excluded_categories', []),
             **({'national_team_sports': sports, 'other_articles': other_articles} if sports else
