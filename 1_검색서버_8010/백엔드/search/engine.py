@@ -2915,9 +2915,10 @@ def summarize_timeline_events(events: list[dict], params: dict, deadline: float 
 def generate_monthly_timeline(result: dict, params: dict, *, started: float) -> dict:
     candidates = result['timeline_month_candidates']
     ask_relevance = bool(params['q'] and params.get('mode') != 'digest')
-    key = (TIMELINE_REVISION, 'monthly-cards-title-relevance', llm_model(), params['q'], tuple(params['keywords']),
-           params.get('mode'), json.dumps(candidates, ensure_ascii=False, sort_keys=True))
-    if (cached := _cache_get(_timeline_cache, key)) is not None:
+    key = None if result.get('incomplete') else (
+        TIMELINE_REVISION, 'monthly-cards-title-relevance', llm_model(), params['q'], tuple(params['keywords']),
+        params.get('mode'), json.dumps(candidates, ensure_ascii=False, sort_keys=True))
+    if key is not None and (cached := _cache_get(_timeline_cache, key)) is not None:
         return {**cached, 'cached': True, 'generation_ms': (perf_counter() - started) * 1000}
     months = {}
     for month, rows in sorted(candidates.items()):
@@ -2981,7 +2982,7 @@ def generate_monthly_timeline(result: dict, params: dict, *, started: float) -> 
                            '일부 통과' if descriptions else '생략'),
         'generation_ms': (perf_counter() - started) * 1000,
     }
-    if not ai_error:
+    if key is not None and not ai_error:
         _cache_put(_timeline_cache, key, timeline)
     return timeline
 
@@ -3023,7 +3024,7 @@ def generate_timeline(result: dict, *, data_only: bool = False) -> dict:
     retrieved_count = len(candidates)
     query_min_cos = timeline_query_min_cos() if params['keywords'] and params['q'] else 0.85
     candidate_ms = (perf_counter() - started) * 1000
-    key = None if data_only else (TIMELINE_REVISION, llm_model(),
+    key = None if data_only or result.get('incomplete') else (TIMELINE_REVISION, llm_model(),
            tuple(sorted(params["keywords"])), params["q"], params["limit"],
            tuple(params.get('required_terms', ())), tuple(params.get('supporting_terms', ())),
            params.get('date_from'), params.get('date_to'), params.get('publisher'),
@@ -3063,7 +3064,8 @@ def generate_timeline(result: dict, *, data_only: bool = False) -> dict:
                     'candidate_count': retrieved_count, 'filtered_candidate_count': 0, 'merged_count': 0,
                     'query_min_cos': query_min_cos, 'filter_relaxed': filter_relaxed, 'no_relevant_events': has_query,
                     'generation_ms': (perf_counter() - started) * 1000}
-        _cache_put(_timeline_cache, key, timeline)
+        if key is not None:
+            _cache_put(_timeline_cache, key, timeline)
         return timeline
     if params['keywords'] or not has_query or core_with_support:
         centers = timeline_centers(candidates, *filtered_params)
@@ -3170,14 +3172,17 @@ def generate_timeline(result: dict, *, data_only: bool = False) -> dict:
                 'relevance_status': relevance_status, 'relevance_ms': relevance_ms, 'relevance_excluded_count': excluded,
                 'no_relevant_events': has_query and not matched['items'],
                 'generation_ms': (perf_counter() - started) * 1000}
-    if raw is not None or (
-            relevance_status == '판정 완료' and (not eligible or relevance_calls == 2)):
+    if key is not None and (raw is not None or (
+            relevance_status == '판정 완료' and (not eligible or relevance_calls == 2))):
         _cache_put(_timeline_cache, key, timeline)
     return timeline
 
 
 class SearchError(Exception):
     """접속값·원본 예외를 담지 않는 공개 오류."""
+
+
+SEARCH_TIMEOUT_MESSAGE = '검색 시간이 초과되었습니다. 기간이나 검색어를 좁혀 다시 시도하세요.'
 
 
 def normalized_article_title_sql(title: str) -> str:
@@ -4475,17 +4480,19 @@ def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, cor
         # 조건이 있으면 해당 집합 안에서 정확 거리 평가한다. HNSW 후필터로 후보가 고갈되는 것을 막는다.
         # 조건이 없으면 기존 HNSW 거리 정렬/LIMIT을 그대로 사용한다.
         if scope:
+            # 정확 검색을 유지하면서 중간 결과에 전체 벡터 대신 거리만 저장한다.
             prefix = f'''eligible AS MATERIALIZED (
-                SELECT e.article_id, e.embedding FROM articles a
+                SELECT e.article_id, e.embedding <=> %s::vector AS distance FROM articles a
                 JOIN article_embeddings e ON e.article_id=a.id WHERE TRUE {conditions}
             ), '''
-        relation = 'eligible' if scope else 'article_embeddings'
-        unique, unique_values = duplicate_filter(params, 'article_id') if not scope else ('', ())
-        predicate = f' WHERE TRUE{unique}' if unique else ''
-        source = f"""SELECT article_id, embedding <=> %s::vector AS distance
-                    FROM {relation}{predicate} ORDER BY distance LIMIT %s"""
+            source = 'SELECT article_id, distance FROM eligible ORDER BY distance LIMIT %s'
+        else:
+            unique, unique_values = duplicate_filter(params, 'article_id')
+            predicate = f' WHERE TRUE{unique}' if unique else ''
+            source = f"""SELECT article_id, embedding <=> %s::vector AS distance
+                        FROM article_embeddings{predicate} ORDER BY distance LIMIT %s"""
         score = "1-c.distance"
-        values = (*filter_values, vector, VECTOR_CANDIDATES) if scope else (vector, *unique_values, VECTOR_CANDIDATES)
+        values = (vector, *filter_values, VECTOR_CANDIDATES) if scope else (vector, *unique_values, VECTOR_CANDIDATES)
         if category_sql:
             extra = f', {category_sql} AS {category_column}'
             values += category_values
@@ -5168,9 +5175,9 @@ def passes_result_filter(row: dict, min_cos: float, *, use_context_penalty: bool
 
 def search_stage(conn, params, incomplete, stage, operation, fallback, *, limit_ms=10000, reserve_ms=0):
     deadline = params.get('_search_deadline')
-    if deadline is None:
-        return operation()
-    budget = min(limit_ms, int((deadline - perf_counter()) * 1000) - reserve_ms)
+    budget = limit_ms
+    if deadline is not None:
+        budget = min(budget, int((deadline - perf_counter()) * 1000) - reserve_ms)
     if budget > 0:
         try:
             with conn.transaction():
@@ -5222,7 +5229,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         started = perf_counter()
         stats = collect_core_stats(conn, params, core, terms)
         timings['monthly_ms'] = (perf_counter() - started) * 1000
-        return {'stats': stats, 'timings': timings}
+        return {'stats': stats, 'timings': timings, **({'incomplete': incomplete} if incomplete else {})}
     started = perf_counter()
     compound, lexical = {}, []
     if terms and not core:
@@ -5353,8 +5360,10 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
     excluded_rows.sort(key=lambda row: (row.get('rank_score', row['score']), row['id']), reverse=True)
     events = fold_events(result_rows, params["mode"])
     if count_only:
+        if incomplete:
+            raise SearchError(SEARCH_TIMEOUT_MESSAGE)
         return {'event_count': min(len(events), params['limit'])}
-    absence = date_window_absence(params, terms) if not core and not result_rows and stats_mode != 'only' else {}
+    absence = date_window_absence(params, terms) if not (core or result_rows or incomplete) and stats_mode != 'only' else {}
     related_ids = None
     if not core and (lexical or result_rows) and params['mode'] != 'digest':
         # 전체 단어 일치 기사와 유사도 기준을 통과한 후보를 중복 없이 집계한다.
@@ -5384,7 +5393,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
                                [], limit_ms=2000, reserve_ms=1100)
     timings['monthly_ms'] = (perf_counter() - monthly_started) * 1000
     if stats_mode == 'only':
-        return {'stats': stats, 'timings': timings}
+        return {'stats': stats, 'timings': timings, **({'incomplete': incomplete} if incomplete else {})}
     started = perf_counter()
     group_ids = [e["group_id"] for e in events if e["grouped"]]
     # 전체 article_groups를 집계하지 않고 반환할 사건만 group_id 인덱스로 일괄 조회.
@@ -5574,6 +5583,8 @@ def search_snapshot_results(conn, params, vector, *, timeline, sort, cover_month
                         **({'cover_months': True} if cover_months else {}),
                         **({'stats_mode': stats_mode} if stats_mode != 'full' else {}))
     if stats_mode == 'only':
+        if incomplete:
+            result['incomplete'] = [*incomplete, *result.get('incomplete', [])]
         return result
     events = result['events'] + result.get('related_events', [])
     if include_followups and events:
@@ -5755,6 +5766,9 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
         result['cache_hit'] = cached is not None
     except SearchError:
         raise
+    except psycopg.errors.QueryCanceled:
+        logger.exception('검색 SQL 시간이 초과되었습니다.')
+        raise SearchError(SEARCH_TIMEOUT_MESSAGE) from None
     except Exception:
         logger.exception("검색 처리 중 예외가 발생했습니다.")
         raise SearchError("검색 실패: 로컬 모델 캐시·CUDA·DB 연결·읽기 권한을 확인하세요.") from None
@@ -6214,8 +6228,8 @@ def self_test() -> None:
                       ranked_candidate_count=4) for i, score, day in (
         (1, .9, '2026-01-01'), (2, .86, '2026-01-02'),
         (3, .84, '2026-01-03'), (4, .8, '2026-01-03'))]
-    mock_conn = Mock()
-    def fake_execute(sql, values):
+    mock_conn = MagicMock()
+    def fake_execute(sql, values=None):
         response = Mock()
         if 'FROM articles a LEFT JOIN article_sources' in sql:
             response.fetchall.return_value = [dict(id=i, title=str(i), published_date='2026-01-01',

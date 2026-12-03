@@ -128,7 +128,7 @@ function Timeline({ data, notice, hasRelatedOnly, error, onRetry, actions }) {
     <div className="timeline-card overflow-hidden bg-white">
       {error ? <div className="flex flex-wrap items-center gap-3 p-4"><p role="alert" className={errorText}>{error}</p>{onRetry && <button type="button" className={small} onClick={onRetry}>다시 시도</button>}</div>
         : !data ? <p role="status" className={`${muted} p-4`}>{notice || '사건 흐름을 정리하고 있습니다. 잠시 기다려 주세요.'}</p> : <>
-          {data.notice && <p role="status" className={`${muted} p-4`}>{hasRelatedOnly && !data.items.length ? '타임라인으로 정리할 사건이 없습니다.' : data.notice}</p>}
+          {data.notice && <p role="status" className={`${muted} p-4`}>{hasRelatedOnly && !data.items.length && !data.incomplete ? '타임라인으로 정리할 사건이 없습니다.' : data.notice}</p>}
           {data.ai_error && <div className="flex flex-wrap items-center gap-3 px-4 py-2">
             <p role="alert" className={errorText}>{data.ai_error} 사건은 기사 제목으로 표시합니다.</p>
             {onRetry && <button type="button" className={small} onClick={onRetry}>다시 시도</button>}

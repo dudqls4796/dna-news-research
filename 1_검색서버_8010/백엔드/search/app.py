@@ -19,11 +19,13 @@ from threading import Lock, Thread
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit, urlencode
 
+from psycopg.errors import QueryCanceled
+
 try:
     from .report import build_report, report_outline
     from .llm_openai import configuration_error, llm_model
     from .engine import (SearchError, LLMConfigurationError, LLMError, LLMUnavailable, QuestionConversionError, search, start_model_warmup, warm_duplicate_snapshot,
-                         generate_timeline,
+                         generate_timeline, SEARCH_TIMEOUT_MESSAGE,
                          clean_month_title, timeline_articles, timeline_month_input, match_timeline_months,
                          event_coverage, timeline_context_label, timeline_month_representative, timeline_params,
                          unique_articles, normalized_title, consolidate_result_events,
@@ -33,7 +35,7 @@ except ImportError:
     from report import build_report, report_outline
     from llm_openai import configuration_error, llm_model
     from engine import (SearchError, LLMConfigurationError, LLMError, LLMUnavailable, QuestionConversionError, search, start_model_warmup, warm_duplicate_snapshot,
-                        generate_timeline,
+                        generate_timeline, SEARCH_TIMEOUT_MESSAGE,
                         clean_month_title, timeline_articles, timeline_month_input, match_timeline_months,
                         event_coverage, timeline_context_label, timeline_month_representative, timeline_params,
                         unique_articles, normalized_title, consolidate_result_events,
@@ -47,6 +49,7 @@ RESULT_FILTERS = {'within': 150, 'without': 150, 'within_from': 10, 'within_to':
 DATA_ABSENCE_MESSAGES = {
     'scope_empty': '해당 언론사·기간 기사가 DB에 없습니다.',
 }
+PARTIAL_SEARCH_NOTICE = '검색 시간 제한으로 현재까지 확인한 결과를 표시합니다.'
 TIMELINE_SCRIPT = """const slot=document.getElementById('timeline-slot');
 if(slot){fetch(slot.dataset.url,{credentials:'same-origin'}).then(async r=>{
 if(!r.ok)throw new Error();const html=await r.text();
@@ -989,7 +992,8 @@ def read_term_partition(value: str) -> dict | None:
     return partition
 
 
-def timeline_json(generated: dict, params: dict, reports: dict, followups: dict, *, notice: str = '') -> dict:
+def timeline_json(generated: dict, params: dict, reports: dict, followups: dict, *, notice: str = '',
+                  incomplete: list[str] | None = None) -> dict:
     items = []
     coverage = generated.get('month_coverage', {})
     by_month = {month: [] for month in coverage}
@@ -1031,6 +1035,7 @@ def timeline_json(generated: dict, params: dict, reports: dict, followups: dict,
         'relevance_status': generated.get('relevance_status', '미실행'),
         'relevance_excluded_count': generated.get('relevance_excluded_count', 0),
         **({'ai_error': generated['ai_error']} if generated.get('ai_error') else {}),
+        **({'incomplete': incomplete} if incomplete else {}),
         'notice': notice or ('질문과 관련된 사건을 찾지 못했습니다.' if not items else ''),
     }
 
@@ -1052,26 +1057,36 @@ def handle_report(body: dict) -> tuple[dict, int]:
                                   as_json=True, timeline=True, cover_months=True)
     if status != 200:
         return result, status
-    generated = generate_timeline(result, data_only=True)
-    reports, _ = timeline_articles(generated['items'], timeline_params(result), report_only=True)
-    items = timeline_display_items(generated['items'], reports, {})
-    return build_report(outline, result, items, article_url), 200
+    try:
+        generated = generate_timeline(result, data_only=True)
+        reports, _ = timeline_articles(generated['items'], timeline_params(result), report_only=True)
+        items = timeline_display_items(generated['items'], reports, {})
+        report = build_report(outline, result, items, article_url)
+    except QueryCanceled:
+        logging.getLogger(__name__).exception('보고서 SQL 시간이 초과되었습니다.')
+        return {'error': SEARCH_TIMEOUT_MESSAGE}, 400
+    if incomplete := result.get('incomplete'):
+        report.update(notice=PARTIAL_SEARCH_NOTICE, incomplete=incomplete)
+    return report, 200
 
 
 def handle_timeline(query: str, *, as_json: bool = False) -> tuple[str | dict, int]:
     result, status = handle_query(query, as_json=True, timeline=True, cover_months=as_json)
     if status != 200:
         return (result if as_json else f'<p class="hint">{esc(result["error"])}</p>'), status
+    incomplete = result.get('incomplete')
+    notice = PARTIAL_SEARCH_NOTICE if incomplete else ''
     try:
         params = timeline_params(result)
         if as_json and params['mode'] == 'empty' and not result.get('ai_error'):
             return timeline_json({'items': []}, params, {}, {}), 200
         if message := result.get('data_absence_message') or DATA_ABSENCE_MESSAGES.get(result.get('data_absence')):
             if as_json:
-                return timeline_json({'items': []}, params, {}, {}, notice=message), 200
+                return timeline_json({'items': []}, params, {}, {}, notice=notice or message,
+                                     incomplete=incomplete), 200
             html = timeline_notice(message)
         elif (ai_error := result.get('ai_error') or (
-            configuration_error() if not params['q'] and not (
+            configuration_error() if not incomplete and not params['q'] and not (
                 result.get('events') or result.get('related_events') or result.get('timeline_month_candidates')) else None
         )):
             if as_json:
@@ -1084,11 +1099,13 @@ def handle_timeline(query: str, *, as_json: bool = False) -> tuple[str | dict, i
                 return {'error': '관련성 판정을 완료하지 못했습니다. 잠시 후 다시 시도하세요.'}, 503
             reports, followups = timeline_articles(generated['items'], params)
             if as_json:
-                return timeline_json(generated, params, reports, followups), 200
+                return timeline_json(generated, params, reports, followups, notice=notice, incomplete=incomplete), 200
             html = render_timeline(generated, params['keywords'], reports, followups,
                                    context_label=timeline_context_label(params),
                                    topic_label=params['q'] if params.get('mode') != 'digest' else '',
                                    requested_period=(params.get('date_from'), params.get('date_to')))
+        if notice:
+            html = timeline_notice(notice) + html
     except (LLMConfigurationError, LLMUnavailable) as exc:
         if as_json:
             return {'error': str(exc)}, 503
@@ -1097,6 +1114,11 @@ def handle_timeline(query: str, *, as_json: bool = False) -> tuple[str | dict, i
         if as_json:
             return {'error': str(exc)}, 502
         html = f'<section class="panel"><p class="hint">{esc(exc)}</p></section>'
+    except QueryCanceled:
+        logging.getLogger(__name__).exception('타임라인 SQL 시간이 초과되었습니다.')
+        if as_json:
+            return {'error': SEARCH_TIMEOUT_MESSAGE}, 400
+        html = timeline_notice(SEARCH_TIMEOUT_MESSAGE)
     except Exception:
         if as_json:
             return {'error': '타임라인을 정리하지 못했습니다. 잠시 후 다시 시도하세요.'}, 500

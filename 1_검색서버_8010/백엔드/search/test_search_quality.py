@@ -56,7 +56,7 @@ def test_named_title_threshold_and_context_adjusted_sort():
     assert engine.sort_result_events(events, 'combined') == events[::-1]
 
 
-def test_similarity_search_ranks_by_displayed_score_before_the_result_limit(monkeypatch):
+def test_similarity_search_ranks_by_displayed_score_before_the_result_limit(monkeypatch, mock_search_queries):
     params = engine.validate_params({'keywords': '누리호', 'q': '누리호', 'limit': 3})
     rows = [
         dict(id=1, published_date='2026-10-09', score=None, rank_score=1.1),
@@ -72,8 +72,8 @@ def test_similarity_search_ranks_by_displayed_score_before_the_result_limit(monk
     monkeypatch.setattr(engine, 'event_articles', lambda *_: {})
 
     def search(sort):
-        conn = Mock()
-        conn.execute.side_effect = [
+        conn, queries = mock_search_queries
+        queries.side_effect = [
             Mock(**{'fetchall.return_value': [dict(row, group_id=None, ranked_candidate_count=4) for row in rows]}),
             Mock(**{'fetchall.return_value': [dict(article) for article in details]}),
         ]
@@ -248,7 +248,7 @@ def test_samsung_price_resolves_to_samsung_electronics(question):
     assert engine.validate_params({'keywords': '삼성생명', 'q': question})['keywords'] == ['삼성생명']
 
 
-def test_short_caption_does_not_outrank_report(monkeypatch):
+def test_short_caption_does_not_outrank_report(monkeypatch, mock_search_queries):
     day = '2026-11-19'
     rows = [
         dict(id=1, group_id=None, score=.94, published_date=day, short_title=True, ranked_candidate_count=2),
@@ -256,8 +256,8 @@ def test_short_caption_does_not_outrank_report(monkeypatch):
     ]
     details = [dict(id=row['id'], title=title, published_date=day, publisher='동아일보')
                for row, title in zip(rows, ('반등한 코스피', '외국인 순매수 전환에 코스피 4,000선 회복'))]
-    conn = Mock()
-    conn.execute.side_effect = [Mock(**{'fetchall.return_value': rows}), Mock(**{'fetchall.return_value': details})]
+    conn, queries = mock_search_queries
+    queries.side_effect = [Mock(**{'fetchall.return_value': rows}), Mock(**{'fetchall.return_value': details})]
     monkeypatch.setattr(engine, 'find_core_articles', lambda *_: {1: True, 2: True})
     monkeypatch.setattr(engine, 'collect_core_stats', lambda *_: {})
     monkeypatch.setattr(engine, 'keyword_candidate_ids', lambda *_: [1, 2])
@@ -709,7 +709,7 @@ def test_timeline_fragment_uses_resolved_context_for_relevance_flow_and_reports(
     assert status == 200 and '기업인 김도영 관련 사건이 없습니다' in html
 
 
-def test_category_exclusion_does_not_pad_or_reintroduce_related_reports(monkeypatch):
+def test_category_exclusion_does_not_pad_or_reintroduce_related_reports(monkeypatch, mock_search_queries):
     params = dict(engine.validate_params({'q': '기업인 김도영', 'publisher': '동아일보'}),
                   excluded_categories=['스포츠'])
     monkeypatch.setattr(engine, 'find_core_articles', lambda *_: {1: True, 4: True})
@@ -732,8 +732,8 @@ def test_category_exclusion_does_not_pad_or_reintroduce_related_reports(monkeypa
     misleading = candidate(5, .91, wrong_context=True, rank_score=.61)
     details = [report(mixed, '기업인 소식', ['경제', '스포츠']), report(sport, '야구 소식', ['스포츠']),
                report(unclassified, '분류 없이 일치한 기사', ['미분류'])]
-    conn = Mock()
-    conn.execute.side_effect = [
+    conn, queries = mock_search_queries
+    queries.side_effect = [
         Mock(**{'fetchall.return_value': [mixed, sport, weak, unclassified, misleading]}),
         Mock(**{'fetchall.return_value': [
             dict(group_id=10, article_count=2, date_from=mixed['published_date'],
@@ -747,14 +747,14 @@ def test_category_exclusion_does_not_pad_or_reintroduce_related_reports(monkeypa
     assert {article['id'] for article in event['articles']} == {1, 4}
     assert [article['id'] for article in result['excluded_articles']] == [2]
     assert result['excluded_candidate_count'] == 2 and not result['result_filter_relaxed']
-    for call in conn.execute.call_args_list:
+    for call in queries.call_args_list:
         sql, values = call.args
         assert sql.count('%s') == len(values)
-    sql, values = conn.execute.call_args_list[0].args
+    sql, values = queries.call_args_list[0].args
     assert 'PARTITION BY category_excluded' in sql and 'bool_and' in sql and ['스포츠'] in values
     assert "btrim(c.major)" in sql and "WHEN 'IT_과학' THEN 'IT·과학'" in sql
     for index in (1, 3):
-        assert 'AND NOT COALESCE' in conn.execute.call_args_list[index].args[0]
+        assert 'AND NOT COALESCE' in queries.call_args_list[index].args[0]
 
     html = app.render_page({'ask': '기업인 김도영', 'sort': 'latest'}, {
         'params': params, 'elapsed_ms': 0, **result,
@@ -867,7 +867,7 @@ def test_political_title_evidence(title, matches):
 
 
 @pytest.mark.parametrize('match_exists', [False, True])
-def test_political_results_only_count_context_matches(monkeypatch, match_exists):
+def test_political_results_only_count_context_matches(monkeypatch, match_exists, mock_search_queries):
     params = dict(engine.validate_params({'q': '정치인 김도영'}), excluded_categories=['스포츠'])
     titles = ['김도영 의원, 예산안 발의', '김도영 CTS기독교TV 사장', 'KIA 김도영, 홈런']
     details = [dict(id=i, title=title, publisher='동아일보', published_date='2026-01-01',
@@ -883,8 +883,8 @@ def test_political_results_only_count_context_matches(monkeypatch, match_exists)
                        category_excluded=i == 3, person_context_match=i == 1) for i in (1, 2, 3)]
     visible_candidates = candidates if match_exists else candidates[1:]
     monkeypatch.setattr(engine, 'related_article_ids', lambda *_: [])
-    conn = Mock()
-    conn.execute.side_effect = [
+    conn, queries = mock_search_queries
+    queries.side_effect = [
         Mock(**{'fetchall.return_value': visible_candidates}),
         Mock(**{'fetchall.return_value': details if match_exists else details[1:]}),
         Mock(**{'fetchall.return_value': [dict(details[0], grouped=False, group_id=1)]}),
@@ -893,7 +893,7 @@ def test_political_results_only_count_context_matches(monkeypatch, match_exists)
     assert [e['representative']['id'] for e in result['events']] == ([1] if match_exists else [])
     assert [a['id'] for a in result['other_articles']] == [2]
     assert [a['id'] for a in result['excluded_articles']] == [3]
-    sql, values = conn.execute.call_args_list[0].args
+    sql, values = queries.call_args_list[0].args
     assert 'NOT category_excluded AND person_context_match' in sql and sql.count('%s') == len(values)
     page = app.render_page({'ask': params['q']}, {'params': params, 'elapsed_ms': 0, **result})
     before, after = page.split('<summary>다른 김도영 기사 2건</summary>')

@@ -630,13 +630,13 @@ def test_resolved_search_removes_stale_company_person_name(client, monkeypatch, 
 
 
 @pytest.mark.parametrize('core_ids', [{1}, {1, 2}])
-def test_deferred_keyword_search_reads_monthly_counts_only_to_limit_a_tier(monkeypatch, core_ids):
+def test_deferred_keyword_search_reads_monthly_counts_only_to_limit_a_tier(monkeypatch, core_ids, mock_search_queries):
     params = engine.validate_params({'keywords': ['반도체'], 'limit': 1})
     articles = [{'id': ident, 'title': f'반도체 기사 {ident}', 'publisher': '동아일보',
                  'published_date': f'2026-10-0{ident}'} for ident in (1, 2)]
     candidates = [{**article, 'group_id': None, 'score': None, 'partial_match': True} for article in articles]
-    conn = Mock()
-    conn.execute.side_effect = [Mock(**{'fetchall.return_value': rows}) for rows in (candidates, articles)]
+    conn, queries = mock_search_queries
+    queries.side_effect = [Mock(**{'fetchall.return_value': rows}) for rows in (candidates, articles)]
     monkeypatch.setattr(engine, 'find_core_articles', lambda *_: dict.fromkeys(core_ids, True))
     monkeypatch.setattr(engine, 'keyword_candidate_ids', lambda *_: [1, 2])
     monkeypatch.setattr(engine, 'event_articles', lambda *_: {})
@@ -726,20 +726,19 @@ def test_multi_term_search_prefilters_related_title_regexes(
     assert sql.count('%s') == len(values)
 
 
-def test_search_logs_original_exception_without_exposing_it(client, monkeypatch, caplog):
-    connection = Mock()
-    connection.transaction.side_effect = nullcontext
-    connection.execute.return_value.fetchone.return_value = {'transaction_read_only': 'on'}
-    connection.execute.return_value.fetchall.return_value = []
-    monkeypatch.setattr(engine.psycopg, 'connect', lambda **_: nullcontext(connection))
-    monkeypatch.setattr(engine, 'connection_options', lambda _: {})
-    error = engine.psycopg.errors.QueryCanceled('canceling statement due to statement timeout')
-    monkeypatch.setattr(engine, 'find_core_articles', Mock(side_effect=error))
+@pytest.mark.parametrize(('error_type', 'message'), [
+    (engine.psycopg.errors.InsufficientPrivilege, '검색 실패: 로컬 모델 캐시·CUDA·DB 연결·읽기 권한을 확인하세요.'),
+    (engine.psycopg.errors.QueryCanceled, '검색 시간이 초과되었습니다. 기간이나 검색어를 좁혀 다시 시도하세요.'),
+])
+def test_search_logs_original_exception_without_exposing_it(
+        client, monkeypatch, caplog, readonly_search_connection, error_type, message):
+    error = error_type('DB 원본 오류')
+    monkeypatch.setattr(engine, 'article_data_snapshot', Mock(side_effect=error))
 
     response = client.get('/api/search', params={'kw': '대표 갈등'})
 
     assert response.status_code == 400
-    assert response.json() == {'error': '검색 실패: 로컬 모델 캐시·CUDA·DB 연결·읽기 권한을 확인하세요.'}
+    assert response.json() == {'error': message}
     assert any(record.name == engine.__name__ and record.exc_info and record.exc_info[1] is error
                for record in caplog.records)
 
@@ -814,6 +813,98 @@ def test_ask_returns_available_events_after_a_subquery_timeout(client, monkeypat
     assert [event['representative']['title'] for event in events] == [article['title']]
     if slow_stage == 'followups':
         assert data['followups_error']
+
+
+@pytest.mark.parametrize('path', ['/api/timeline', '/api/report'])
+def test_yearly_search_keeps_events_and_skips_caches_after_semantic_timeout(
+        client, monkeypatch, readonly_search_connection, news_result, path):
+    conn = readonly_search_connection
+    article = news_result['events'][0]['representative']
+    candidate = {**article, 'group_id': None, 'score': .96}
+    timeout = 10_000
+    savepoints = 0
+    canceled = False
+    rollbacks = []
+
+    @contextmanager
+    def transaction():
+        nonlocal timeout, savepoints, canceled
+        previous_timeout = timeout
+        savepoints += 1
+        try:
+            yield
+        except engine.psycopg.errors.QueryCanceled:
+            assert savepoints == 2 and canceled
+            rollbacks.append(timeout)
+            timeout = previous_timeout
+            canceled = False
+            raise
+        finally:
+            savepoints -= 1
+
+    def execute(sql, values=None):
+        nonlocal timeout, canceled
+        assert not canceled
+        if "set_config('statement_timeout'" in sql:
+            timeout = int(values[0])
+        elif 'SET LOCAL statement_timeout' in sql:
+            timeout = 10_000
+        elif 'FROM eligible ORDER BY distance LIMIT' in sql:
+            assert values[:3] == ('[1]', '2026-01-01', '2026-12-03')
+            assert timeout == 3300
+            canceled = True
+            raise engine.psycopg.errors.QueryCanceled('canceling statement due to statement timeout')
+        rows = []
+        if 'ranked_candidate_count' in sql:
+            rows = [candidate.copy()]
+        elif 'WHERE a.id=ANY' in sql:
+            rows = [article.copy()]
+        return Mock(**{'fetchall.return_value': rows, 'fetchone.return_value': {'transaction_read_only': 'on'}})
+
+    conn.execute.side_effect = execute
+    conn.transaction.side_effect = transaction
+    monkeypatch.setattr(engine, 'article_data_snapshot', lambda _: ('duplicates', 'articles'))
+    monkeypatch.setattr(engine, '_search_result_cache', engine.OrderedDict())
+    monkeypatch.setattr(engine, '_timeline_cache', engine.OrderedDict())
+    monkeypatch.setattr(engine, 'query_embedding', lambda _: '[1]')
+    monkeypatch.setattr(engine, 'convert_question', lambda _: {
+        'q': '삼성전자 주가', 'keywords': ['삼성전자', '주가'], 'required_terms': ['삼성전자', '주가'],
+        'supporting_terms': [], 'date_from': '2026-01-01', 'date_to': '2026-12-03',
+    })
+    monkeypatch.setattr(engine, 'missing_article_coverage', lambda *_: None)
+    monkeypatch.setattr(engine, 'find_core_articles', lambda *_: {article['id']: True})
+    monkeypatch.setattr(engine, 'keyword_candidate_ids', lambda *_: [article['id']])
+    monkeypatch.setattr(engine, 'collect_core_stats', lambda *_args, **_kwargs: {
+        'basis': 'core', 'monthly': [{'month': '2026-10', 'count': 1}],
+        'monthly_event_candidates': [{
+            'month': '2026-10', 'group_id': article['id'], 'grouped': False,
+            'date_from': article['published_date'], 'date_to': article['published_date'],
+            'article_count': 1, 'publishers': [article['publisher']], 'representative_id': article['id'],
+            'article_ids': [article['id']],
+        }],
+    })
+    monkeypatch.setattr(engine, 'timeline_centers', lambda *_: {})
+    monkeypatch.setattr(engine, 'timeline_keywords', lambda *_: {})
+    monkeypatch.setattr(engine, 'timeline_representative_vectors', lambda _: {(False, article['id']): [1]})
+    monkeypatch.setattr(engine, 'review_timeline_months', lambda *_: ({'2026-10': [2]}, 0))
+    monkeypatch.setattr(engine, 'summarize_timeline', lambda *_args, **_kwargs: ({}, 0))
+    monkeypatch.setattr(app, 'timeline_articles', lambda *_args, **_kwargs: ({}, {}))
+    query = {'ask': '올해 삼성전자 주가 어땠어?'}
+    for _ in range(2):
+        if path == '/api/timeline':
+            response = client.get(path, params=query)
+        else:
+            response = client.post(path, json={'criteria': query, 'outline': ['월별 보도 추이']})
+        assert response.status_code == 200
+        data = response.json()
+        assert data['incomplete'] == ['semantic']
+        assert '검색 시간 제한' in data['notice']
+        if path == '/api/timeline':
+            assert data['items'][0]['representative']['title'] == article['title']
+        else:
+            assert data['sections'][0]['months'][0]['representative']['article']['title'] == article['title']
+    assert rollbacks == [3300, 3300] and timeout == 10_000
+    assert not engine._search_result_cache and not engine._timeline_cache
 
 
 def test_followups_use_current_read_only_search_and_keep_results_on_timeout(monkeypatch, news_result):

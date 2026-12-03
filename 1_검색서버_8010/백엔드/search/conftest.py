@@ -1,8 +1,23 @@
+from contextlib import nullcontext
+from unittest.mock import Mock
 from urllib.error import URLError
 
 import pytest
 
 from search import engine, llm_openai
+
+
+@pytest.fixture
+def mock_search_queries():
+    """설정 SQL을 제외한 조회에만 테스트의 모의 응답을 적용한다."""
+    queries = Mock()
+
+    def execute(sql, *args):
+        if sql.startswith(("SELECT set_config('statement_timeout'", "SET LOCAL statement_timeout")):
+            return None
+        return queries(sql, *args)
+
+    return Mock(execute=execute, transaction=nullcontext), queries
 
 
 @pytest.fixture(autouse=True)

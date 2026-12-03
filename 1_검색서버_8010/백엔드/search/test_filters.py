@@ -362,29 +362,29 @@ def test_news_digest_conversion_keeps_subject_and_scope():
     (engine.VECTOR_CANDIDATES, 'category', True),
     (engine.VECTOR_CANDIDATES, 'title', True),
 ])
-def test_topic_search_only_fetches_semantic_seed_when_it_can_change_ranking(core_size, partition, needs_semantic):
+def test_topic_search_only_fetches_semantic_seed_when_it_can_change_ranking(core_size, partition, needs_semantic, mock_search_queries):
     params = engine.validate_params({'q': '관세', 'date_from': '2025-01-01', 'date_to': '2026-11-25'})
     if partition == 'category':
         params['excluded_categories'] = ['스포츠']
     title_flag = ('a.title ~* %s', ('관세',)) if partition == 'title' else ('', ())
     core = {article_id: bool(article_id % 2) for article_id in range(1, core_size + 1)}
     semantic_id = core_size + 1
-    conn = Mock()
-    conn.execute.return_value.fetchall.side_effect = [[{'id': semantic_id}], []] if needs_semantic else [[]]
+    conn, queries = mock_search_queries
+    queries.return_value.fetchall.side_effect = [[{'id': semantic_id}], []] if needs_semantic else [[]]
 
     with (patch.object(engine, 'find_core_articles', return_value=core),
           patch.object(engine, 'required_title_flag', return_value=title_flag),
           patch.object(engine, 'candidate_query', wraps=engine.candidate_query) as candidate_query):
         engine._search_db(conn, params, '[1]', count_only=True)
 
-    assert conn.execute.call_count == candidate_query.call_count == (2 if needs_semantic else 1)
+    assert queries.call_count == candidate_query.call_count == (2 if needs_semantic else 1)
     if needs_semantic:
         assert candidate_query.call_args_list[0].args == (params, '[1]')
     ranking_params, _, ids = candidate_query.call_args.args
     assert ranking_params['mode'] == 'combined'
     assert ids == ([semantic_id] if needs_semantic else []) + list(core)
     assert candidate_query.call_args.kwargs['core'] == core
-    ranking_sql = conn.execute.call_args.args[0]
+    ranking_sql = queries.call_args.args[0]
     assert 'core_match DESC, title_core DESC' in ranking_sql
 
 

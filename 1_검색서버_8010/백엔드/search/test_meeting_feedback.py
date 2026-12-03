@@ -575,7 +575,7 @@ def test_club_query_keeps_the_players_name_required(convert_with_model, name, cl
     assert set(terms) == {name, club} and terms[name][1]
 
 
-def test_model_partition_cannot_drop_drug_keyword_or_treat_occupation_as_person(monkeypatch, convert_with_model):
+def test_model_partition_cannot_drop_drug_keyword_or_treat_occupation_as_person(monkeypatch, convert_with_model, mock_search_queries):
     conversion = convert_with_model('마약 투약 연예인', keywords=['마약'], required_terms=['연예인'],
                                     supporting_terms=['투약'], person_names=['연예인'], subject_names=['연예인'])
     assert set(conversion['required_terms']) == {'마약', '투약'}
@@ -590,8 +590,8 @@ def test_model_partition_cannot_drop_drug_keyword_or_treat_occupation_as_person(
         {'id': 3, 'title': '유명 배우 투약 혐의', 'evidence_keywords': ['마약']},
     ]
     rows = [dict(id=i, group_id=8 if i < 3 else None, score=.99, published_date=day) for i in (1, 2, 3)]
-    conn = Mock()
-    conn.execute.side_effect = [
+    conn, queries = mock_search_queries
+    queries.side_effect = [
         Mock(**{'fetchall.return_value': [{'id': 1, 'title_core': True}, {'id': 3, 'title_core': False}]}),
         Mock(**{'fetchall.return_value': [{'article_id': 3}]}),
         Mock(**{'fetchall.return_value': rows[:1] + rows[2:]}),
@@ -604,7 +604,7 @@ def test_model_partition_cannot_drop_drug_keyword_or_treat_occupation_as_person(
     ]
     monkeypatch.setattr(engine, 'event_articles', lambda *_: {})
     result = engine._search_db(conn, params, '[1]')
-    core_sql, core_values = conn.execute.call_args_list[0].args
+    core_sql, core_values = queries.call_args_list[0].args
     assert 'a.title ~* %s OR second_term.article_id IS NOT NULL' in core_sql and ['마약'] in core_values
     title_pattern = engine.core_terms(params)['마약'][0]
     assert title_pattern in core_values
@@ -782,7 +782,7 @@ def test_graduation_flower_price_recovers_concrete_aspect(convert_with_model, pe
 
 
 @pytest.mark.parametrize('has_core', [True, False])
-def test_empty_required_partition_filters_results_and_chart(monkeypatch, has_core):
+def test_empty_required_partition_filters_results_and_chart(monkeypatch, has_core, mock_search_queries):
     q = '설 연휴 귀성길' if has_core else '설 연휴 귀성길 정체'
     params = {**engine.validate_params({'q': q}), 'required_terms': [], 'supporting_terms': []}
     day = '2026-11-24'
@@ -792,8 +792,8 @@ def test_empty_required_partition_filters_results_and_chart(monkeypatch, has_cor
     candidate_rows = Mock(**{'fetchall.return_value': rows})
     monthly = [{'month': '2026-11', 'count': 1, 'top_keywords': []}]
     article = dict(id=1, published_date=day, publisher='동아일보', title='고속도로 귀성길')
-    conn = Mock()
-    conn.execute.side_effect = [
+    conn, queries = mock_search_queries
+    queries.side_effect = [
         Mock(**{'fetchall.return_value': core_rows}),
         *([] if has_core else [Mock(**{'fetchall.return_value': [{'id': 1}]})]),
         candidate_rows,
@@ -803,11 +803,11 @@ def test_empty_required_partition_filters_results_and_chart(monkeypatch, has_cor
     ]
     monkeypatch.setattr(engine, 'event_articles', lambda *_: {})
     result = engine._search_db(conn, params, '[1]')
-    core_sql, core_values = conn.execute.call_args_list[0].args
+    core_sql, core_values = queries.call_args_list[0].args
     title_pattern = engine.core_terms(params)['귀성길'][0]
     assert 'a.title ~* %s' in core_sql and title_pattern in core_values and re.search(title_pattern, article['title'])
-    assert 'AS partial_match' in conn.execute.call_args_list[1 if has_core else 2].args[0]
-    stats_sql, stats_values = conn.execute.call_args_list[-2].args
+    assert 'AS partial_match' in queries.call_args_list[1 if has_core else 2].args[0]
+    stats_sql, stats_values = queries.call_args_list[-2].args
     assert 'FROM unnest(%s::bigint[])' in stats_sql and stats_values[0] == [1]
     assert result['stats']['monthly'] == monthly
     assert result['stats']['core_terms'] == (['귀성길'] if has_core else ['귀성길', '정체'])
@@ -848,7 +848,7 @@ def test_spacing_insensitive_title_patterns_require_word_boundaries(word, matche
         assert all(not re.search(pattern, title) for title in misses)
 
 
-def test_unknown_compound_falls_back_to_distinctive_title_term_for_related_only(monkeypatch):
+def test_unknown_compound_falls_back_to_distinctive_title_term_for_related_only(monkeypatch, mock_search_queries):
     word = '중급닌자시험'
     params = {**engine.validate_params({'q': word}), 'required_terms': [word]}
     day = '2026-11-24'
@@ -857,8 +857,8 @@ def test_unknown_compound_falls_back_to_distinctive_title_term_for_related_only(
     article = dict(id=1, title=title, published_date=day, publisher='동아일보')
     row = dict(id=1, group_id=None, published_date=day, score=.60, partial_match=True)
     counts = [dict(word=part, n=count) for part, count in [('중급', 49), ('닌자', 16), ('시험', 7936), ('자시', 6)]]
-    conn = Mock()
-    conn.execute.side_effect = [
+    conn, queries = mock_search_queries
+    queries.side_effect = [
         Mock(**{'fetchall.return_value': []}),
         Mock(**{'fetchall.return_value': counts}),
         Mock(**{'fetchall.return_value': [{'id': 1}]}),
@@ -874,18 +874,18 @@ def test_unknown_compound_falls_back_to_distinctive_title_term_for_related_only(
     related, = result['related_events']
     assert related['representative']['match_reason']['title'] == ['닌자']
     assert result['stats']['basis'] == 'related'
-    _, core_values = conn.execute.call_args_list[0].args
+    _, core_values = queries.call_args_list[0].args
     core_pattern = engine.core_terms(params)[word][0]
     assert core_pattern in core_values
     assert re.search(core_pattern, '중급 닌자 시험에 도전') and not re.search(core_pattern, title)
-    _, (pieces,) = conn.execute.call_args_list[1].args
+    _, (pieces,) = queries.call_args_list[1].args
     assert all(len(part) >= 2 and part in word for part in pieces)
-    related_sql, (related_pattern,) = conn.execute.call_args_list[2].args
+    related_sql, (related_pattern,) = queries.call_args_list[2].args
     assert 'article_keywords' not in related_sql
     assert re.search(related_pattern, title) and not re.search(related_pattern, unrelated)
-    candidate_sql, candidate_values = conn.execute.call_args_list[3].args
+    candidate_sql, candidate_values = queries.call_args_list[3].args
     assert 'AS partial_match' in candidate_sql and related_pattern in candidate_values
-    assert [1] in candidate_values and conn.execute.call_count == 6
+    assert [1] in candidate_values and queries.call_count == 6
 
 
 @pytest.mark.parametrize('word', ['파테크', '사이버렉카', '12월 겨울 일본여행'])
@@ -932,7 +932,7 @@ def test_core_query_checks_two_common_terms_after_candidate_id_lookup(question):
 
 @pytest.mark.parametrize('score', [.52, None])
 def test_surname_honorific_accepts_exact_keyword_and_rejects_semantic_only_results(
-        monkeypatch, convert_with_model, score):
+        monkeypatch, convert_with_model, score, mock_search_queries):
     conversion = convert_with_model('아내 강씨', keywords=['강씨'], required_terms=['강씨'],
                                     supporting_terms=['아내'], person_names=['강씨'])
     assert conversion['keywords'] == conversion['required_terms'] == conversion['person_names'] == ['강씨']
@@ -947,8 +947,8 @@ def test_surname_honorific_accepts_exact_keyword_and_rejects_semantic_only_resul
     row = dict(id=article['id'], group_id=None, score=score, published_date=day, support_matches=1)
     semantic = [dict(id=i, group_id=None, score=.99, published_date=day, partial_match=False)
                 for i, _ in enumerate(unrelated_titles, 1)]
-    conn = Mock()
-    conn.execute.side_effect = [
+    conn, queries = mock_search_queries
+    queries.side_effect = [
         Mock(**{'fetchall.return_value': [{'id': article['id'], 'title_core': False}]}),
         Mock(**{'fetchall.return_value': [{'article_id': article['id']}]}),
         Mock(**{'fetchall.return_value': [row]}),
@@ -958,12 +958,12 @@ def test_surname_honorific_accepts_exact_keyword_and_rejects_semantic_only_resul
     ]
     monkeypatch.setattr(engine, 'event_articles', lambda *_: {})
     result = engine._search_db(conn, params, '[1]')
-    core_sql, (*_, title_pattern, exact_keywords) = conn.execute.call_args_list[0].args
+    core_sql, (*_, title_pattern, exact_keywords) = queries.call_args_list[0].args
     assert 'article_keywords WHERE keyword=ANY(%s::text[])' in core_sql
     assert exact_keywords == ['강씨']
     assert re.search(title_pattern, '강 씨의 진술') and re.search(title_pattern, '강씨가 진술했다')
     assert all(not re.search(title_pattern, title) for title in (article['title'], *unrelated_titles))
-    semantic_sql, semantic_values = conn.execute.call_args_list[3].args
+    semantic_sql, semantic_values = queries.call_args_list[3].args
     assert 'AS partial_match' in semantic_sql and title_pattern in semantic_values
     core, = result['events']
     assert core['tier'] == 'core' and core['representative_id'] == 762344
@@ -972,7 +972,7 @@ def test_surname_honorific_accepts_exact_keyword_and_rejects_semantic_only_resul
     assert result['related_events'] == []
 
 
-def test_core_chart_uses_all_passed_articles_before_event_limit(monkeypatch):
+def test_core_chart_uses_all_passed_articles_before_event_limit(monkeypatch, mock_search_queries):
     params = engine.validate_params({'keywords': '김도영', 'date_from': '2026-03-01', 'date_to': '2026-03-15', 'limit': 1})
     day = '2026-03-15'
     rows = [
@@ -982,12 +982,12 @@ def test_core_chart_uses_all_passed_articles_before_event_limit(monkeypatch):
     ]
     articles = [dict(id=i, published_date=day, publisher='동아일보', title=title)
                 for i, title in ((1, '김도영, 복귀'), (2, '인턴십 발표'), (5, '시상식 소식'))]
-    conn = Mock()
+    conn, queries = mock_search_queries
     core_ids = {1: True, 3: False, 4: True}
     expected_ids = list(core_ids)
     monthly = [{'month': '2026-03', 'count': len(expected_ids),
                 'top_keywords': [{'keyword': '복귀', 'mention_sum': 3, 'article_count': 2, 'lift': None}]}]
-    conn.execute.side_effect = [
+    queries.side_effect = [
         Mock(**{'fetchall.return_value': [{'id': i, 'title_core': value} for i, value in core_ids.items()]}),
         Mock(**{'fetchall.return_value': [{'article_id': i} for i in (1, 2, 5)]}),
         Mock(**{'fetchall.return_value': rows}),
@@ -998,7 +998,7 @@ def test_core_chart_uses_all_passed_articles_before_event_limit(monkeypatch):
     ]
     monkeypatch.setattr(engine, 'event_articles', lambda *_: {})
     result = engine._search_db(conn, params, None)
-    stats_sql, stats_values = conn.execute.call_args_list[3].args
+    stats_sql, stats_values = queries.call_args_list[3].args
     assert stats_values[0] == expected_ids and 'FROM unnest(%s::bigint[])' in stats_sql
     assert result['stats']['monthly'] == monthly
     assert sum(month['count'] for month in result['stats']['monthly']) == 3
@@ -1011,7 +1011,7 @@ def test_core_chart_uses_all_passed_articles_before_event_limit(monkeypatch):
     assert result['related_events'] == []
 
 
-def test_date_window_with_no_eligible_articles_shows_notice_and_zero_chart(monkeypatch):
+def test_date_window_with_no_eligible_articles_shows_notice_and_zero_chart(monkeypatch, mock_search_queries):
     params = engine.validate_params({'q': '도리도항', 'keywords': '도리도항',
                                      'date_from': '2026-11-18', 'date_to': '2026-11-24', 'publisher': '동아일보'})
     params['required_terms'] = ['도리도항']
@@ -1020,8 +1020,8 @@ def test_date_window_with_no_eligible_articles_shows_notice_and_zero_chart(monke
     day = '2026-11-24'
     junk = [dict(id=i, group_id=None, score=.80, published_date=day, partial_match=False)
             for i in range(1, engine.VECTOR_CANDIDATES + 1)]
-    conn = Mock()
-    conn.execute.side_effect = [
+    conn, queries = mock_search_queries
+    queries.side_effect = [
         Mock(**{'fetchall.return_value': []}),
         Mock(**{'fetchall.return_value': []}),
         Mock(**{'fetchall.return_value': []}),
@@ -1034,17 +1034,17 @@ def test_date_window_with_no_eligible_articles_shows_notice_and_zero_chart(monke
     message = "선택한 기간(11/18~11/24)에는 '도리도항' 기사가 없습니다."
     assert result['data_absence_message'] == message
     assert 'nearest_events' not in result
-    _, lexical_values = conn.execute.call_args_list[1].args
+    _, lexical_values = queries.call_args_list[1].args
     pattern = lexical_values[0]
     assert re.search(pattern, '도리 도항에 정비 사업')
     assert all(not re.search(pattern, title) for title in ('혁명의 결실을 거두는 도리', '도루묵 숯불구이'))
-    assert conn.execute.call_args_list[4].args[1][0] == []
+    assert queries.call_args_list[4].args[1][0] == []
     html = app.render_page({'ask': '최근 일주일 도리도항'}, {**result, 'params': params, 'elapsed_ms': 0})
     assert '선택한 기간(11/18~11/24)에는' in html and '가장 가까운 기사' not in html
 
 
 @pytest.mark.parametrize('lexical_count', [1, 220])
-def test_related_chart_counts_full_term_and_semantic_matches(monkeypatch, lexical_count):
+def test_related_chart_counts_full_term_and_semantic_matches(monkeypatch, lexical_count, mock_search_queries):
     params = engine.validate_params({'q': '졸업 꽃값', 'keywords': '졸업 꽃값', 'limit': 1})
     params['required_terms'] = ['졸업', '꽃값']
     monkeypatch.setattr(engine, 'keyword_candidate_ids', lambda *_: [])
@@ -1058,8 +1058,8 @@ def test_related_chart_counts_full_term_and_semantic_matches(monkeypatch, lexica
     monthly = [{'month': '2026-11', 'count': len(matching), 'top_keywords': []}]
     article = dict(id=matching[-1] if lexical_count == 1 else 1, published_date=day, publisher='동아일보',
                    title='한 해 배움을 마치는 학생들' if lexical_count == 1 else '꽃 가격 상승')
-    conn = Mock()
-    conn.execute.side_effect = [
+    conn, queries = mock_search_queries
+    queries.side_effect = [
         Mock(**{'fetchall.return_value': []}),
         Mock(**{'fetchall.return_value': [{'id': i} for i in range(1, lexical_count + 1)]}),
         Mock(**{'fetchall.return_value': rows}),
@@ -1070,7 +1070,7 @@ def test_related_chart_counts_full_term_and_semantic_matches(monkeypatch, lexica
     monkeypatch.setattr(engine, 'event_articles', lambda *_: {})
     result = engine._search_db(conn, params, '[1]')
     assert result['stats']['monthly'] == monthly and result['stats']['basis'] == 'related'
-    assert conn.execute.call_args_list[-2].args[1][0] == matching
+    assert queries.call_args_list[-2].args[1][0] == matching
     related, = result['related_events']
     assert related['representative_id'] == article['id'] and not result['events']
 
@@ -1227,7 +1227,7 @@ def test_keyword_search_and_timeline_cover_all_months(monkeypatch):
 
 
 @pytest.mark.parametrize('has_core, accept', [(True, True), (False, False)])
-def test_json_timeline_keeps_chart_months_beyond_search_and_ai_limits(monkeypatch, has_core, accept):
+def test_json_timeline_keeps_chart_months_beyond_search_and_ai_limits(monkeypatch, has_core, accept, mock_search_queries):
     months = [f'{year}-{month:02}' for year in (2025, 2026) for month in range(1, 13)]
     articles = {i: dict(id=i, title=f'삼성전자 주가 {month} 동향', publisher='동아일보',
                         published_date=f'{month}-05', categories=[])
@@ -1254,8 +1254,8 @@ def test_json_timeline_keeps_chart_months_beyond_search_and_ai_limits(monkeypatc
         assert 'WHERE a.id=ANY' in sql
         return Mock(**{'fetchall.return_value': [articles[i].copy() for i in values[0]]})
 
-    conn = Mock()
-    conn.execute.side_effect = execute
+    conn, queries = mock_search_queries
+    queries.side_effect = execute
 
     def search(params, *, timeline, cover_months):
         params = engine.validate_params(params)
