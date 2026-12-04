@@ -411,17 +411,17 @@ def test_followup_lookup_batches_representatives_and_keeps_distinct_end_dates():
     results = engine.event_followups(conn, [first, second, dict(first, date_to='2026-06-09'), first], params)
     assert conn.execute.call_count == 2
     _, (ids,) = conn.execute.call_args_list[0].args
-    sql, (first_day, window, last_day, payload, occupied, publisher, *criteria) = conn.execute.call_args.args
+    sql, (first_day, window, last_day, payload, occupied, *criteria) = conn.execute.call_args.args
     assert ids == [1, 2]
     assert [(r['article_id'], r['end_date'], r['terms'], r['patterns']) for r in json.loads(payload)] == [
         (1, '2026-06-07', ['%김도영%'], []), (2, '2026-06-10', ['%이의리%'], []),
         (1, '2026-06-09', ['%김도영%'], [])]
     condition, context_values = engine.timeline_context_filter(params)
-    assert context_values[0] == ['경제'] and sql.count(condition) == 2
-    assert first_day is last_day is None and window == 60 and publisher == '동아일보'
+    assert context_values[0] == ['경제'] and sql.count(condition) == 1
+    assert first_day is last_day is None and window == 60
     assert occupied == [1, 2]
-    assert criteria == [*context_values, .85, *context_values, '동아일보', .85]
-    assert sql.count('%s') == 6 + len(criteria)
+    assert criteria == [*context_values, .85]
+    assert sql.count('%s') == 5 + len(criteria)
     assert 'published_date > w.start_after' in sql and 'published_date <= w.last_date' in sql
     assert 'AS evidence_keywords FROM followups later' in sql
     assert results[(1, '2026-06-09')][0]['published_date'] == '2026-06-10'
@@ -456,6 +456,39 @@ def test_followups_assign_each_article_to_highest_similarity_then_nearest_event(
     sql, values = conn.execute.call_args.args
     assert 'event_similarity' in sql and sql.count('%s') == len(values)
     assert values[4:6] == ('[1]', [1, 2, 3, 8, 9])
+    title_matches = sql.split('title_matches AS MATERIALIZED', 1)[1].split('), scored_matches AS', 1)[0]
+    assert f's.publisher IN ({engine.ALLOWED_PUBLISHERS_SQL})' in title_matches
+    assert all("'" + publisher + "'" in title_matches for publisher in engine.ALLOWED_PUBLISHERS)
+
+
+def test_followup_candidates_share_date_scan_and_apply_publisher_priority_after_scoring():
+    conn = Mock()
+    conn.execute.return_value.fetchall.return_value = []
+    params = engine.validate_params({'keywords': '방미', 'q': '이재명 대통령 방미', 'date_to': '2026-09-15'})
+    params['_duplicate_article_ids'] = [41, 42]
+    events = [dict(representative=dict(id=ident, title='이재명 대통령 방미'), date_to=f'2026-08-{day:02d}')
+              for ident, day in ((1, 2), (2, 3))]
+
+    engine.event_followups(conn, events, params, vector='[1]', occupied_ids=[9])
+
+    sql, values = conn.execute.call_args.args
+    windows, candidates = sql.split('), title_matches AS MATERIALIZED', 1)
+    candidates, scoring = candidates.split('), scored_matches AS', 1)
+    scoring, ranking = scoring.split('), followups AS', 1)
+    assert 'FROM wanted GROUP BY terms, patterns, wrong_context' in windows
+    assert candidates.count('FROM articles a') == 1
+    assert 'a.published_date >= lower(w.days)' in candidates and 'a.published_date < upper(w.days)' in candidates
+    assert candidates.count('a.id NOT IN (SELECT unnest(%s::bigint[]))') == 2
+    assert 'a.published_date > w.start_after AND a.published_date <= w.last_date' in scoring
+    assert 'SELECT embedding FROM article_embeddings WHERE article_id=a.id OFFSET 0' in candidates
+    assert 'a.embedding <=> w.embedding AS distance' in scoring
+    assert 'WHERE scored.distance <= 1.0 - %s' in scoring
+    assert "bool_or(a.publisher='동아일보') OVER (PARTITION BY w.article_id, w.end_date)" in scoring
+    assert "WHERE (a.publisher='동아일보') = a.has_donga" in ranking
+    assert 'LIMIT' not in scoring + ranking
+    assert values[4:6] == ('[1]', [1, 2, 9])
+    assert values[-2:] == ([41, 42], engine.FOLLOWUP_MIN_COS)
+    assert sql.count('%s') == len(values)
 
 
 @pytest.mark.parametrize('first_day, last_day', [
@@ -475,8 +508,7 @@ def test_followup_date_bounds_apply_before_both_publisher_limits(first_day, last
     assert 'least(end_date + %s, %s::date) AS last_date' in sql
     assert 'WHERE w.start_after < w.last_date' in sql
     assert 'daterange(start_after, last_date, \'(]\')' in sql
-    assert sql.count('published_date > w.start_after AND ') == 2
-    assert sql.count('published_date <= w.last_date') == 2
+    assert 'a.published_date > w.start_after AND a.published_date <= w.last_date' in sql
     assert sql.count('%s') == len(values)
 
 
@@ -668,7 +700,7 @@ def test_llm_context_uses_only_fixed_categories_and_penalizes(monkeypatch):
     assert ' - 0.12 * ' in sql and values[-1] == ['사회', '미분류'] and sql.count('%s') == len(values)
     engine.event_followups(conn, [event], params)
     sql, values = conn.execute.call_args.args
-    assert sql.count('scored.event_similarity - 0.12 * ') == 2 and values.count(['사회', '미분류']) == 2
+    assert sql.count('a.event_similarity - 0.12 * ') == 1 and values.count(['사회', '미분류']) == 1
     assert sql.count('%s') == len(values)
 
 

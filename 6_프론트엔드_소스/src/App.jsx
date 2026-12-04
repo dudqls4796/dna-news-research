@@ -304,8 +304,8 @@ function SearchBox({ ask, setAsk, criteria, conditions, setConditions, onSearch,
       <div className="advanced-heading"><p>질문 대신 조건을 직접 입력해 검색합니다. 필수 키워드나 주제 중 하나는 입력하세요.</p><button type="button" className={small} onClick={() => resetDraft(false)}>초기화</button></div>
       <label>필수 키워드<input value={conditions.kw} maxLength={100} placeholder="반드시 포함할 단어 (예: 삼성전자)" onChange={e => setField('kw', e.target.value)} /></label>
       <label>자연어 주제<input value={conditions.q} maxLength={200} placeholder="알고 싶은 내용 (예: 주가가 왜 떨어졌는지)" onChange={e => setField('q', e.target.value)} /></label>
-      <label>언론사<select value={conditions.publisher} onChange={e => setField('publisher', e.target.value)}><option value="">전체 언론사</option>{publishers.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-        {conditions.publisher && !publishers.some(o => o.value === conditions.publisher) && <option value={conditions.publisher}>{conditions.publisher === '__others__' ? '기타 언론사' : conditions.publisher}</option>}</select></label>
+      <label>언론사<select value={conditions.publisher} onChange={e => setField('publisher', e.target.value)}><option value="">전체 12개 언론사</option>{publishers.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+        {conditions.publisher && !publishers.some(o => o.value === conditions.publisher) && <option value={conditions.publisher}>{'지원하지 않는 언론사: ' + conditions.publisher}</option>}</select></label>
       <label>시작일<input type="date" value={conditions.date_from} onChange={e => setField('date_from', e.target.value)} /></label>
       <label>종료일<input type="date" value={conditions.date_to} onChange={e => setField('date_to', e.target.value)} /></label>
       <button type="submit" className="button dark self-end rounded-lg px-[17px] py-3 text-xs font-bold disabled:opacity-40" disabled={!conditions.kw.trim() && !conditions.q.trim()}>조건으로 검색 ↗</button>

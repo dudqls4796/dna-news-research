@@ -1231,7 +1231,6 @@ def test_publishers_and_existing_authentication(client, monkeypatch):
     assert response.status_code == 200
     assert response.json() == {'publishers': [
         {'value': '동아일보', 'label': '동아일보'}, {'value': '한국일보', 'label': '한국일보'},
-        {'value': '__others__', 'label': '기타 언론사'},
     ]}
     monkeypatch.delenv('SEARCH_PASSWORD')
     assert client.get('/api/search').json()['events'] == []

@@ -65,7 +65,7 @@ JSON은 CLI `--json`, Python `search(...)`, HTTP `GET /api/search?kw=...&q=...`�
 
 - `GET /api/search?ask=...`는 질문 변환 결과와 실제 적용한 `params`, 검색 사건·기사, 월별 통계를 반환한다. `followups=1`을 붙이면 각 사건의 `followups`도 조회한다.
 - `GET /api/timeline`은 검색과 같은 조건을 받아 `header`, 월별 흐름의 `months`, 날짜별 사건의 `items`, 요약 검사와 LLM 시간을 반환한다. 각 사건에서 대표 기사·동일 보도·후속 기사를 확인할 수 있다.
-- `GET /api/publishers`는 기존 주요 언론사 목록과 기타 언론사(`__others__`)를 `{value, label}` 형식으로 반환한다.
+- `GET /api/publishers`는 검색 대상 12개 언론사 중 기사 보유 언론사를 `{value, label}` 형식으로 반환한다.
 
 ```json
 {

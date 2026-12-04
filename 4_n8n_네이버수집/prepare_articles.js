@@ -12,6 +12,8 @@ for (const { keyword, items } of pages) {
   for (const it of items) {
     const url = it.originallink || it.link;
     const source_id = it.link || url;
+    // 도메인을 정규 언론사명으로 바꾼 뒤 정확히 일치하는 12곳만 받는다.
+    if (!ALLOWED_PUBLISHERS.has(publisherOf(url))) continue;
     const published = Date.parse(it.pubDate);
     if (!/^https?:\/\//i.test(url || '') || !Number.isFinite(published) || published < since || published >= until ||
         seenUrls.has(url) || seenSources.has(source_id) || isYnaPhoto(url)) continue;

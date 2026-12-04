@@ -55,9 +55,9 @@ def test_publisher_select_conversion_and_clear(monkeypatch):
     assert '<option value="">전체 언론사</option>' in select
     assert 'value="동아일보"' in select and 'value="한겨레"' in select
     major, other = select.split('</optgroup>')
-    assert '<optgroup label="주요 언론사">' in major
-    assert major.index('동아일보') < major.index('한겨레') < major.index('작은신문')
-    assert '4th.kr' not in select and '기타 언론사' in other
+    assert '<optgroup label="검색 대상 12개 언론사">' in major
+    assert major.index('동아일보') < major.index('한겨레') and '작은신문' not in major
+    assert '4th.kr' not in select and '기타 언론사' not in other
     assert 'value="&lt;외부신문&gt;" selected' in select
     assert '언론사 &lt;외부신문&gt;' in html
     assert 'within_publisher' not in html
@@ -76,9 +76,19 @@ def test_publisher_list_reads_db_and_uses_cache(monkeypatch):
         assert engine.list_publishers() == rows
         assert connect.call_count == 1
         sql = conn.execute.call_args.args[0]
-        assert 'FROM article_sources' in sql and 'HAVING count(*) >= 10' in sql
+        assert 'FROM article_sources' in sql and 'publisher=ANY(%s::text[])' in sql
+        assert conn.execute.call_args.args[1] == (list(engine.ALLOWED_PUBLISHERS),)
         assert 'ORDER BY article_count DESC, publisher' in sql
         assert 'default_transaction_read_only=on' in connect.call_args.kwargs['options']
+
+
+@pytest.mark.parametrize('params', [{}, {'mode': 'digest', 'q': '정치 뉴스'}])
+def test_coverage_notice_only_uses_allowed_publishers(params):
+    conn = Mock()
+    conn.execute.return_value.fetchone.return_value = {'date_from': None, 'date_to': None}
+    engine.article_coverage_notice(conn, params)
+    for call in conn.execute.call_args_list:
+        assert engine.allowed_article_sql('a.id') in call.args[0]
 
 
 def test_publisher_groups_limit_and_preserve_omitted_selection():
@@ -87,10 +97,10 @@ def test_publisher_groups_limit_and_preserve_omitted_selection():
     html = app.render_page({'_publishers': publishers, 'publisher': '<소수언론사>'})
     select = html.split('<select id="publisher"', 1)[1].split('</select>', 1)[0]
     major, other = select.split('</optgroup>')
-    assert major.count('<option ') == 31  # 전체 언론사와 주요 30개
-    assert '신문가' in major and '신문힣' not in major
+    assert major.count('<option ') == 1  # 범위 밖 언론사는 전체 선택 외 모두 제외
+    assert '신문가' not in major and '신문힣' not in major
     assert '신문' + chr(0xac00 + 30) not in other
-    assert 'abcn.kr' not in other and '기타 언론사' in other
+    assert 'abcn.kr' not in other and '기타 언론사' not in other
     assert 'value="&lt;소수언론사&gt;" selected' in other
 
 
@@ -101,17 +111,17 @@ def test_other_publishers_scope_applies_to_search_stats_timeline_and_links(monke
     params = engine.validate_params({'keywords': '반도체', 'publisher': '__others__'})
     for sql, values in (engine.article_filter(params), engine.timeline_article_filter(params),
                         engine.stats_query(['반도체'], params=params)):
-        assert 'NOT (fs.publisher = ANY(%s::text[]))' in sql
-        assert ['동아일보', '한겨레'] in values and '__others__' not in values
+        assert 'allowed_source.publisher IN' in sql and 'fs.publisher=%s' in sql
+        assert '__others__' in values
+        assert all("'" + name + "'" in sql for name in engine.ALLOWED_PUBLISHERS)
     html = app.render_page({'kw': '반도체', 'publisher': '__others__', '_publishers': rows})
-    assert 'value="__others__" selected>기타 언론사' in html
+    assert 'value="__others__" selected>기타 언론사' not in html
     assert '언론사 기타 언론사' in html and 'value="KBS"' not in html
     assert parse_qs(urlsplit(app.result_url({'kw': '반도체', 'publisher': '__others__'})).query)['publisher'] == ['__others__']
     selected = app.render_page({'publisher': 'KBS', '_publishers': rows})
     assert 'value="KBS" selected' in selected
     monkeypatch.setattr(engine, 'list_publishers', lambda: [])
-    with pytest.raises(engine.SearchError):
-        engine.article_filter(params)
+    assert 'allowed_source.publisher IN' in engine.article_filter(params)[0]
 
 
 def test_periods_and_invalid_fields():

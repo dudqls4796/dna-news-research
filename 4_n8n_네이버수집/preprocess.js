@@ -27,7 +27,7 @@ const toCsv = (cols, rows) => '﻿' + [cols.join(','), ...rows.map(r => cols.map
 // ---- 1) 루프 완료 출력. ID·구간·적재 시각은 검색 직후 고정되어 자정을 넘어도 변하지 않는다. ----
 const input = $input.all();
 const ymd = input[0].json.window_id;
-const articles = input.filter(it => !it.json.empty).map(it => it.json);
+const articles = input.filter(it => !it.json.empty && ALLOWED_PUBLISHERS.has(publisherOf(it.json.url))).map(it => it.json);
 articles.sort((a, b) => new Date(a.published) - new Date(b.published));
 
 // ---- 2) 테이블별 행 만들기 ----

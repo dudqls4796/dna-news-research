@@ -273,6 +273,10 @@ const output = [];
 for (const [index, item] of $input.all().entries()) {
   const a = item.json;
   if (a.empty) { output.push({ json: { empty: true, window_id: a.window_id, loaded_at: a.loaded_at }, pairedItem: { item: index } }); continue; }
+  if (!ALLOWED_PUBLISHERS.has(publisherOf(a.url))) {
+    output.push({ json: { empty: true, window_id: a.window_id, loaded_at: a.loaded_at }, pairedItem: { item: index } });
+    continue;
+  }
   let kw = keywordsOf(a.title), byline = '', analysis_status = a.open_page ? 'title_fallback' : 'page_cap';
   if (a.open_page) {
     try {

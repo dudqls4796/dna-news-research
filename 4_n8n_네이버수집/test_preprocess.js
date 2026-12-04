@@ -253,7 +253,21 @@ async function main() {
   const photo = { ...item(dailyTitle, 'photo'), originallink: 'https://www.yna.co.kr/view/PYH202611240001' };
   const report = { ...item(dailyTitle, 'report'), originallink: 'https://www.yna.co.kr/view/AKR202611240001' };
   const deduped = await prepare([{ keyword: '북한', items: [article, normalizedCopy, photo, report] }]);
-  assert.deepStrictEqual(Array.from(deduped, ({ json }) => json.url), [article.originallink, report.originallink]);
+  assert.deepStrictEqual(Array.from(deduped, ({ json }) => json.url), [article.originallink]);
+  const allowedDomains = ['hani.co.kr', 'khan.co.kr', 'kmib.co.kr', 'naeil.com', 'donga.com', 'munhwa.com',
+    'seoul.co.kr', 'segye.com', 'chosun.com', 'joongang.co.kr', 'hankookilbo.com', 'asiatoday.co.kr'];
+  const scopeItems = [...allowedDomains, 'sports.donga.com', 'mk.co.kr', 'unknown.test'].map((host, n) => ({
+    ...item(`허용 언론사 검증 ${n}`, `scope-${n}`), originallink: `https://${host}/scope-${n}`,
+  }));
+  const scoped = await prepare([{ keyword: '정치', items: scopeItems }]);
+  assert.strictEqual(scoped.length, 12, '12곳 외·계열사·미확인 언론사 제외');
+  const outside = { json: { ...scoped[0].json, url: 'https://mk.co.kr/outside', kw: {} } };
+  const callsBeforeOutside = calls.length;
+  const refused = await run('enrich_articles.js', [outside]);
+  assert.strictEqual(refused[0].json.empty, true);
+  assert.strictEqual(calls.length, callsBeforeOutside, '비대상 원문 요청 없음');
+  const rejectedCsv = await run('preprocess.js', [outside]);
+  assert.ok(rejectedCsv.every(row => row.json.rows === 0), '직접 전처리 입력도 적재 제외');
   robots('https://www.donga.com'); routes.set('https://www.donga.com/utf8', { html: page() });
   const enriched = [];
   for (const article of articles) enriched.push(...await run('enrich_articles.js', [article]));
@@ -281,8 +295,8 @@ async function main() {
   assert.ok(csv.article_categories.includes(`${success.id},1,경제,증권_증시`));
   const sportsCsv = await run('preprocess.js', [{ json: { ...success, url: 'https://sports.donga.com/article', keyword: '연예', title: '합성 소식' } }]);
   const sportsTables = Object.fromEntries(sportsCsv.map(o => [o.json.table, Buffer.from(o.binary.data.data, 'base64').toString('utf8')]));
-  assert.ok(sportsTables.article_sources.includes(`${success.id},스포츠동아,홍길동`));
-  assert.ok(sportsTables.article_categories.includes('문화,방송_연예'));
+  assert.ok(!sportsTables.article_sources.includes('스포츠동아'));
+  assert.ok(sportsCsv.every(row => row.json.rows === 0));
   const classify = vm.runInNewContext(`(() => {${common}\n${source('preprocess.js').split('const csvCell')[0]}\nreturn categoriesOf; })()`, context());
   const taxonomy = {
     정치: '국회_정당 청와대 선거 외교 행정_자치 북한 정치일반',
@@ -357,8 +371,8 @@ async function main() {
   assert.strictEqual(new TextDecoder('euc-kr').decode(kb), '가나');
   const euc = Buffer.concat([Buffer.from('<meta charset="euc-kr"><meta name="author" content="&#54861;&#44600;&#46041;"><article><p>'),
     ...Array.from({ length: 40 }, () => Buffer.concat([kb, Buffer.from(' ')])), Buffer.from('</p></article>')]);
-  const base = { ...articles[2].json, url: 'https://euc.test/a', title: '가나', id: '202611161300004' };
-  robots('https://euc.test');
+  const base = { ...articles[2].json, url: 'https://euc.donga.com/a', title: '가나', id: '202611161300004' };
+  robots('https://euc.donga.com');
   for (const headers of [{ 'content-type': 'text/html' }, { 'content-type': 'text/html; charset=EUC-KR' }]) {
     routes.set(base.url, { bytes: euc, headers });
     const out = await run('enrich_articles.js', [{ json: base }]);
@@ -395,8 +409,8 @@ async function main() {
     '오피니언', '사설', '칼럼', '인물', '포토', '영상', '속보', '단독', '대통령실', '금융', '반도체', '과학', '생활', '세계', '부산'])
     assert.strictEqual(helpers.namesOf(word).length, 0, '분류 이름·분류 키워드·메뉴 단어를 기자명에서 제외');
   const mixedBylines = [
-    { origin: 'https://www.newspim.com', dirty: '글로벌, 중국, 부고, 서영욱, 권지언', expected: '서영욱, 권지언' },
-    { origin: 'https://www.goodmorningcc.com', dirty: '홍순구, 시민', expected: '홍순구' },
+    { origin: 'https://byline-one.donga.com', dirty: '글로벌, 중국, 부고, 서영욱, 권지언', expected: '서영욱, 권지언' },
+    { origin: 'https://byline-two.donga.com', dirty: '홍순구, 시민', expected: '홍순구' },
   ];
   for (const [caseIndex, fixture] of mixedBylines.entries()) {
     const candidates = fixture.dirty.split(', ');
@@ -485,37 +499,37 @@ async function main() {
   assert.strictEqual(uncategorizedCsv.find(o => o.json.table === 'article_categories').json.rows, 0);
   assert.ok(Buffer.from(uncategorizedCsv[0].binary.data.data, 'base64').toString('utf8').includes(',분류없는제목,'),
     '분류가 없는 기사도 제목 보존');
-  robots('https://redirect.test'); robots('https://deny.test', 'User-agent: *\nDisallow: /');
-  routes.set('https://redirect.test/a', { status: 302, headers: { location: 'https://deny.test/private' } });
-  for (const url of ['https://redirect.test/a', 'https://missing-robots.test/a']) {
+  robots('https://redirect.donga.com'); robots('https://deny.donga.com', 'User-agent: *\nDisallow: /');
+  routes.set('https://redirect.donga.com/a', { status: 302, headers: { location: 'https://deny.donga.com/private' } });
+  for (const url of ['https://redirect.donga.com/a', 'https://missing-robots.donga.com/a']) {
     const result = await run('enrich_articles.js', [{ json: { ...base, url } }]); assert.strictEqual(result[0].json.analysis_status, 'title_fallback');
   }
-  assert.ok(!calls.some(c => ['https://deny.test/private', 'https://missing-robots.test/a'].includes(c.url)));
-  robots('https://slow.test', 'User-agent: *\nCrawl-delay: 2'); routes.set('https://slow.test/a', { html: page() });
-  await run('enrich_articles.js', [{ json: { ...base, url: 'https://slow.test/a' } }]);
-  const slow = calls.filter(c => c.url.startsWith('https://slow.test/')); assert.ok(slow[1].at - slow[0].at >= 2000);
-  robots('https://ten-delay.test', 'User-agent: *\nCrawl-delay: 10');
-  routes.set('https://ten-delay.test/a', { html: page() });
-  const ten = await run('enrich_articles.js', [{ json: { ...base, url: 'https://ten-delay.test/a' } }]);
-  const tenCalls = calls.filter(c => c.url.startsWith('https://ten-delay.test/'));
+  assert.ok(!calls.some(c => ['https://deny.donga.com/private', 'https://missing-robots.donga.com/a'].includes(c.url)));
+  robots('https://slow.donga.com', 'User-agent: *\nCrawl-delay: 2'); routes.set('https://slow.donga.com/a', { html: page() });
+  await run('enrich_articles.js', [{ json: { ...base, url: 'https://slow.donga.com/a' } }]);
+  const slow = calls.filter(c => c.url.startsWith('https://slow.donga.com/')); assert.ok(slow[1].at - slow[0].at >= 2000);
+  robots('https://ten-delay.donga.com', 'User-agent: *\nCrawl-delay: 10');
+  routes.set('https://ten-delay.donga.com/a', { html: page() });
+  const ten = await run('enrich_articles.js', [{ json: { ...base, url: 'https://ten-delay.donga.com/a' } }]);
+  const tenCalls = calls.filter(c => c.url.startsWith('https://ten-delay.donga.com/'));
   assert.strictEqual(ten[0].json.analysis_status, 'body_counted');
   assert.strictEqual(tenCalls[1].at - tenCalls[0].at, 10000, '10초 crawl-delay 대기');
   clock += 1000; // 다른 도메인의 기본 간격을 제외해 해당 기사의 sleep 여부를 확인한다.
-  robots('https://long-delay.test', 'User-agent: *\nCrawl-delay: 60');
+  robots('https://long-delay.donga.com', 'User-agent: *\nCrawl-delay: 60');
   const beforeSleeps = sleeps.length, started = process.hrtime.bigint();
-  const delayed = await run('enrich_articles.js', [{ json: { ...base, url: 'https://long-delay.test/a' } }]);
+  const delayed = await run('enrich_articles.js', [{ json: { ...base, url: 'https://long-delay.donga.com/a' } }]);
   assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 1000, '60초 delay는 실제 1초 이내에 종료');
   assert.strictEqual(sleeps.length, beforeSleeps, '60초 delay는 sleep 없음');
   assert.strictEqual(delayed[0].json.analysis_status, 'title_fallback');
   assert.deepStrictEqual(plain(delayed[0].json.kw), plain(helpers.keywordsOf(base.title)));
-  assert.ok(!calls.some(c => c.url === 'https://long-delay.test/a'));
-  await assert.rejects(helpers.requestOnce('https://long-delay.test/a', 60000, clock + 40000), /delay/);
+  assert.ok(!calls.some(c => c.url === 'https://long-delay.donga.com/a'));
+  await assert.rejects(helpers.requestOnce('https://long-delay.donga.com/a', 60000, clock + 40000), /delay/);
   const beforeDeadline = calls.length, deadlineSleeps = sleeps.length;
-  await assert.rejects(helpers.requestOnce('https://long-delay.test/a', 10000, clock + 5000), /deadline/);
+  await assert.rejects(helpers.requestOnce('https://long-delay.donga.com/a', 10000, clock + 5000), /deadline/);
   assert.strictEqual(calls.length, beforeDeadline, '기한을 넘길 대기 후 요청 금지');
   assert.strictEqual(sleeps.length, deadlineSleeps, '기한을 넘길 대기 금지');
   clock += 1000;
-  const chainOrigin = 'https://deadline.test';
+  const chainOrigin = 'https://deadline.donga.com';
   store.robots[chainOrigin] = { rules: [], gap: 10000 };
   for (let i = 0; i < 5; i++) routes.set(`${chainOrigin}/${i}`, {
     status: 302, headers: { location: `/${i + 1}` }, elapsed: 9000,
@@ -525,7 +539,7 @@ async function main() {
   assert.strictEqual(calls.filter(c => c.url.startsWith(chainOrigin + '/')).length, 4, '리다이렉트 누적 기한 이후 요청 금지');
   // robots 404/410은 허용, 403/HTML은 불허. 본문 실패 시 기자 메타만 있어도 빈칸으로 복귀.
   for (const status of [404, 410, 403, 200]) {
-    const origin = `https://robots-${status}.test`;
+    const origin = `https://robots-${status}.donga.com`;
     routes.set(origin + '/robots.txt', { status, html: '<html>합성 오류</html>' });
     routes.set(origin + '/a', { html: page() });
     const out = await run('enrich_articles.js', [{ json: { ...base, url: origin + '/a' } }]);
@@ -542,7 +556,7 @@ async function main() {
     assert.strictEqual(out[0].json.analysis_status, 'title_fallback'); assert.strictEqual(out[0].json.byline, '');
   }
   store.pages_opened = 999;
-  const lastBudget = await run('enrich_articles.js', [{ json: { ...base, url: 'https://redirect.test/a' } }]);
+  const lastBudget = await run('enrich_articles.js', [{ json: { ...base, url: 'https://redirect.donga.com/a' } }]);
   assert.strictEqual(lastBudget[0].json.analysis_status, 'title_fallback'); assert.strictEqual(store.pages_opened, 1000);
   const beforeBudget = calls.length;
   await run('enrich_articles.js', [{ json: base }]); assert.strictEqual(calls.length, beforeBudget, '실제 요청 상한도 강제');

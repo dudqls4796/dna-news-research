@@ -39,9 +39,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "db"))
 import psycopg
 from psycopg.rows import dict_row
 from load_bigkinds import DEFAULT_ENV, connection_options
+from publisher_scope import ALLOWED_PUBLISHERS
 from embed_articles import DEFAULT_CACHE, encode_titles, load_model
 
 logger = logging.getLogger(__name__)
+ALLOWED_PUBLISHERS_SQL = ','.join("'" + name + "'" for name in ALLOWED_PUBLISHERS)
 
 RESULT_MIN_COS = 0.85
 VECTOR_CANDIDATES = 200
@@ -204,7 +206,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.286'
+QUERY_REVISION = 'v0.2.299'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -802,9 +804,9 @@ def list_publishers() -> list[dict]:
                                  row_factory=dict_row, autocommit=True, connect_timeout=2,
                                  options='-c default_transaction_read_only=on -c statement_timeout=10000') as conn:
                 publishers = conn.execute("""SELECT publisher, count(*) AS article_count
-                    FROM article_sources WHERE publisher IS NOT NULL AND publisher <> ''
-                    GROUP BY publisher HAVING count(*) >= 10
-                    ORDER BY article_count DESC, publisher""").fetchall()
+                    FROM article_sources WHERE publisher=ANY(%s::text[])
+                    GROUP BY publisher
+                    ORDER BY article_count DESC, publisher""", (list(ALLOWED_PUBLISHERS),)).fetchall()
             _publisher_cache = (monotonic() + 300, publishers)
         except Exception:
             publishers = _publisher_cache[1]
@@ -823,8 +825,7 @@ OTHER_PUBLISHERS = '__others__'
 
 
 def major_publishers(publishers: list[dict]) -> list[str]:
-    korean = [row['publisher'] for row in publishers if re.fullmatch(r'[가-힣\s·ㆍ()]+', row['publisher'])]
-    major = korean[:30]
+    major = [row['publisher'] for row in publishers if row['publisher'] in ALLOWED_PUBLISHERS]
     if any(row['publisher'] == '동아일보' for row in publishers):
         if '동아일보' in major:
             major.remove('동아일보')
@@ -3122,7 +3123,8 @@ def generate_timeline(result: dict, *, data_only: bool = False) -> dict:
     has_query = bool(params['q']) and not digest
     price = is_price_timeline(params)
     signals = title_signals(params) if has_query else None
-    filtered_params = (params,) if timeline_article_filter(params, dedupe=False)[0] else ()
+    filtered_params = (params,) if (any(params.get(k) for k in ('date_from', 'date_to', 'publisher'))
+                                   or params.get('mode') == 'digest' or timeline_context_filter(params)[0]) else ()
     tiered = 'related_events' in result or any('tier' in event for event in result['events'])
     cover_months = 'timeline_month_candidates' in result
     month_candidates = result.get('timeline_month_candidates', {})
@@ -3547,10 +3549,18 @@ def with_article_duplicates(conn, params: dict, *, unbounded: bool = False, reus
     return {**params, '_duplicate_article_ids': ids}
 
 
+def allowed_article_sql(id_column: str) -> str:
+    return (f'EXISTS (SELECT 1 FROM article_sources allowed_source WHERE allowed_source.article_id={id_column} '
+            f'AND allowed_source.publisher IN ({ALLOWED_PUBLISHERS_SQL}) OFFSET 0)')
+
+
 def article_filter(params: dict, alias: str = 'a', *, correlated_publisher: bool = False,
-                   dedupe: bool = True) -> tuple[str, tuple]:
+                   dedupe: bool = True, include_policy: bool = True) -> tuple[str, tuple]:
     """검색/통계/타임라인에서 공유하는 발행일·언론사 SQL. 값은 모두 바인딩한다."""
     clauses, values = [], []
+    # 고정 정책 값만 SQL 상수로 사용해 기존 사용자 조건의 바인딩 순서를 유지한다.
+    if include_policy:
+        clauses.append(allowed_article_sql(f'{alias}.id'))
     for key, op in (('date_from', '>='), ('date_to', '<=')):
         if params.get(key):
             clauses.append(f'{alias}.published_date {op} %s::date')
@@ -3558,13 +3568,7 @@ def article_filter(params: dict, alias: str = 'a', *, correlated_publisher: bool
     if params.get('publisher'):
         # 필수 키워드 통계는 선별된 기사 ID마다 언론사를 조회해 세미 조인으로 풀리는 것을 막는다.
         offset = ' OFFSET 0' if correlated_publisher else ''
-        if params['publisher'] == OTHER_PUBLISHERS:
-            major = major_publishers(list_publishers())
-            if not major:
-                raise SearchError('주요 언론사 목록을 불러오지 못했습니다. 잠시 후 다시 시도하세요.')
-            condition, publisher_value = 'NOT (fs.publisher = ANY(%s::text[]))', major
-        else:
-            condition, publisher_value = 'fs.publisher=%s', params['publisher']
+        condition, publisher_value = 'fs.publisher=%s', params['publisher']
         clauses.append(f'EXISTS (SELECT 1 FROM article_sources fs WHERE fs.article_id={alias}.id AND {condition}{offset})')
         values.append(publisher_value)
     if params.get('mode') == 'digest' and (category := news_digest_category(params['q'])):
@@ -3578,7 +3582,7 @@ def article_filter(params: dict, alias: str = 'a', *, correlated_publisher: bool
 
 def missing_article_coverage(conn, params: dict) -> str | None:
     scope, values = article_filter(params, dedupe=False)
-    if not scope:
+    if not any(params.get(key) for key in ('date_from', 'date_to', 'publisher')):
         return None
     if conn.execute(f'SELECT EXISTS (SELECT 1 FROM articles a WHERE TRUE {scope}) AS present',
                     values).fetchone()['present'] is False:
@@ -3587,7 +3591,8 @@ def missing_article_coverage(conn, params: dict) -> str | None:
 
 
 def article_coverage_notice(conn, params: dict) -> dict:
-    row = conn.execute('SELECT min(published_date) AS date_from, max(published_date) AS date_to FROM articles').fetchone()
+    row = conn.execute(f'''SELECT min(published_date) AS date_from, max(published_date) AS date_to
+                           FROM articles a WHERE {allowed_article_sql('a.id')}''').fetchone()
     start, end = row['date_from'], row['date_to']
     message = '해당 언론사·기간 기사가 DB에 없습니다.' if params.get('publisher') else '해당 기간 기사가 DB에 없습니다.'
     category = params.get('mode') == 'digest' and news_digest_category(params.get('q', ''))
@@ -3595,7 +3600,8 @@ def article_coverage_notice(conn, params: dict) -> dict:
         # 분류로 거른 결과가 비면 '기사 없음'이 아니라 그 분류의 보유 기간을 안내한다(예: 네이버 수집분엔 '지역' 분류 없음).
         cat = conn.execute(f'''SELECT min(a.published_date) AS date_from, max(a.published_date) AS date_to
                                FROM articles a JOIN article_categories c ON c.article_id=a.id
-                               WHERE ({NORMALIZED_MAJOR_SQL})=%s''', (category,)).fetchone()
+                               WHERE ({NORMALIZED_MAJOR_SQL})=%s
+                                 AND {allowed_article_sql('a.id')}''', (category,)).fetchone()
         message = f"해당 기간에는 '{category}' 분류 기사가 없습니다."
         start, end = cat['date_from'], cat['date_to']
         if start and end:
@@ -4285,7 +4291,7 @@ def related_article_ids(conn, params: dict, terms: dict) -> list[int]:
         title_sql = ' OR '.join(sql for sql, _ in titles)
         title_values = tuple(value for _, values in titles for value in values)
         calendar, calendar_values = article_filter({key: params.get(key) for key in ('date_from', 'date_to')})
-        scope, scope_values = article_filter(params, correlated_publisher=True, dedupe=False)
+        scope, scope_values = article_filter(params, correlated_publisher=True, dedupe=False, include_policy=False)
         unique, unique_values = duplicate_filter(params, 'p.id')
         eligible = ''
         if scope or context:
@@ -4299,7 +4305,7 @@ def related_article_ids(conn, params: dict, terms: dict) -> list[int]:
                 SELECT a.id FROM articles a WHERE ({title_sql}) {calendar}
                 UNION SELECT article_id FROM article_keywords WHERE keyword=ANY(%s::text[])
             )
-            SELECT p.id FROM possible p {eligible} WHERE TRUE {unique}
+            SELECT p.id FROM possible p {eligible} WHERE {allowed_article_sql('p.id')} {unique}
         ''', (*title_values, *calendar_values, keywords, *scope_values, *context_values, *unique_values)).fetchall()
         return [row['id'] for row in rows]
     scope, scope_values = article_filter(params, correlated_publisher=True)
@@ -4353,12 +4359,13 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
     aliases = place_topic_aliases(anchor, terms) if params.get('required_terms') else ()
     title_scan, title_scan_values = title_scan_check(anchor, anchor_pattern, aliases=(anchor, *aliases) if aliases else None)
     source_scope, source_scope_values = article_filter(params, correlated_publisher=True, dedupe=False)
+    user_scope = article_filter(params, dedupe=False, include_policy=False)[0]
     if len(terms) == 1:
         # 제목과 키워드의 일치 여부는 각 조회에서 이미 확인하므로 합친 뒤 다시 검사하지 않는다.
         source = f'SELECT a.id, true AS title_core FROM articles a WHERE {title_scan} {source_scope} {context}'
         source_values = (*title_scan_values, *source_scope_values, *context_values)
         if not title_required:
-            if source_scope or context:
+            if user_scope or context:
                 source += f''' UNION ALL SELECT k.article_id, false FROM article_keywords k
                                JOIN articles a ON a.id=k.article_id
                                WHERE k.keyword=ANY(%s::text[]) {source_scope} {context}'''
@@ -4369,7 +4376,7 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
         unique, unique_values = duplicate_filter(params, 'id')
         return f'''
             WITH possible AS MATERIALIZED ({source})
-            SELECT id, bool_or(title_core) AS title_core FROM possible WHERE TRUE {unique} GROUP BY id
+            SELECT id, bool_or(title_core) AS title_core FROM possible WHERE {allowed_article_sql('possible.id')} {unique} GROUP BY id
         ''', (*source_values, *unique_values)
     source = f'SELECT a.id, true AS anchor_title FROM articles a WHERE {title_scan} {source_scope}'
     source_values = (*title_scan_values, *source_scope_values)
@@ -4380,7 +4387,7 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
     keyword_join, keyword_values = '', ()
     other_terms = {word: term for word, term in terms.items() if word != anchor}
     for word, (pattern, required) in other_terms.items():
-        if len(other_terms) == 1 and not required and not source_scope and word != '실적':
+        if len(other_terms) == 1 and not required and not user_scope and word != '실적':
             # 넓은 검색의 두 번째 키워드는 후보마다 인덱스를 탐색하지 않고 한 번에 조인한다.
             keyword_join = '''LEFT JOIN (
                 SELECT DISTINCT article_id FROM article_keywords WHERE keyword=ANY(%s::text[])
@@ -4400,7 +4407,7 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
     if share_keyword_candidates:
         unique, output_values = duplicate_filter(params, 'p.id')
         output = f'''SELECT p.id, matched.title_core FROM possible p
-                     LEFT JOIN matched USING (id) WHERE TRUE {unique}'''
+                     LEFT JOIN matched USING (id) WHERE {allowed_article_sql('p.id')} {unique}'''
     return f'''
         WITH possible AS MATERIALIZED (
             SELECT id, bool_or(anchor_title) AS anchor_title FROM ({source}) source GROUP BY id ORDER BY id
@@ -5034,7 +5041,7 @@ def collect_stats(conn, params: dict, candidate_ids=None) -> tuple[dict, list[in
     title_flag, _ = person_title_flag(params)
     sports = national_team_sports(params.get('q', ''), params['keywords'])
     basis = ("필수 키워드 모두 일치한 전체 기사 · 주제(q)·임베딩 유무·결과 상한과 무관"
-             if params["keywords"] else '기간·언론사 조건 내 주제 후보 기사 · 최대 200건' if article_filter(params, dedupe=False)[0]
+             if params["keywords"] else '기간·언론사 조건 내 주제 후보 기사 · 최대 200건' if article_filter(params, dedupe=False, include_policy=False)[0]
              else "자연어 주제(q)의 HNSW 후보 기사 · 최대 200건")
     if aspects:
         basis = '필수 키워드 모두 일치한 기사 · 임베딩 유무·결과 상한과 무관'
@@ -5061,13 +5068,14 @@ def collect_stats(conn, params: dict, candidate_ids=None) -> tuple[dict, list[in
 
 def keyword_candidate_ids(conn, params: dict) -> list[int]:
     source, values = keyword_source(params['keywords'], params['q'], fast_titles=True)
-    conditions, scope = article_filter(params, correlated_publisher=True, dedupe=False)
+    conditions, scope = article_filter(params, correlated_publisher=True, dedupe=False, include_policy=False)
     unique, unique_values = duplicate_filter(params, 'c.article_id')
     if conditions:
         source = f'SELECT c.article_id FROM ({source}) c JOIN articles a ON a.id=c.article_id WHERE TRUE {conditions}'
         source += unique
-    elif unique:
+    else:
         source = f'SELECT c.article_id FROM ({source}) c WHERE TRUE {unique}'
+    source += f" AND {allowed_article_sql('c.article_id')}"
     return [row['article_id'] for row in conn.execute(source, (*values, *scope, *unique_values)).fetchall()]
 
 
@@ -5207,17 +5215,11 @@ def event_followups(conn, events: list[dict], params: dict, *, vector: str | Non
     '''
     mismatch, mismatch_values = category_mismatch_flag(params)
     unique, unique_values = duplicate_filter(params, 'a.id')
-    rank_order = f'{category_rank_sql("scored.event_similarity", mismatch)} DESC NULLS LAST, ' if mismatch else ''
-    query_score = ', 1-(e.embedding <=> (SELECT embedding FROM topic)) AS query_similarity' if vector else ''
+    rank_order = f'{category_rank_sql("a.event_similarity", mismatch)} DESC NULLS LAST, ' if mismatch else ''
+    query_score = ', 1-(a.embedding <=> (SELECT embedding FROM topic)) AS query_similarity' if vector else ''
     topic = 'topic AS (SELECT %s::vector AS embedding), ' if vector else ''
-    similar = f'''
-        CROSS JOIN LATERAL (
-            SELECT 1-(e.embedding <=> w.embedding) AS event_similarity{query_score}
-            FROM article_embeddings e
-            WHERE e.article_id=a.id AND e.embedding <=> w.embedding <= 1.0 - %s
-            OFFSET 0
-        ) scored
-    '''
+    # 제목 조건이 같은 사건은 겹치는 발행일 구간을 합쳐 후보와 임베딩을 한 번만 읽는다.
+    # 동아일보 우선권은 사건별 유사도 조건까지 통과한 뒤 적용한다.
     rows = conn.execute(f'''
         WITH followup_windows AS (
             SELECT input.*, greatest(end_date, %s::date - 1) AS start_after,
@@ -5232,73 +5234,50 @@ def event_followups(conn, events: list[dict], params: dict, *, vector: str | Non
                 SELECT embedding FROM article_embeddings WHERE article_id=w.article_id OFFSET 0
             ) rep
             WHERE w.start_after < w.last_date
-        ), {topic}blocked AS (SELECT %s::bigint[] AS ids), donga_articles AS MATERIALIZED (
-            SELECT a.id, a.published_date, a.title, a.url, s.publisher
-            FROM article_sources s
-            CROSS JOIN LATERAL (
-                SELECT id, published_date, title, url FROM articles WHERE id=s.article_id OFFSET 0
-            ) a
-            WHERE s.publisher=%s
-              AND a.id <> ALL((SELECT ids FROM blocked)::bigint[])
-              AND a.published_date > (SELECT min(start_after) FROM wanted)
-              AND a.published_date <= (SELECT max(last_date) FROM wanted)
-        ), donga AS MATERIALIZED (
-            SELECT w.article_id AS representative_id, w.end_date, later.*
-            FROM wanted w
-            CROSS JOIN LATERAL (
-                SELECT a.*, scored.*, row_number() OVER (ORDER BY {rank_order}a.published_date, a.id) AS candidate_rank
-                FROM (
-                    SELECT a.* FROM donga_articles a
-                    WHERE a.published_date > w.start_after AND a.published_date <= w.last_date
-                      AND {title_filter}
-                      {unique}
-                    ORDER BY a.published_date, a.id
-                ) a
-                {similar}
-            ) later
-        ), missing AS (
-            SELECT * FROM wanted w WHERE NOT EXISTS (
-                SELECT 1 FROM donga d WHERE d.representative_id=w.article_id AND d.end_date=w.end_date
-            )
-        ), windows AS (
+        ), {topic}windows AS (
             SELECT terms, patterns, wrong_context, unnest(range_agg(daterange(start_after, last_date, '(]'))) AS days
-            FROM missing GROUP BY terms, patterns, wrong_context
+            FROM wanted GROUP BY terms, patterns, wrong_context
         ), title_matches AS MATERIALIZED (
-            SELECT w.terms, w.patterns, w.wrong_context, a.*, s.publisher
+            SELECT w.terms, w.patterns, w.wrong_context, a.*, s.publisher, e.embedding
             FROM windows w
             CROSS JOIN LATERAL (
                 SELECT a.id, a.published_date, a.title, a.url
                 FROM articles a
                 WHERE a.published_date >= lower(w.days)
                   AND a.published_date < upper(w.days)
-                  AND a.id <> ALL((SELECT ids FROM blocked)::bigint[])
+                  AND a.id NOT IN (SELECT unnest(%s::bigint[]))
                   AND {title_filter}
                   {unique}
                 OFFSET 0
             ) a
-            JOIN article_sources s ON s.article_id=a.id AND s.publisher<>%s
-        ), followups AS (
-            SELECT * FROM donga
-            UNION ALL
-            SELECT w.article_id AS representative_id, w.end_date, later.*
-            FROM missing w
             CROSS JOIN LATERAL (
-                SELECT a.*, scored.*, row_number() OVER (ORDER BY {rank_order}a.published_date, a.id) AS candidate_rank
-                FROM (
-                    SELECT id, published_date, title, url, publisher FROM title_matches
-                    WHERE terms=w.terms AND patterns=w.patterns AND wrong_context=w.wrong_context
-                      AND published_date > w.start_after AND published_date <= w.last_date
-                    ORDER BY published_date, id
-                ) a
-                {similar}
-            ) later
+                SELECT s.publisher FROM article_sources s
+                WHERE s.article_id=a.id AND s.publisher IN ({ALLOWED_PUBLISHERS_SQL}) OFFSET 0
+            ) s
+            CROSS JOIN LATERAL (
+                SELECT embedding FROM article_embeddings WHERE article_id=a.id OFFSET 0
+            ) e
+        ), scored_matches AS (
+            SELECT w.article_id AS representative_id, w.end_date, a.id, a.published_date, a.title, a.url,
+                   a.publisher, 1-scored.distance AS event_similarity{query_score},
+                   bool_or(a.publisher='동아일보') OVER (PARTITION BY w.article_id, w.end_date) AS has_donga
+            FROM wanted w JOIN title_matches a
+              ON a.terms=w.terms AND a.patterns=w.patterns AND a.wrong_context=w.wrong_context
+             AND a.published_date > w.start_after AND a.published_date <= w.last_date
+            CROSS JOIN LATERAL (SELECT a.embedding <=> w.embedding AS distance OFFSET 0) scored
+            WHERE scored.distance <= 1.0 - %s
+        ), followups AS (
+            SELECT a.*, row_number() OVER (PARTITION BY a.representative_id, a.end_date
+                                           ORDER BY {rank_order}a.published_date, a.id) AS candidate_rank
+            FROM scored_matches a
+            WHERE (a.publisher='동아일보') = a.has_donga
         )
-        SELECT later.*, {article_evidence_column('later')} FROM followups later
+        SELECT representative_id, end_date, id, published_date, title, url, publisher, event_similarity
+               {', query_similarity' if vector else ''}, candidate_rank, {article_evidence_column('later')} FROM followups later
         ORDER BY representative_id, end_date, published_date, id
     ''', (params.get('date_from'), FOLLOWUP_WINDOW_DAYS, params.get('date_to'),
           json.dumps(requests, ensure_ascii=False), *((vector,) if vector else ()), sorted(occupied),
-          '동아일보', *mismatch_values, *context_values, *unique_values, FOLLOWUP_MIN_COS,
-          *context_values, *unique_values, '동아일보', *mismatch_values, FOLLOWUP_MIN_COS)).fetchall()
+          *context_values, *unique_values, FOLLOWUP_MIN_COS, *mismatch_values)).fetchall()
     assigned = {}
     terms = core_terms(params) if params.get('mode') != 'digest' else {}
     supporting = params.get('supporting_terms', [])
@@ -5786,9 +5765,9 @@ def person_result_branches(conn, params: dict) -> list[dict]:
 
 def search_snapshot_results(conn, params, vector, *, timeline, sort, cover_months, include_followups, stats_mode):
     incomplete = []
-    scope, _ = article_filter(params, dedupe=False)
     coverage = search_stage(conn, params, incomplete, 'coverage', lambda: missing_article_coverage(conn, params),
-                            None, limit_ms=1100, reserve_ms=1800) if scope else None
+                            None, limit_ms=1100, reserve_ms=1800) if any(
+                                params.get(key) for key in ('date_from', 'date_to', 'publisher')) else None
     if coverage:
         result = {**empty_search_result('지정 발행일·언론사 조건'), 'data_absence': coverage,
                   **search_stage(conn, params, incomplete, 'coverage_notice',

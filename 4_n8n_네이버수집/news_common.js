@@ -1,4 +1,8 @@
 // build_workflow.js가 Code 노드 앞에 삽입하는 공통 코드. 외부 npm 의존성 없음.
+const ALLOWED_PUBLISHERS = new Set([
+  '한겨레', '경향신문', '국민일보', '내일신문', '동아일보', '문화일보',
+  '서울신문', '세계일보', '조선일보', '중앙일보', '한국일보', '아시아투데이',
+]);
 const MAX_PAGES_PER_RUN = 1000; // robots 제외 원문 HTTP 시도 수. 리다이렉트도 예산을 소비한다.
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 const kst = d => {

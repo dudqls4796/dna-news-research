@@ -756,9 +756,7 @@ def render_page(values: dict, result=None, error=None) -> str:
         options = ''.join(f'<option value="{esc(name)}"{" selected" if name == selected_publisher else ""}>'
                           f'{esc(name)}</option>' for name in names)
         return f'<optgroup label="{label}">{options}</optgroup>'
-    publisher_options = option_group('주요 언론사', major)
-    publisher_options += (f'<option value="{OTHER_PUBLISHERS}"'
-                          f'{" selected" if selected_publisher == OTHER_PUBLISHERS else ""}>기타 언론사</option>')
+    publisher_options = option_group('검색 대상 12개 언론사', major)
     if selected_publisher and selected_publisher != OTHER_PUBLISHERS and selected_publisher not in major:
         publisher_options += (f'<option value="{esc(selected_publisher)}" selected>'
                               f'{esc(selected_publisher)}</option>')
@@ -1139,8 +1137,7 @@ def report_timeline_spikes(result: dict, generated: dict) -> list[dict]:
 
 
 def handle_publishers(_query: str) -> tuple[dict, int]:
-    return {'publishers': [{'value': name, 'label': name} for name in major_publishers(list_publishers())]
-                          + [{'value': OTHER_PUBLISHERS, 'label': '기타 언론사'}]}, 200
+    return {'publishers': [{'value': name, 'label': name} for name in major_publishers(list_publishers())]}, 200
 
 
 def report_timeline_data(result: dict) -> tuple[dict, list[dict]]:
