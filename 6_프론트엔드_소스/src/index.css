@@ -207,7 +207,7 @@
 
 /* Keep disclosure counts and controls next to their labels. */
 .event-detail > summary > span,.chart-details > summary > span{float:none;margin-left:6px;white-space:nowrap}.chart-details .details-indicator::after{content:'+'}.chart-details[open] .details-indicator::after{content:'−'}
-.trend-count-note{display:inline-block;color:#737373;font-size:12px;font-weight:400;white-space:nowrap}
+.trend-count-note{display:inline-block;color:#595959;font-size:14px;font-weight:400;white-space:nowrap}
 @media (max-width: 720px) {
   .chart-details th .trend-count-note { display:block; }
   .chart-details td,.chart-details th { padding-inline:6px; }
