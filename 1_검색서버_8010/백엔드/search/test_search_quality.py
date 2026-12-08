@@ -10,6 +10,127 @@ import pytest
 from search import app, engine
 
 
+def test_core_query_seeds_three_required_terms_by_frequency_before_publisher_filter(mock_search_queries):
+    conn, queries = mock_search_queries
+    queries.return_value.fetchall.side_effect = [
+        [{'word': '수요', 'n': 16385}, {'word': '전력', 'n': 16385}, {'word': '예비율', 'n': 73}],
+        [{'id': 17, 'title_core': True}],
+    ]
+    params = {**engine.validate_params({'q': '전력 수요 예비율', 'keywords': '전력'}),
+              '_automatic_question': True}
+    terms = {word: (engine.term_title_pattern(word), False) for word in ('전력', '수요', '예비율')}
+    assert engine.find_core_articles(conn, params, None, terms) == {17: True}
+    lookup, _ = queries.call_args_list[0].args
+    sql, values = queries.call_args_list[1].args
+    assert 'LIMIT 16385' in lookup
+    candidates, _, matched = sql.partition('), matched AS MATERIALIZED')
+    assert '%예%비%율%' in values and ['예비율'] in values
+    assert 'article_sources' not in candidates and 'article_sources' in matched
+    assert sql.count('%s') == len(values)
+
+
+@pytest.mark.parametrize(('ask', 'expected'), [
+    ('총선 2025 결과', ('2025-01-01', '2025-12-31')),
+    ('지방선거 2026 결과', ('2026-01-01', '2026-12-08')),
+    ('코스피 3000 돌파', None),
+    ('전기차 202601 등록', None),
+])
+def test_standalone_publication_year(ask, expected):
+    assert engine.explicit_question_period(ask, date(2026, 12, 8)) == expected
+
+
+@pytest.mark.parametrize('question', ['그 사건 어떻게 됐어', '요즘 뭐가 이슈야?', '그것은 어떤 내용이야?'])
+def test_question_without_a_subject_requests_a_topic_before_model_call(monkeypatch, question):
+    monkeypatch.setattr(engine, 'list_publishers', lambda: [])
+    chat = Mock(side_effect=AssertionError('검색 대상 없이 해석을 요청함'))
+    monkeypatch.setattr(engine, 'chat_json', chat)
+    with pytest.raises(engine.SearchError, match='관심 주제를 적어'):
+        engine.search({'ask': question})
+    chat.assert_not_called()
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('반도채 수출', {'반도채': '반도체'}),
+    ('엔디비아', {'엔디비아': '엔비디아'}),
+    ('정상어', {}),
+    ('셈플명', {}),
+])
+def test_spelling_only_changes_to_a_dominant_dictionary_match(monkeypatch, text, expected):
+    counts = {'반도체': 350, '엔디비아': 12, '엔비디아': 380, '정상어': 43,
+              '샘플명': 38, '섬플명': 36}
+    monkeypatch.setattr(engine, 'keyword_frequencies',
+                        lambda words, **_: {word: counts[word] for word in words if word in counts})
+    assert engine.question_spelling_corrections(text) == expected
+
+
+def test_genitive_analysis_preserves_competing_whole_noun_and_retains_intent():
+    source = '의정 갈등 전공의 복귀'
+    raw = {'required_terms': ['의정', '전공'], 'supporting_terms': ['갈등']}
+    params = {'q': source, 'keywords': ['전공']}
+    terms = engine.question_term_partition(raw, params, source)
+    assert '전공의' in terms['required_terms'] and '전공' not in terms['required_terms']
+    assert '복귀' in {*terms['required_terms'], *terms['supporting_terms']}
+    assert engine.ground_query_term('정부', '정부의 대응') == '정부'
+
+
+def test_result_intent_uses_outcome_headlines_and_preserves_search_subject():
+    source = '지방선거 결과'
+    raw = {'required_terms': ['지방선거', '결과'], 'supporting_terms': []}
+    partition = engine.question_term_partition(raw, {'q': source, 'keywords': ['지방선거']}, source)
+    assert partition['required_terms'] == ['지방선거']
+    assert partition['supporting_terms'] == ['결과']
+    pattern = engine.supporting_title_pattern('결과')
+    assert re.search(pattern, '지방선거 최종 개표, 시장 당선 확정')
+    assert not re.search(pattern, '지방선거 결과 예측 여론조사')
+    assert not re.search(pattern, '탄핵 선고일 발표 예정')
+    params = {**engine.validate_params({'q': source, 'keywords': ['지방선거']}), **partition}
+    sql, values = engine.candidate_query(params, '[1]', [1])
+    assert '(a.title ~* %s)::int' in sql and sql.count('%s') == len(values)
+
+
+def test_outcome_headline_may_omit_the_procedure_name():
+    source = '시의원 선거무효 심판 결과'
+    words = ['시의원', '선거무효', '심판']
+    raw = {'required_terms': words, 'supporting_terms': []}
+    partition = engine.question_term_partition(raw, {'q': source, 'keywords': words}, source)
+    assert partition['required_terms'] == ['시의원', '선거무효']
+    assert partition['supporting_terms'] == ['결과']
+
+
+def test_discharge_modifier_is_not_an_independent_subject():
+    source = '가수 군 제대 복귀'
+    words = ['가수', '군', '제대', '복귀']
+    partition = engine.question_term_partition({'required_terms': words, 'supporting_terms': []},
+                                               {'q': source, 'keywords': words}, source)
+    assert '군' not in partition['required_terms']
+    assert '제대' in partition['required_terms']
+
+
+def test_response_ranking_keeps_the_actor_and_accepts_specific_actions():
+    source = '지진 발생 이후 시청 대응'
+    required = ['지진', '발생', '시청', '대응']
+    partition = engine.question_term_partition({'required_terms': required, 'supporting_terms': []},
+                                               {'q': source, 'keywords': required}, source)
+    assert {'지진', '시청'} <= set(partition['required_terms'])
+    assert '대응' in partition['supporting_terms'] and '대응' not in partition['required_terms']
+    params = {**engine.validate_params({'q': source, 'keywords': partition['required_terms']}), **partition}
+    sql, values = engine.candidate_query(params, '[1]', [2])
+    assert '(a.title ~* %s AND a.title ~* %s)' in sql and sql.count('%s') == len(values)
+    assert re.search(engine.supporting_title_pattern('대응'), '긴급 복구안 의결')
+
+
+def test_sports_context_distinguishes_competitions_with_the_same_name():
+    assert engine.national_team_sports('월드컵 예선 한국 대표팀') == ['축구']
+    assert engine.national_team_sports('농구 월드컵 예선 한국 대표팀') == ['농구']
+    assert engine.national_team_sports('월드컵 예선') == []
+
+
+def test_comparison_headline_requires_the_subject_after_the_comparative_clause():
+    terms = dict.fromkeys(('교통', '요금', '협상'))
+    assert engine.title_uses_topic_as_comparison('교통 요금 협상보다 어렵네, 도로 공사 협상', terms)
+    assert not engine.title_uses_topic_as_comparison('공사보다 어렵다, 교통 요금 협상 난항', terms)
+
+
 @pytest.mark.parametrize(('question', 'club', 'action'), [
     ('2026년 기아 야구선수 계약 어떻게 진행?', '기아', '계약'),
     ('KIA 타이거즈 야구선수 계약', '기아', '계약'),

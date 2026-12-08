@@ -238,7 +238,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.314'
+QUERY_REVISION = 'v0.2.315'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -354,6 +354,11 @@ QUERY_ACTION_FILLER = re.compile(rf'(?<!\w)(?:끝나고|할\s*일)(?:{ALIAS_PART
 PROCEDURAL_WORDS = {'진행', '어떻게'}
 QUERY_CONTEXT_FILLER = re.compile(rf'(?<!\w)(?:시즌|철|기간|끝나고|할\s*일)(?:{ALIAS_PARTICLE})?(?!\w)')
 QUESTION_META_TERMS = frozenset({'트렌드', '동향', '현황', '근황', '이슈', '소식', '정리', '추세', '추이'})
+QUESTION_DEICTICS = frozenset({'이', '그', '저', '이것', '그것', '저것', '이거', '그거', '저거',
+                              '여기', '거기', '저기', '뭐', '무엇', '누구', '무슨', '어떤', '어느', '해당'})
+QUESTION_INTENT_TERMS = ('결과', '대응', '복귀')
+QUESTION_PROCESS_TERMS = frozenset({'재판', '심판', '변론', '심사', '심의', '심리', '교섭'})
+RESPONSE_AFTER_EVENT = re.compile(rf'(?<!\w)(?:이후|뒤)\s+(.+?)\s+대응(?:{ALIAS_PARTICLE})?(?!\w)')
 QUESTION_REQUEST = re.compile(
     r'(?<!\w)(?:뭐(?:야|예요|에요|죠|인가요|니)?|어때(?:요)?|어땠(?:어|어요|나요)|'
     r'어떻게\s+됐(?:어|어요|나요)|많이\s+가(?:요|나요|는지)?|'
@@ -435,6 +440,7 @@ UNSCOPED_QUESTION_DATE = re.compile(
 RELATIVE_DAY_OFFSETS = {'오늘': 0, '어제': -1, '그저께': -2, '그제': -2, '엊그제': -2, '내일': 1}
 RELATIVE_DAY = re.compile(rf'(?<!\w)({"|".join(RELATIVE_DAY_OFFSETS)}){DATE_PARTICLE}')
 TOPIC_MONTH = re.compile(r'(?<!\d)(?:1[0-2]|0?[1-9])\s*월(?!요일|\s*\d{1,2}\s*일|\s*(?:부터|까지|이후|이전))')
+BARE_QUESTION_YEAR = re.compile(r'(?<![\w.,/-])(?:19|20)\d{2}(?!\w|[.,/-]\d)')
 SEASONAL_INTENT = re.compile(r'여행|휴가|크리스마스|연말|피서|휴양|나들이|여행지|명소|축제|단풍|꽃구경|가볼\s*만한|데이트|코스\s*추천')
 QUESTION_DATE_CUE = re.compile(
     rf'{CALENDAR_RANGE.pattern}|{CALENDAR_MONTH_DAY.pattern}|{RELATIVE_MONTH_DAY.pattern}|'
@@ -445,7 +451,7 @@ QUESTION_DATE_CUE = re.compile(
     rf'{UNSCOPED_QUESTION_DATE.pattern}|'
     r'(?<!\d)\d{4}(?:[-./]\d{1,2}(?:[-./]\d{1,2})?|\s*년)|'
     r'(?<!\d)\d{1,2}\s*월(?!요일)|'
-    r'(?<!\w)(?:재작년|금년|내년|후년)(?!\w)'
+    rf'(?<!\w)(?:재작년|금년|내년|후년)(?!\w)|{BARE_QUESTION_YEAR.pattern}'
 )
 CURRENT_TREND_YEAR = re.compile(rf'(?<!\w)(?:올해|금년){DATE_PARTICLE}')
 QUESTION_YEAR_CUE = re.compile(
@@ -523,8 +529,11 @@ def national_team_sports(topic: str, keywords=()) -> list[str]:
     topic = ' '.join((topic, *keywords))
     if not re.search(title_entity_pattern(NATIONAL_TEAM_ALIASES), topic, re.IGNORECASE):
         return []
-    return [sport for sport in SPORT_TITLE_PATTERNS if re.search(
+    explicit = [sport for sport in SPORT_TITLE_PATTERNS if re.search(
         rf'(?<!\w){sport}(?:{ALIAS_PARTICLE})?(?!\w)', topic)]
+    if explicit:
+        return explicit
+    return ['축구'] if re.search(r'(?<!\w)(?:월드컵|FIFA|A\s*매치)(?!\w)', topic, re.IGNORECASE) else []
 
 
 def lexical_role_terms(topic: str) -> list[str]:
@@ -868,8 +877,8 @@ def major_publishers(publishers: list[dict]) -> list[str]:
     return major
 
 
-def keyword_frequencies(keywords: list[str]) -> dict[str, int]:
-    """기존 keyword 인덱스로 존재 확인, 빈도는 50,001건까지만 읽는다."""
+def keyword_frequencies(keywords: list[str], *, limit: int = 50001, timeout_ms: int = 10000) -> dict[str, int]:
+    """기존 keyword 인덱스에서 낱말별로 지정된 한도까지 빈도를 확인한다."""
     if not keywords:
         return {}
     with psycopg.connect(**connection_options(Path(os.environ.get("BIGKINDS_ENV_FILE", str(DEFAULT_ENV)))),
@@ -877,14 +886,15 @@ def keyword_frequencies(keywords: list[str]) -> dict[str, int]:
                           options="-c default_transaction_read_only=on") as conn:
         conn.read_only = True
         with conn.transaction():
-            conn.execute("SET TRANSACTION READ ONLY; SET LOCAL statement_timeout='10s'")
+            conn.execute("SET TRANSACTION READ ONLY")
+            conn.execute("SELECT set_config('statement_timeout', %s, true)", (str(timeout_ms),))
             assert conn.execute("SHOW transaction_read_only").fetchone()["transaction_read_only"] == "on"
             rows = conn.execute('''
                 SELECT word, n FROM unnest(%s::text[]) AS words(word)
                 CROSS JOIN LATERAL (SELECT count(*) AS n FROM (
-                    SELECT 1 FROM article_keywords WHERE keyword=word LIMIT 50001
+                    SELECT 1 FROM article_keywords WHERE keyword=word LIMIT %s
                 ) AS bounded) AS counts WHERE n > 0
-            ''', (keywords,)).fetchall()
+            ''', (keywords, limit)).fetchall()
             return {row['word']: row['n'] for row in rows}
 
 
@@ -1135,6 +1145,13 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
         if 1 <= year and end_year <= date.max.year:
             start = date(year, first_month, 1)
             end = date(end_year, end_month, monthrange(end_year, end_month)[1])
+    else:
+        cues = [match[0] for match in QUESTION_DATE_CUE.finditer(ask)
+                if not UNSCOPED_QUESTION_DATE.fullmatch(match[0])]
+        if len(cues) == 1 and re.fullmatch(r'(?:\d{4}\s*년|(?:19|20)\d{2})', cues[0]):
+            year = int(cues[0][:4])
+            if 1 <= year <= today.year:
+                start, end = date(year, 1, 1), min(today, date(year, 12, 31))
     return (start.isoformat(), end.isoformat()) if start and end else None
 
 
@@ -1254,6 +1271,9 @@ def ground_query_term(word: str, source: str, names=()) -> str | None:
     restored = None
     for match in re.finditer(rf'(?<![가-힣A-Za-z0-9])({pattern})({ALIAS_PARTICLE})?(?![가-힣A-Za-z0-9])',
                              source, re.IGNORECASE):
+        if match[2] == '의' and any(surface == noun == match[0] for surface, noun, _ in question_nouns(source)):
+            restored = restored or match[0]
+            continue
         if (is_query_particle(match[1], match[2])
                 or any(surface == match[0] and stem == match[1] for surface, stem, _ in question_nouns(source))):
             # 미등록 합성어는 질문에 띄어 쓴 표기를 유지한다.
@@ -1325,23 +1345,90 @@ def question_tokens(source: str):
 
 
 @lru_cache(maxsize=128)
+def has_competing_genitive_noun(surface: str) -> bool:
+    alternatives = _question_analyzer().analyze(surface, top_n=2)
+    return any(score >= alternatives[0][1] - 3 and len(tokens) == 1
+               and tokens[0].tag in {'NNG', 'NNP'} and tokens[0].form == surface
+               for tokens, score in alternatives)
+
+
+@lru_cache(maxsize=128)
 def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
     """형태소를 원문 낱말 단위로 모아 고유명사·영문 약어가 섞인 이름도 보존한다."""
     tokens = question_tokens(source)
     nouns = []
     for match in TOPIC_WORD.finditer(source):
         parts = [token for token in tokens if match.start() <= token.start < match.end()]
-        while parts and parts[-1].tag.startswith('J'):
+        genitive_noun = bool(parts and parts[-1].tag == 'JKG' and has_competing_genitive_noun(match[0]))
+        # 붙여 쓴 종결형에서 명사까지만 남긴다. '이슈야'에서는 계사가 길이 0으로 분석된다.
+        copula_ending = False
+        if parts and parts[-1].tag.startswith('E'):
+            copula = next((i for i, token in enumerate(parts) if token.tag == 'VCP'), None)
+            if copula is not None and all(token.tag.startswith('E') for token in parts[copula + 1:]):
+                parts = parts[:copula]
+                copula_ending = True
+        while parts and parts[-1].tag.startswith('J') and not genitive_noun:
             parts.pop()
         if (parts and parts[0].start == match.start()
-                and all(part.tag in {'NNP', 'NNG', 'NNB', 'SL', 'SN', 'XPN', 'XSN'} for part in parts)):
+                and (genitive_noun or all(part.tag in {'NNP', 'NNG', 'NNB', 'SL', 'SN', 'XPN', 'XSN'} for part in parts))):
             end = parts[-1].start + parts[-1].len
             word = source[match.start():end]
-            if len(word) < 2 or (end != match.end() and not re.fullmatch(ALIAS_PARTICLE, source[end:match.end()])):
+            if len(word) < 2 or (end != match.end() and not copula_ending
+                                 and not re.fullmatch(ALIAS_PARTICLE, source[end:match.end()])):
                 word = match[0]
             named = any(part.tag == 'NNP' for part in parts) or bool(re.search(r'[A-Z]{2,}', word))
             nouns.append((match[0], word, named))
     return tuple(nouns)
+
+
+def without_question_deictics(source: str) -> str:
+    deictics = {token.start for token in question_tokens(source)
+                if token.tag in {'NP', 'MM'} and token.form in QUESTION_DEICTICS}
+    return ' '.join(TOPIC_WORD.sub(lambda word: ' ' if word.start() in deictics else word[0], source).split())
+
+
+def has_question_subject(source: str) -> bool:
+    request_free = QUESTION_REQUEST.sub(' ', source)
+    stems = {surface: noun for surface, noun, _ in question_nouns(request_free)}
+    generic = ASK_STOPWORDS | QUESTION_META_TERMS | QUESTION_DEICTICS | {'일', '문제'}
+    return any(stems.get(word, word) not in generic and not word.isdecimal()
+               for word in TOPIC_WORD.findall(request_free))
+
+
+@lru_cache(maxsize=256)
+def nearby_hangul_spellings(word: str) -> frozenset[str]:
+    """인접 음절 교환과 한 음절의 초성·중성·종성 하나가 다른 표기를 생성한다."""
+    variants = {word[:i] + word[i + 1] + word[i] + word[i + 2:] for i in range(len(word) - 1)}
+    for i, syllable in enumerate(word):
+        offset = ord(syllable) - ord('가')
+        for step, size in ((588, 19), (28, 21), (1, 28)):
+            base = offset - (offset // step % size) * step
+            variants.update(word[:i] + chr(ord('가') + base + j * step) + word[i + 1:] for j in range(size))
+    return frozenset(variants - {word})
+
+
+def question_spelling_corrections(source: str) -> dict[str, str]:
+    stems = {surface: noun for surface, noun, _ in question_nouns(source)}
+    words = list(dict.fromkeys(TOPIC_WORD.findall(source)))
+    registered = (CORE_FILLER | ASK_STOPWORDS | QUESTION_META_TERMS | QUESTION_DEICTICS | set(QUESTION_INTENT_TERMS)
+                  | QUESTION_PLACES | set(ENTITY_ALIASES) | set(COMPANY_ALIASES) | REGISTERED_PERSON_NAMES)
+    eligible = [word for word in words if re.fullmatch(r'[가-힣]{3,8}', word)
+                and word not in registered and stems.get(word, word) == word]
+    if not eligible or len(words) > 8:
+        return {}
+    try:
+        counts = keyword_frequencies(eligible, limit=32, timeout_ms=400)
+        variations = {word: nearby_hangul_spellings(word) for word in eligible if counts.get(word, 0) < 32}
+        alternatives = keyword_frequencies(sorted(set().union(*variations.values())), limit=384, timeout_ms=600)
+    except (psycopg.Error, OSError):
+        return {}
+    corrected = {}
+    for word, forms in variations.items():
+        matches = sorted(((alternatives.get(form, 0), form) for form in forms), reverse=True)
+        (count, best), (second, _) = matches[:2]
+        if count >= max(24, 12 * counts.get(word, 0), 3 * second):
+            corrected[word] = best
+    return corrected
 
 
 def source_question_partition(source: str, stems: dict[str, str], source_nouns: tuple[tuple[str, str, bool], ...],
@@ -1372,7 +1459,7 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
     if not (meta or broad or places or trend or request_free != source or joined or has_modifier):
         return None
     optional = broad | trend | SEASON_CONTEXT_WORDS | set(context)
-    filler = CORE_FILLER | ASK_STOPWORDS
+    filler = CORE_FILLER | ASK_STOPWORDS | QUESTION_DEICTICS
     nouns = {canonical_keyword(word) for _, word, _ in source_nouns}
     candidates = [word for word in words if 2 <= len(word) <= 30 and not word.isdecimal()
                   and not TOPIC_MONTH.fullmatch(word) and word.casefold() not in filler
@@ -1420,7 +1507,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
                 continue
             if grounded := ground_query_term(word, source, names):
                 word = canonical_keyword(grounded)
-                if web_word_forms(word).isdisjoint(CORE_FILLER):
+                if web_word_forms(word).isdisjoint(CORE_FILLER | QUESTION_DEICTICS | {'결과'}):
                     terms.append(word)
         return list(dict.fromkeys(terms))
 
@@ -1623,7 +1710,22 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         named = {word for _, word, is_named in source_nouns if is_named}
         people = [name for name in people if name in normalized and name not in QUESTION_PLACES
                   and (name in named or name in named_members or name in TITLE_REQUIRED_PEOPLE)]
-    required = normalized
+    required = [word for word in normalized if word not in QUESTION_DEICTICS | {'결과'}]
+    if re.search(rf'(?<!\w)군\s+(?:복무|전역|제대)(?:{ALIAS_PARTICLE})?(?!\w)', normalized_source):
+        # 복무 상태를 수식하는 '군'은 독립 대상과 달리 같은 기사에 따로 나올 필요가 없다.
+        required = [word for word in required if word != '군']
+    if in_question('결과') and len(set(required) - QUESTION_PROCESS_TERMS) >= 2:
+        # 결과 기사의 제목은 사건을 일으킨 절차명을 자주 생략한다.
+        required = [word for word in required if word not in QUESTION_PROCESS_TERMS]
+        supporting = [word for word in supporting if word not in QUESTION_PROCESS_TERMS]
+    if response := RESPONSE_AFTER_EVENT.search(source):
+        query['q'] = source[:200]
+        actors = set(TOPIC_WORD.findall(response[1]))
+        if actors.intersection(required) and len(required) >= 3:
+            # 조치가 표결·의결 등 구체적인 행동으로 보도돼도 해당 주체의 사건을 찾는다.
+            required = [word for word in required if word != '대응']
+    if required:
+        supporting.extend(word for word in QUESTION_INTENT_TERMS if in_question(word))
     required_keys = {word.casefold() for word in required}
     required_keys.update(part.casefold() for word in required for alias in QUERY_COMPOUND_ALIASES.get(word, ())
                          for part in alias.split())
@@ -1692,6 +1794,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
             return {**digest, "llm_ms": 0, "cached": False,
                     "web_query": None, "web_reason": "기간과 뉴스 분류 확인",
                     "required_terms": [], "supporting_terms": [], "person_names": [], "term_source": "legacy"}
+    if not has_question_subject(without_question_deictics(source)):
+        raise SearchError('어떤 뉴스를 찾는지 인물, 기관, 사건 이름이나 관심 주제를 적어 주세요.')
     clubs, actions = baseball_club_terms(source, ())
     date_cues = [match[0] for match in QUESTION_DATE_CUE.finditer(ask) if not UNSCOPED_QUESTION_DATE.fullmatch(match[0])]
     if period is None and len(date_cues) == 1 and re.fullmatch(r'\d{4}\s*년', date_cues[0]):
@@ -1767,6 +1871,10 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     cached = _cache_get(_ask_cache, key)
     if cached is not None:
         return {**cached, "cached": True}
+    corrections = question_spelling_corrections(source)
+    if corrections:
+        question = TOPIC_WORD.sub(lambda word: corrections.get(word[0], word[0]), question)
+        source = TOPIC_WORD.sub(lambda word: corrections.get(word[0], word[0]), source)
     data = {'question': question, 'search_date': today.isoformat()}
     web_query, web_failed, web_gate_ms = None, False, 0
     web_reason, candidates = '웹 검색 키 없음', []
@@ -1852,6 +1960,7 @@ def convert_question(ask: str, today: date | None = None) -> dict:
         raise LLMError('질문 해석을 처리하지 못했습니다. 수동 검색 조건을 사용합니다.') from None
     result = {**interpreted, "llm_ms": elapsed, "cached": False, "web_query": web_query,
               "web_reason": web_reason, "web_gate_ms": web_gate_ms, "web_wait_ms": web_wait_ms,
+              **({'spelling_corrections': corrections} if corrections else {}),
               **({'web_alias': alias} if alias else {})}
     if (result['date_from'] or result['date_to']) and news_digest_category(topic) is not None:
         result.update(required_terms=[], supporting_terms=[], person_names=[], term_source='legacy')
@@ -4276,6 +4385,7 @@ def core_terms(params: dict) -> dict[str, tuple[str, bool]]:
             continue
         particle = QUERY_PARTICLE_SUFFIX.fullmatch(word)
         if (word not in people and particle and len(particle[1]) >= 2 and particle[2] not in ('이란', '란')
+                and not (particle[2] == '의' and has_competing_genitive_noun(word))
                 and is_query_particle(*particle.groups())):
             word = particle[1]
         if role and word.casefold() in PERSON_CONTEXT_WORDS:
@@ -4402,6 +4512,15 @@ def term_title_pattern(word: str, *, person: bool = False) -> str:
 
 
 def supporting_title_pattern(word: str) -> str:
+    if word == '결과':
+        return (r'^(?!.*(?:여론\s*조사|전망|예측|가능성|예정|변론|촉구|시나리오|가상|'
+                r'될까|될\s*때까지|돼야|이겨야|넘나|늦어질|윤곽|선고\s*(?:일|기일)))'
+                r'.*(?:최종\s*결과|결과\s*(?:발표|공개|확정)|선고(?:했|한|\s*직후)|'
+                r'가결|부결|인용|기각|파면|당선|개표|확정|승리|패배|득표)')
+    if word == '대응':
+        return r'대응|대책|조치|결의|의결|표결|해제|요구|수습|합의|통과|상정|채택'
+    if word == '복귀':
+        return r'복귀|돌아(?:왔|와|온|오)|복직'
     if TOPIC_MONTH.fullmatch(word):
         return term_title_pattern(word)
     if word in ('유행', '인기'):
@@ -4601,7 +4720,8 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
                 (*title_values, *scope, *context_values))
     # 제목은 진입 키워드 하나로 조회하고 나머지 공백 무시 비교는 후보 기사에만 적용한다.
     anchor, (anchor_pattern, title_required) = min(
-        terms.items(), key=lambda item: (item[0] == '실적', not item[1][1], (frequencies or {}).get(item[0], 0),
+        terms.items(), key=lambda item: (item[0] == '실적', not item[1][1],
+                                         (frequencies or {}).get(item[0], math.inf),
                                          item[0] not in params['keywords']))
     aliases = place_topic_aliases(anchor, terms) if params.get('required_terms') else ()
     title_scan, title_scan_values = title_scan_check(anchor, anchor_pattern, aliases=(anchor, *aliases) if aliases else None)
@@ -4633,14 +4753,17 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
             WITH possible AS MATERIALIZED ({source})
             SELECT id, bool_or(title_core) AS title_core FROM possible WHERE {allowed_article_sql('possible.id')} {unique} GROUP BY id
         ''', (*source_values, *unique_values)
-    source = f'SELECT a.id, true AS anchor_title FROM articles a WHERE {title_scan} {source_scope}'
-    source_values = (*title_scan_values, *source_scope_values)
+    # 출처·중복 확인은 나머지 필수어까지 일치한 기사에 적용한다.
+    calendar, calendar_values = article_filter(params, dedupe=False, include_policy=False)
+    source = f'SELECT a.id, true AS anchor_title FROM articles a WHERE {title_scan} {calendar}'
+    source_values = (*title_scan_values, *calendar_values)
     if not title_required:
         source += ''' UNION ALL SELECT article_id, false FROM article_keywords WHERE keyword=ANY(%s::text[])'''
         source_values += (core_keyword_forms(anchor),)
     matches, match_values = [], []
     keyword_join, keyword_values = '', ()
-    other_terms = {word: term for word, term in terms.items() if word != anchor}
+    other_terms = dict(sorted(((word, term) for word, term in terms.items() if word != anchor),
+                              key=lambda item: (frequencies or {}).get(item[0], math.inf)))
     for word, (pattern, required) in other_terms.items():
         if len(other_terms) == 1 and not required and not user_scope and word != '실적':
             # 넓은 검색의 두 번째 키워드는 후보마다 인덱스를 탐색하지 않고 한 번에 조인한다.
@@ -4658,7 +4781,9 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
     candidate_join = '''CROSS JOIN LATERAL (
         SELECT id, title, published_date FROM articles WHERE id=p.id OFFSET 0
     ) a'''
-    output, output_values = 'SELECT id, title_core FROM matched', ()
+    unique, unique_values = duplicate_filter(params, 'a.id')
+    output = f"SELECT a.id, title_core FROM matched a WHERE {allowed_article_sql('a.id')} {unique}"
+    output_values = unique_values
     if share_keyword_candidates:
         unique, output_values = duplicate_filter(params, 'p.id')
         output = f'''SELECT p.id, matched.title_core FROM possible p
@@ -4669,21 +4794,21 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
         ), matched AS MATERIALIZED (
             SELECT a.id, (p.anchor_title AND {title_checks}) AS title_core
             FROM possible p {keyword_join} {candidate_join}
-            WHERE {' AND '.join(matches)} {conditions} {context}
+            WHERE {' AND '.join(matches)} {calendar} {context}
         )
         {output}
     ''', (*source_values, *(pattern for pattern, _ in other_terms.values()), *keyword_values, *match_values,
-          *scope, *context_values, *output_values)
+          *calendar_values, *context_values, *output_values)
 
 
 def find_core_articles(conn, params: dict, vector: str | None, terms: dict) -> dict[int, bool]:
     if not terms:
         return {}
     frequencies = None
-    if params.get('_automatic_question') and len(terms) > 3:
+    if params.get('_automatic_question') and len(terms) >= 3:
         forms = {word: core_keyword_forms(word) for word in terms}
         rows = conn.execute('''SELECT word, (SELECT count(*) FROM (
-            SELECT 1 FROM article_keywords WHERE keyword=word LIMIT 4096) bounded) AS n
+            SELECT 1 FROM article_keywords WHERE keyword=word LIMIT 16385) bounded) AS n
             FROM unnest(%s::text[]) words(word)''', (sorted({form for variants in forms.values() for form in variants}),)).fetchall()
         counts = {row['word']: row['n'] for row in rows}
         frequencies = {word: sum(counts.get(form, 0) for form in variants) for word, variants in forms.items()}
@@ -4771,9 +4896,13 @@ def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, cor
     aspect = topic_aspect_pattern(params.get('q', ''))
     additional = (additional_title_pattern(params)
                   if params['mode'] == 'combined' and 'supporting_terms' not in params else '')
-    support = [article_term_check(word, supporting_title_pattern(word), False)
+    support = [article_term_check(word, supporting_title_pattern(word), word in QUESTION_INTENT_TERMS)
                for word in params.get('supporting_terms', ())]
-    support_column = ', (' + ' + '.join(f'{sql}::int' for sql, _ in support) + ') AS support_matches' if support else ''
+    if (response := RESPONSE_AFTER_EVENT.search(params['q'])) and (actors := TOPIC_WORD.findall(response[1])):
+        # 사건 이후의 주체가 제목에 있고 실제 조치가 언급된 기사를 앞에 둔다.
+        support.append(('(a.title ~* %s AND a.title ~* %s)',
+                        (title_entity_pattern(actors, ignore_spacing=True), supporting_title_pattern('대응'))))
+    support_column = ', (' + ' + '.join(f'({sql})::int' for sql, _ in support) + ') AS support_matches' if support else ''
     support_values = tuple(value for _, values in support for value in values)
     if partial_terms is None:
         partial_terms = related_terms(params, core_terms(params))
@@ -4963,6 +5092,17 @@ def search_relevance(article: dict) -> float:
     if article.get('tier') == 'core' or article.get('partial_match') or reason.get('keywords'):
         return .7
     return 0.
+
+
+def title_uses_topic_as_comparison(title: str, terms: dict) -> bool:
+    comparison = re.search(r'보다(?:는)?\s*(?:더\s*)?(?:어렵|쉽|힘들|까다롭|심각|복잡|크|작)', title)
+    if not comparison or len(terms) < 3:
+        return False
+    before = re.sub(r'\s+', '', title[:comparison.start()]).casefold()
+    after = re.sub(r'\s+', '', title[comparison.end():]).casefold()
+    words = [''.join(word.casefold().split()) for word in terms]
+    # 질문 표현이 비교의 기준 구절에 몰렸고, 그 뒤의 보도 대상에서 빠졌는지 확인한다.
+    return all(word in before for word in words) and sum(word in after for word in words) < 2
 
 
 def sort_result_events(events: list[dict], mode: str, *, similarity: bool = False,
@@ -5804,6 +5944,8 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
             and not (sports or params.get('target_category') or params.get('excluded_categories'))):
         existing = {row['id'] for row in rows}
         rows.extend(row for row in semantic_rows() if row['id'] not in existing)
+    if params.get('_automatic_question') and len(terms) >= 3:
+        rows = [row for row in rows if not title_uses_topic_as_comparison(row.get('candidate_title', ''), terms)]
     for row in rows:
         row['tier'] = 'core' if row['id'] in core or params['mode'] == 'digest' else 'related'
         row['title_core'] = core.get(row['id'], False)

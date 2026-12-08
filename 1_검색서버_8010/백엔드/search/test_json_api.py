@@ -881,6 +881,7 @@ def test_ask_search_grounds_periods_and_subjects(
     monkeypatch.setattr(engine, 'question_publisher_pattern', lambda: engine.re.compile(r'(?!)'))
     monkeypatch.setattr(engine, 'tavily_api_key', lambda: None)
     monkeypatch.setattr(engine, '_ask_cache', engine.OrderedDict())
+    monkeypatch.setattr(engine, 'question_spelling_corrections', lambda _: {})
     raw = {'keywords': raw_terms, 'q': query, 'required_terms': raw_terms, 'supporting_terms': [required],
            'date_from': '2025-10-01', 'date_to': '2025-10-31'}
     monkeypatch.setattr(engine, 'chat_json', lambda *_: (raw, 1))
@@ -910,6 +911,13 @@ def test_ask_search_grounds_periods_and_subjects(
         assert params['q'] == '누리호'
     else:
         assert '반도체' in params['q'] and '업황' in params['q'] and '요즘' not in params['q']
+
+
+def test_subjectless_question_reports_input_error(client, monkeypatch):
+    monkeypatch.setattr(engine, 'list_publishers', lambda: [])
+    response = client.get('/api/search', params={'ask': '요즘 뭐가 이슈야?', 'stats': 0})
+    assert response.status_code == 400
+    assert '관심 주제를 적어' in response.json()['error']
 
 
 def test_multi_term_search_prefilters_related_title_regexes(
