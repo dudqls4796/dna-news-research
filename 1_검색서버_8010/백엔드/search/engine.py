@@ -38,7 +38,7 @@ else:
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "db"))
 import psycopg
 from psycopg.rows import dict_row
-from load_bigkinds import DEFAULT_ENV, connection_options
+from load_bigkinds import DEFAULT_ENV, LoadError, connection_options
 from publisher_scope import ALLOWED_PUBLISHERS
 from embed_articles import DEFAULT_CACHE, encode_titles, load_model
 
@@ -238,7 +238,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.321'
+QUERY_REVISION = 'v0.2.322'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -428,6 +428,7 @@ ROLLING_PERIOD = re.compile(
     rf'({"|".join(NATIVE_DAY_COUNTS)})){DATE_PARTICLE}')
 CALENDAR_WEEKEND = re.compile(rf'(?<!\w)(이번|지난|다음)\s*주말{DATE_PARTICLE}')
 CALENDAR_WEEK = re.compile(rf'(?<!\w)(이번|금|지난|저번)\s*주{DATE_PARTICLE}')
+NEXT_WEEK = re.compile(rf'다음\s*주{DATE_PARTICLE}')
 CALENDAR_MONTH = re.compile(rf'(?<!\w)(지난|저번|이번)\s*달{CALENDAR_PERIOD_END}')
 CALENDAR_YEAR = re.compile(rf'(?<!\w)(지난해|작년|올해|금년)(?:만(?!\w)|{CALENDAR_PERIOD_END})')
 SAME_PERIOD_YEAR = re.compile(
@@ -1238,7 +1239,7 @@ def is_open_year_trend(ask: str) -> bool:
     return not has_question_date_filter(CURRENT_TREND_YEAR.sub(' ', ask))
 
 
-def is_subjectless_future_question(question: str, today: date) -> bool:
+def is_subjectless_future_question(question: str, today: date, *, analyze: bool = True) -> bool:
     cues = list(QUESTION_DATE_CUE.finditer(question))
     if not cues or any(re.match(r'\s*(?:까지|이전)(?!\w)', question[cue.end():]) for cue in cues):
         return False
@@ -1256,7 +1257,9 @@ def is_subjectless_future_question(question: str, today: date) -> bool:
     if not future:
         return False
     source = SCHEDULE_REQUEST.sub(' ', without_question_dates(question))
-    return news_digest_category(source) == '' or not has_question_subject(without_question_deictics(source))
+    if news_digest_category(source) == '':
+        return True
+    return not has_question_subject(without_question_deictics(source) if analyze else source, analyze=analyze)
 
 
 def ground_question_filters(result: dict, ask: str, today: date) -> dict:
@@ -1444,9 +1447,9 @@ def without_question_deictics(source: str) -> str:
     return ' '.join(TOPIC_WORD.sub(lambda word: ' ' if word.start() in deictics else word[0], source).split())
 
 
-def has_question_subject(source: str) -> bool:
+def has_question_subject(source: str, *, analyze: bool = True) -> bool:
     request_free = QUESTION_REQUEST.sub(' ', source)
-    stems = {surface: noun for surface, noun, _ in question_nouns(request_free)}
+    stems = {surface: noun for surface, noun, _ in question_nouns(request_free)} if analyze else {}
     generic = ASK_STOPWORDS | QUESTION_META_TERMS | QUESTION_DEICTICS | {'일', '문제'}
     return any(stems.get(word, word) not in generic and not word.isdecimal()
                and not re.fullmatch(r'[A-Za-z]', word) for word in TOPIC_WORD.findall(request_free))
@@ -5065,7 +5068,7 @@ def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, cor
             JOIN articles a ON a.id=c.article_id
             LEFT JOIN article_groups g ON g.article_id=a.id
             LEFT JOIN article_sources s ON s.article_id=a.id AND g.group_id IS NULL
-        ''', (candidate_ids, [article_id in core for article_id in candidate_ids], *partial_values)
+        ''', (*partial_values, candidate_ids, [article_id in core for article_id in candidate_ids])
     if params["mode"] == "keyword":
         source, values = (keyword_source(params["keywords"]) if candidate_ids is None
                           else ("SELECT article_id FROM unnest(%s::bigint[]) c(article_id)", (candidate_ids,)))
@@ -6474,6 +6477,47 @@ def search_snapshot_results(conn, params, vector, *, timeline, sort, cover_month
     return result
 
 
+def search_db_connection():
+    env_file = Path(os.environ.get("BIGKINDS_ENV_FILE", str(DEFAULT_ENV)))
+    return psycopg.connect(
+        **connection_options(env_file), autocommit=True, row_factory=dict_row,
+        connect_timeout=10, application_name="dice_readonly_mock_search",
+        options="-c default_transaction_read_only=on -c statement_timeout=10000",
+    )
+
+
+def next_week_schedule_absence(ask: str, params: dict) -> dict | None:
+    # 미래 일정도 미리 취재할 수 있으므로, 보유 기간 밖일 때만 기존 질문 변환을 건너뛴다.
+    if (params['date_from'] or params['date_to'] or not SCHEDULE_REQUEST.search(ask)
+            or re.search(rf'\s*(?:{DATE_RANGE_SUFFIX})(?!\w)', ask)):
+        return None
+    cues = [match[0] for match in QUESTION_DATE_CUE.finditer(ask)]
+    if len(cues) != 1 or not NEXT_WEEK.fullmatch(cues[0]):
+        return None
+    today = search_date()
+    question = QUESTION_EXCLUDED_TOPIC.sub(' ', ask)
+    if is_subjectless_future_question(question, today, analyze=False):
+        raise SearchError(QUESTION_SUBJECT_MESSAGE)
+    week_start = today + timedelta(days=7 - today.weekday())
+    # 질문 내 미래 날짜는 발행일로 확정하지 않으므로 이 범위는 빈 결과 안내에만 사용한다.
+    topic = ' '.join(without_question_dates(question).split()).strip(' ·,~-')
+    scoped = {**params, 'q': topic[:200], 'mode': 'topic', 'date_from': week_start.isoformat(),
+              'date_to': (week_start + timedelta(days=6)).isoformat()}
+    try:
+        with search_db_connection() as conn:
+            conn.read_only = True
+            notice = search_stage(conn, scoped, [], 'coverage_notice',
+                                  lambda: article_coverage_notice(conn, scoped), None, limit_ms=1100)
+    except (LoadError, OSError, psycopg.Error):
+        return None
+    if notice is not None:
+        end = notice['data_coverage']['date_to']
+        if end is None or end < week_start:
+            return {'params': scoped, **empty_search_result('지정 발행일·언론사 조건'),
+                    'data_absence': 'scope_empty', **notice}
+    return None
+
+
 def search(params: dict, *, timeline: bool = False, web_alias: dict | None = None, term_partition: dict | None = None,
            include_followups: bool = False, sort: str | None = None, cover_months: bool = False,
            stats_mode: str = 'full') -> dict:
@@ -6488,6 +6532,10 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
             raise SearchError("질문은 500자 이내로 입력하세요.")
         # 수동 입력도 먼저 검증해 AI 장애 시 안전하게 그대로 사용할 수 있게 한다.
         fallback = validate_params(params)
+        if absence := next_week_schedule_absence(ask, fallback):
+            if stats_mode == 'deferred':
+                absence.pop('stats')
+            return _json_values({**absence, 'elapsed_ms': round((perf_counter()-start)*1000, 1), 'read_only': True})
         if has_search_terms(without_question_dates(ask)) or has_question_date_filter(ask):
             conversion_start = perf_counter()
             try:
@@ -6561,12 +6609,7 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
         context_ms = (perf_counter() - context_start) * 1000
         embedding_ms = duplicates_ms = 0.0
         connection_start = perf_counter()
-        env_file = Path(os.environ.get("BIGKINDS_ENV_FILE", str(DEFAULT_ENV)))
-        with psycopg.connect(
-            **connection_options(env_file), autocommit=True, row_factory=dict_row,
-            connect_timeout=10, application_name="dice_readonly_mock_search",
-            options="-c default_transaction_read_only=on -c statement_timeout=10000",
-        ) as conn:
+        with search_db_connection() as conn:
             conn.read_only = True
             connection_ms = (perf_counter() - connection_start) * 1000
             snapshot_start = perf_counter()

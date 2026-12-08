@@ -7,6 +7,7 @@ from datetime import date
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -896,7 +897,7 @@ def test_wide_single_keyword_preserves_event_selection_and_full_monthly_counts(m
         if 'AS candidate_title' in sql:
             if 'c.is_core' not in sql:
                 return Mock(fetchall=lambda: [dict(row) for row in ranked])
-            assert values[0] == article_ids and values[1] == [ident in core for ident in article_ids]
+            assert values[-2:] == (article_ids, [ident in core for ident in article_ids])
             assert 'short_title' not in sql and 'routine_title' not in sql and 'allowed_source' not in sql
             rows = [{key: value for key, value in row.items() if key not in ('short_title', 'routine_title')}
                     for row in ranked]
@@ -930,6 +931,19 @@ def test_wide_single_keyword_preserves_event_selection_and_full_monthly_counts(m
         key: value for key, value in wide.items() if key != 'timings'}
     assert wide['candidate_count'] == len(article_ids) and wide['candidate_limit'] is None
     assert monthly.call_count == 2 and monthly.call_args.args == (conn, params, core)
+
+
+@pytest.mark.parametrize('keyword', ['AI', '경제'])
+def test_wide_keyword_query_binds_title_and_arrays_in_sql_order(keyword):
+    params = engine.validate_params({'keywords': keyword})
+    sql, values = engine.candidate_query(params, None, [10, 20], core={10: False}, wide_keyword=True)
+    assert sql.count('%s') == len(values) == 4
+    assert re.findall(r'%s(?:::(\w+\[\]))?', sql) == ['', 'text[]', 'bigint[]', 'boolean[]']
+    title_pattern, keyword_forms, article_ids, core_flags = values
+    assert isinstance(title_pattern, str)
+    assert keyword_forms and all(isinstance(word, str) for word in keyword_forms)
+    assert article_ids == [10, 20] and all(type(value) is int for value in article_ids)
+    assert core_flags == [True, False] and all(type(value) is bool for value in core_flags)
 
 
 @pytest.mark.parametrize(('query', 'raw_terms', 'required', 'supporting', 'period'), [
@@ -998,7 +1012,9 @@ def test_subjectless_future_question_skips_model_and_database(client, monkeypatc
     assert response.json() == {'error': engine.QUESTION_SUBJECT_MESSAGE}
 
 
-def test_future_schedule_with_topic_uses_existing_search(client, monkeypatch, readonly_search_connection):
+@pytest.mark.parametrize('query_filters', [{}, {'date_from': '2026-12-01', 'date_to': '2026-12-08'}])
+def test_future_schedule_with_coverage_or_manual_dates_uses_existing_search(
+        client, monkeypatch, readonly_search_connection, query_filters):
     monkeypatch.setattr(engine, 'search_date', lambda: date(2026, 12, 8))
     monkeypatch.setattr(engine, 'list_publishers', lambda: [])
     monkeypatch.setattr(engine, '_ask_cache', engine.OrderedDict())
@@ -1009,14 +1025,36 @@ def test_future_schedule_with_topic_uses_existing_search(client, monkeypatch, re
     monkeypatch.setattr(engine, 'postprocess_question', lambda raw: postprocess(raw, lambda _: {'국회': 10}))
     snapshot = Mock(return_value=engine.empty_search_result('정상 처리'))
     monkeypatch.setattr(engine, 'search_snapshot_results', snapshot)
+    notice = Mock(return_value={'data_coverage': {'date_from': date(2024, 1, 1), 'date_to': date(2026, 12, 14)}})
+    monkeypatch.setattr(engine, 'article_coverage_notice', notice)
 
-    response = client.get('/api/search', params={'ask': '다음주 국회 일정', 'followups': 1, 'stats': 0})
+    response = client.get('/api/search', params={'ask': '다음주 국회 일정', 'followups': 1, 'stats': 0, **query_filters})
 
     assert response.status_code == 200
     assert response.json()['term_partition']['required_terms'] == ['국회', '일정']
     conn, params, vector = snapshot.call_args.args
     assert conn is readonly_search_connection and vector == 'vector'
-    assert params['date_from'] is params['date_to'] is None
+    assert (params['date_from'], params['date_to']) == (query_filters.get('date_from'), query_filters.get('date_to'))
+    assert notice.call_count == (0 if query_filters else 1)
+
+
+def test_uncovered_next_week_schedule_skips_conversion_and_search(client, monkeypatch, readonly_search_connection):
+    monkeypatch.setattr(engine, 'search_date', lambda: date(2026, 12, 8))
+    for name in ('question_tokens', 'convert_question', 'query_embedding', 'with_article_duplicates',
+                 'search_snapshot_results'):
+        monkeypatch.setattr(engine, name, Mock(side_effect=AssertionError(name)))
+    conn = readonly_search_connection
+    conn.execute.return_value.fetchone.return_value = {'date_from': date(2024, 1, 1), 'date_to': date(2026, 12, 8)}
+
+    response = client.get('/api/search', params={'ask': '다음주 국회 일정', 'followups': 1, 'stats': 0})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data['events'] == data['related_events'] == []
+    assert (data['params']['date_from'], data['params']['date_to']) == ('2026-12-14', '2026-12-20')
+    assert data['data_absence'] == 'scope_empty'
+    assert '2024-01-01~2026-12-08' in data['data_absence_message']
+    assert conn.read_only is True and 'incomplete' not in data and 'stats' not in data
 
 
 @pytest.mark.parametrize(('ask', 'period', 'category'), [
