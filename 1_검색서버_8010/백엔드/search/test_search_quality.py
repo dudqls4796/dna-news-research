@@ -10,6 +10,105 @@ import pytest
 from search import app, engine
 
 
+@pytest.mark.parametrize(('question', 'club', 'action'), [
+    ('2026년 기아 야구선수 계약 어떻게 진행?', '기아', '계약'),
+    ('KIA 타이거즈 야구선수 계약', '기아', '계약'),
+    ('LG 야구선수 계약', 'LG', '계약'),
+    ('롯데 FA 계약', '롯데', 'FA'),
+    ('SK 야구 트레이드', 'SK', '트레이드'),
+    ('한화 투수 영입 2026년', '한화', '영입'),
+])
+def test_club_contract_resolution_preserves_year_and_skips_model(monkeypatch, question, club, action):
+    chat = Mock(side_effect=AssertionError('구단과 요청의 뜻이 명시됨'))
+    monkeypatch.setattr(engine, 'chat_json', chat)
+    result = engine.convert_question(question, date(2026, 12, 8))
+    assert {club, action} <= set(result['required_terms'])
+    assert not {'진행', '어떻게'} & set(result['keywords'])
+    assert result['date_from'] == ('2026-01-01' if '2026년' in question else None)
+    assert result['date_to'] == ('2026-12-08' if '2026년' in question else None)
+    chat.assert_not_called()
+
+
+@pytest.mark.parametrize(('raw', 'topic', 'expected'), [
+    ('기아,계약 진행', '야구선수', ['기아', '계약']),
+    ('LG,계약 어떻게 진행', '야구선수', ['LG', '계약']),
+    ('환경, 오염 피해', '', ['환경', '오염', '피해']),
+    ('진행', '', ['진행']),
+])
+def test_manual_required_keywords_drop_procedural_words_only_with_content(raw, topic, expected):
+    params = engine.validate_params({'keywords': raw, 'q': topic})
+    assert params['keywords'] == expected
+
+
+@pytest.mark.parametrize(('topic', 'club', 'headlines'), [
+    ('야구선수', '기아', ['조상우, KIA와 FA 계약', '기아 타이거즈, 투수 영입', '양현종 기아 잔류']),
+    ('야구선수', 'LG', ['박해민, LG 남는다', 'LG 트윈스와 계약', '트윈스 우승']),
+    ('야구 트레이드', 'SK', ['SK 와이번스가 트레이드', '와이번스 시절 트레이드']),
+])
+def test_club_aliases_and_context_filter_apply_to_core_and_event_articles(topic, club, headlines):
+    action = '트레이드' if club == 'SK' else '계약 진행'
+    params = engine.validate_params({'q': topic, 'keywords': f'{club},{action}'})
+    terms = engine.core_terms(params)
+    pattern, required = terms[club]
+    assert required
+    assert all(re.search(pattern, title, re.IGNORECASE) for title in headlines)
+    assert not re.search(pattern, 'LG전자 SK하이닉스 기아차', re.IGNORECASE)
+    filter_sql, values = engine.club_context_filter(params)
+    assert 'article_categories' in filter_sql
+    assert not re.search(values[1], '더 기아 PV5 계약 시작')
+    assert re.search(values[0].replace(r'\m', r'\b').replace(r'\M', r'\b'), '프로농구 LG, 정인덕과 FA 계약')
+    sql, sql_values = engine.core_article_query(params, '[1]', terms)
+    assert filter_sql in sql and sql.count('%s') == len(sql_values)
+    assert engine.timeline_context_filter(params)[0].count(filter_sql) == 1
+
+
+@pytest.mark.parametrize('topic', ['현대 자동차 계약', '삼성 반도체 계약', '김도영', '이재명 대통령 방미'])
+def test_club_search_does_not_apply_to_other_domains(topic):
+    assert engine.club_context_filter(engine.validate_params({'q': topic})) == ('', ())
+
+
+@pytest.mark.parametrize(('topic', 'entity', 'aspect'), [
+    ('이재명 대통령 방미', '이재명', '방미'),
+    ('현대 자동차 계약', '현대', '계약'),
+])
+def test_question_partition_keeps_explicit_event_when_model_omits_it(topic, entity, aspect):
+    params = {'keywords': [entity], 'q': topic}
+    raw = {'required_terms': [entity], 'supporting_terms': []}
+    assert aspect in engine.question_term_partition(raw, params, topic)['required_terms']
+
+
+@pytest.mark.parametrize(('season', 'start', 'end'), [
+    ('여름', '2025-06-01', '2025-08-31'),
+    ('겨울', '2025-12-01', '2026-02-28'),
+])
+def test_explicit_year_and_season_set_the_date_scope(season, start, end):
+    topic = f'2025년 {season} 피해'
+    result = engine.ground_question_filters({'keywords': ['피해'], 'q': topic}, topic, date(2026, 12, 8))
+    assert (result['date_from'], result['date_to']) == (start, end)
+    assert season in result['q']
+
+
+def test_club_search_ranks_only_confirmed_core_ids(mock_search_queries, monkeypatch):
+    conn, queries = mock_search_queries
+    queries.return_value.fetchall.return_value = []
+    params = engine.validate_params({'q': '야구선수', 'keywords': 'LG, 계약 진행'})
+    monkeypatch.setattr(engine, 'find_core_articles', lambda *_args: {42: True})
+    for name in ('keyword_candidate_ids', 'related_article_ids', 'load_topic_candidates'):
+        monkeypatch.setattr(engine, name, Mock(side_effect=AssertionError('구단 문맥 밖 후보 조회')))
+    engine._search_db(conn, params, '[1]', stats_mode='deferred')
+    calls = [call.args for call in queries.call_args_list]
+    sql, values = next((sql, values) for sql, values in calls if 'core_match DESC' in sql)
+    assert [42] in values and 'support_matches' not in sql
+
+
+@pytest.mark.parametrize('mode', ['keyword', 'topic', 'combined'])
+def test_supporting_evidence_is_available_to_all_candidate_paths(mode):
+    params = {**engine.validate_params({'q': '직업 변호사'}), 'mode': mode,
+              'keywords': ['김도영'], 'supporting_terms': ['변호사']}
+    sql, values = engine.candidate_query(params, '[1]', [1], core={1: True})
+    assert 'AS support_matches' in sql and sql.count('%s') == len(values)
+
+
 @pytest.mark.parametrize('question, name', [
     ('기아타이거즈 야구 순위', '기아타이거즈'),
     ('기아 타이거즈 순위', '기아타이거즈'),

@@ -58,6 +58,20 @@ ENTITY_ALIASES = {
 for short, standard in prompts.QUERY_ALIASES.items():
     ENTITY_ALIASES[standard] = (*ENTITY_ALIASES.get(standard, (standard,)), short)
 TEAM_NAMES = {'기아타이거즈', '삼성라이온즈'}
+# 기업과 같은 구단 약칭은 야구 문맥이 확인된 검색에서만 확장한다.
+BASEBALL_CLUBS = {
+    '기아': ENTITY_ALIASES['기아타이거즈'],
+    '삼성': ENTITY_ALIASES['삼성라이온즈'],
+    'LG': ('LG트윈스', '트윈스'),
+    '롯데': ('롯데자이언츠', '자이언츠'),
+    '한화': ('한화이글스', '이글스'),
+    'SK': ('SK와이번스', '와이번스'),
+    'SSG': ('SSG랜더스', '랜더스'),
+    'KT': ('KT위즈',),
+    'NC': ('NC다이노스', '다이노스'),
+    '두산': ('두산베어스', '베어스'),
+    '키움': ('키움히어로즈', '히어로즈'),
+}
 REGISTERED_PERSON_NAMES = {'김도영'}
 TITLE_REQUIRED_PEOPLE = REGISTERED_PERSON_NAMES | {
     '손흥민', '한강', '이재명', '안세영', '윤석열', '강선우', '이승엽', '김민재', '이강인', '황희찬',
@@ -131,6 +145,8 @@ QUERY_EVENT_ASPECTS = (
     '이적', '전당대회', '지지율', '불화설', '순위', '개인정보', '유출', '피해', '하락', '급락',
     '관세', '협상', '일정', '외압', '구조조정', '이혼', '부상', '투약', '경질', '열애',
 )
+# 기사 제목과 키워드 양쪽에서 확인할 관점도 질문 해석에서 보존한다.
+QUERY_KEYWORD_ASPECTS = ('방미', '계약')
 DISMISSAL_FRIEND_EXCLUSION = r'(?!\s*(?:의\s*)?절친)'
 SHORT_QUERY_ASPECTS = ('먹통', '수수료', '정원')
 PERSON_EVENT_ASPECTS = ('전역',)
@@ -169,6 +185,19 @@ SPORT_TITLE_PATTERNS = {
 NONSPORT_TITLE = (r'^\s*[\[【].{0,20}(?:칼럼|사설|기고|시론|오피니언)'
                   r'|(?<![A-Za-z0-9])AI(?![A-Za-z0-9])|인공지능')
 AUTO_CONTEXT = r'기아차|현대차|자동차|판매|\mEV\M|전기차|완성차|신차|출고|SUV'
+BASEBALL_QUERY_WORDS = {'야구', '야구선수', '프로야구', 'kbo', '투수', '타자', '포수'}
+BASEBALL_CONTEXT_WORDS = (BASEBALL_QUERY_WORDS - {'투수', '타자', '포수'}) | {'선수'}
+BASEBALL_CONTEXT_TITLE = (SPORT_TITLE_PATTERNS['야구']
+                          + r'|라이온즈|트윈스|자이언츠|이글스|와이번스|랜더스|다이노스|베어스|히어로즈'
+                          + r'|불펜|선발진|마운드|아시아\s*쿼터|[좌우]완|비\s*FA|포지션\s*플레이어')
+BASEBALL_OTHER_DOMAIN = (AUTO_CONTEXT
+                         + r'|LCK|e\s*스포츠|이스포츠|농구|배구|축구|K\s*리그|KBL|WKBL|KOVO|슈터')
+BASEBALL_ACTION_TITLES = {
+    '계약': r'계약|다년|연봉|잔류|연장\s*협상|(?:만원|억원).{0,12}(?:사인|도장)|(?:투수|타자|선수|외인|외국인).{0,16}영입',
+    'fa': r'(?<![가-힣A-Za-z0-9])FA(?![A-Za-z0-9])|자유\s*계약\s*선수',
+    '트레이드': r'트레이드|맞교환|현금\s*트레이드',
+    '영입': r'영입|합류|(?:대체|외국인|외인|신규|단기|투수).{0,14}계약|계약.{0,14}(?:대체|외국인|외인|단기|투수)',
+}
 BASEBALL_CONTEXT = (r'야구|홈런|타율|타점|타자|타격|안타|도루|구단|그라운드|KIA|타이거즈|WBC|KBO|APBC|'
                     r'시즌|경기|이닝|대표팀|국가대표|태극마크|선수|기아\s+[가-힣]{2,4}(?=\s|[,，·]|$)')
 WEATHER_DIGEST = r'^\s*(?:\[|【)?\s*(?:오늘의\s*날씨|내일의\s*날씨|기상특보|전국\s*날씨)'
@@ -206,7 +235,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.299'
+QUERY_REVISION = 'v0.2.313'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -318,6 +347,7 @@ QUERY_VERB_ENDING = re.compile(r'([가-힣]{2,}?)(?:하(?:려면|는|기|기로|
                               r'된다|돼야|됐다|됐습니다|됩니다)')
 FOUR_DAY_WORKWEEK = re.compile(rf'(?<!\w)주\s*4일제(?:{ALIAS_PARTICLE})?(?!\w)')
 QUERY_ACTION_FILLER = re.compile(rf'(?<!\w)(?:끝나고|할\s*일)(?:{ALIAS_PARTICLE})?(?!\w)')
+PROCEDURAL_WORDS = {'진행', '어떻게'}
 QUERY_CONTEXT_FILLER = re.compile(rf'(?<!\w)(?:시즌|철|기간|끝나고|할\s*일)(?:{ALIAS_PARTICLE})?(?!\w)')
 QUESTION_META_TERMS = frozenset({'트렌드', '동향', '현황', '근황', '이슈', '소식', '정리', '추세', '추이'})
 QUESTION_REQUEST = re.compile(
@@ -377,6 +407,7 @@ CALENDAR_WEEK = re.compile(rf'(?<!\w)(이번|금|지난|저번)\s*주{DATE_PARTI
 CALENDAR_MONTH = re.compile(rf'(?<!\w)(지난|저번|이번)\s*달{CALENDAR_PERIOD_END}')
 CALENDAR_YEAR = re.compile(rf'(?<!\w)(지난해|작년|올해|금년)(?:만(?!\w)|{CALENDAR_PERIOD_END})')
 CALENDAR_YEAR_MONTH = re.compile(rf'(?<!\w)(\d{{4}})\s*년\s*(\d{{1,2}})\s*월{CALENDAR_PERIOD_END}')
+CALENDAR_YEAR_SEASON = re.compile(rf'(?<!\d)(\d{{4}})\s*년\s*(봄|여름|가을|겨울)(?:철)?{DATE_PARTICLE}')
 CALENDAR_SUBPERIOD = re.compile(
     rf'(?<!\w)(?:(올해|금년|작년|재작년|지난해|내년|후년|\d{{4}}\s*년)\s*)?'
     rf'(상반기|하반기|[1-4]\s*분기){DATE_PARTICLE}')
@@ -1093,6 +1124,13 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
                 end = start.replace(day=monthrange(year, month)[1])
             except ValueError:
                 pass
+    elif match := CALENDAR_YEAR_SEASON.search(ask):
+        year = int(match[1])
+        first_month = {'봄': 3, '여름': 6, '가을': 9, '겨울': 12}[match[2]]
+        end_year, end_month = year + (first_month == 12), (first_month + 1) % 12 + 1
+        if 1 <= year and end_year <= date.max.year:
+            start = date(year, first_month, 1)
+            end = date(end_year, end_month, monthrange(end_year, end_month)[1])
     return (start.isoformat(), end.isoformat()) if start and end else None
 
 
@@ -1225,7 +1263,9 @@ def normalize_required_terms(required: list[str], supporting: list[str], source:
         if re.search(rf'(?<!\w)(?:{pattern})(?:{ALIAS_PARTICLE})?(?!\w)', source, re.IGNORECASE):
             forms = {compound, *aliases, *(part for alias in aliases for part in alias.split())}
             required = [compound if word in forms else word for word in required]
-    required = list(dict.fromkeys(required))
+    if any(set(word.split()) - PROCEDURAL_WORDS for word in required):
+        required = [' '.join(part for part in word.split() if part not in PROCEDURAL_WORDS) for word in required]
+    required = list(dict.fromkeys(filter(None, required)))
     query_words = TOPIC_WORD.findall(normalize_query_term(source, names).casefold())
     terms = set(required) | set(supporting)
     normalized = {}
@@ -1399,7 +1439,8 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
               'keywords': [grounded for word in params['keywords']
                            if (grounded := ground_query_term(strip_particles(word), source, people))]}
     aspects = list(topic_aspects(normalized_source))
-    aspects.extend(aspect for aspect in (*QUERY_EVENT_ASPECTS, *(PERSON_EVENT_ASPECTS if people else ()))
+    aspects.extend(aspect for aspect in (*QUERY_EVENT_ASPECTS, *QUERY_KEYWORD_ASPECTS,
+                                        *(PERSON_EVENT_ASPECTS if people else ()))
                    if aspect not in inferred_support and in_question(aspect))
     subjects = [*query_entities(source), *people, *(grounded_terms('subject_names', people) or [])]
     modifiers_and_roles = (CORE_FILLER | QUERY_STATUS_WORDS | QUERY_TIME_WORDS | QUERY_DOMAIN_WORDS
@@ -1606,6 +1647,27 @@ def convert_question(ask: str, today: date | None = None) -> dict:
             return {**digest, "llm_ms": 0, "cached": False,
                     "web_query": None, "web_reason": "기간과 뉴스 분류 확인",
                     "required_terms": [], "supporting_terms": [], "person_names": [], "term_source": "legacy"}
+    clubs, actions = baseball_club_terms(source, ())
+    date_cues = [match[0] for match in QUESTION_DATE_CUE.finditer(ask) if not UNSCOPED_QUESTION_DATE.fullmatch(match[0])]
+    if period is None and len(date_cues) == 1 and re.fullmatch(r'\d{4}\s*년', date_cues[0]):
+        year = int(date_cues[0].split('년')[0])
+        if 1 <= year <= today.year:
+            period = date(year, 1, 1).isoformat(), min(today, date(year, 12, 31)).isoformat()
+    if clubs and len(source) <= 200 and (period or not date_cues):
+        club_pattern = '|'.join(baseball_club_pattern(club) for club in clubs)
+        remainder = re.sub(rf'(?:{club_pattern})(?:{TITLE_PARTICLE})?', ' ', source, flags=re.IGNORECASE)
+        words = list(dict.fromkeys(TOPIC_WORD.findall(normalize_query_term(remainder).casefold())))
+        if set(words) <= BASEBALL_QUERY_WORDS | BASEBALL_CONTEXT_WORDS | set(actions) | PROCEDURAL_WORDS:
+            contextual = [word for word in words if word in BASEBALL_CONTEXT_WORDS]
+            required = [*clubs, *(word.upper() if word == 'fa' else word for word in words
+                                  if word not in PROCEDURAL_WORDS and word not in contextual)]
+            topic = ' '.join(word for word in source.split() if word.strip('?？!.') not in PROCEDURAL_WORDS)
+            start, end = period or (None, None)
+            result = ground_question_filters({"keywords": required, "q": topic.strip('?？!. '),
+                                              "date_from": start, "date_to": end, "removed_keywords": []}, ask, today)
+            return {**result, "required_terms": required, "supporting_terms": contextual, "person_names": [],
+                    "term_source": "legacy", "llm_ms": 0, "cached": False, "web_query": None,
+                    "web_reason": "구단명과 야구 계약·선수 이동 표현"}
     if role_terms := lexical_role_terms(source):
         result = ground_question_filters({"keywords": role_terms, "q": source, "removed_keywords": []}, ask, today)
         return {**result, "required_terms": role_terms, "supporting_terms": [], "person_names": [],
@@ -3638,6 +3700,8 @@ def validate_params(params: dict) -> dict:
     keywords = list(dict.fromkeys(canonical_keyword(k) for k in re.split(r"[,\s]+", raw.strip()) if k))
     if len(keywords) > 30 or any(len(k) > 100 for k in keywords):
         raise SearchError("필수 키워드는 최대 30개, 각 100자 이내로 입력하세요.")
+    if set(keywords) - PROCEDURAL_WORDS:
+        keywords = [word for word in keywords if word not in PROCEDURAL_WORDS]
     limit = params.get("limit", 20)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
         raise SearchError(f"limit은 1~{MAX_LIMIT} 사이 정수여야 합니다.")
@@ -3929,7 +3993,8 @@ def category_filter(params: dict) -> tuple[str, tuple]:
 def person_title_flag(params: dict) -> tuple[str, tuple]:
     topic = params.get('q', '')
     name = fixed_person_name(topic)
-    if not name or not params.get('excluded_categories'):
+    if (not name or not params.get('excluded_categories')
+            or baseball_club_terms(topic, tuple(params.get('keywords', ())))[0]):
         return '', ()
     words = context_words(topic)
     name_pattern = title_entity_pattern((name,))
@@ -3957,18 +4022,53 @@ def required_title_flag(params: dict) -> tuple[str, tuple]:
     )))""", (other_sports or r'(?!)', selected, NONSPORT_TITLE))
 
 
+@lru_cache(maxsize=32)
+def baseball_club_pattern(short: str) -> str:
+    aliases = (short, *BASEBALL_CLUBS[short])
+    forms = '|'.join(r'\s*'.join(map(re.escape, alias.split())) for alias in aliases)
+    return rf'(?<![가-힣A-Za-z0-9_])(?:{forms})(?=(?:{TITLE_PARTICLE})?(?![가-힣A-Za-z0-9_]))'
+
+
+@lru_cache(maxsize=256)
+def baseball_club_terms(topic: str, keywords: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """구단과 야구 맥락을 함께 명시한 검색의 제목 근거를 정한다."""
+    text = ' '.join((topic, *keywords))
+    words = set(TOPIC_WORD.findall(normalize_query_term(text).casefold()))
+    actions = tuple(word for word in BASEBALL_ACTION_TITLES if word in words)
+    if not actions:
+        return (), ()
+    clubs = []
+    explicit = bool(words & BASEBALL_QUERY_WORDS)
+    for short, names in BASEBALL_CLUBS.items():
+        # 영문 약칭 단독은 자동차 등도 가리키므로 정식 구단명과 구별한다.
+        full_names = tuple(name for name in names if not name.isascii())
+        named_club = bool(re.search(title_entity_pattern(full_names, ignore_spacing=True), text, re.IGNORECASE))
+        if named_club or ((explicit or 'fa' in actions) and re.search(baseball_club_pattern(short), text, re.IGNORECASE)):
+            clubs.append(short)
+    return tuple(clubs), actions
+
+
+def club_context_filter(params: dict) -> tuple[str, tuple]:
+    clubs, _ = baseball_club_terms(params.get('q', ''), tuple(params.get('keywords', ())))
+    if not clubs:
+        return '', ()
+    return (f' AND a.title !~* %s AND (a.title ~* %s OR {BASEBALL_CATEGORY_SQL})',
+            (BASEBALL_OTHER_DOMAIN, BASEBALL_CONTEXT_TITLE))
+
+
 def context_filter(params: dict) -> tuple[str, tuple]:
     conditions, values = category_filter(params)
     title_flag, title_values = required_title_flag(params)
     if title_flag:
         conditions += f' AND {title_flag}'
-    return conditions, (*values, *title_values)
+    club_sql, club_values = club_context_filter(params)
+    return conditions + club_sql, (*values, *title_values, *club_values)
 
 
 def timeline_context_filter(params: dict) -> tuple[str, tuple]:
     conditions, values = context_filter(params)
     teams = TEAM_NAMES.intersection(params.get('keywords', ()))
-    if not teams:
+    if not teams or baseball_club_terms(params.get('q', ''), tuple(params.get('keywords', ())))[0]:
         return conditions, values
     aliases = [alias for team in sorted(teams) for alias in ENTITY_ALIASES[team]]
     conditions += f''' AND a.title !~* %s AND a.title !~* %s
@@ -4121,7 +4221,28 @@ def core_terms(params: dict) -> dict[str, tuple[str, bool]]:
     if '디어워즈' in terms:
         terms.pop('디어워', None)
         terms.pop('어워즈', None)
-    return selected_core_terms(params, terms, people)
+    terms = selected_core_terms(params, terms, people)
+    clubs, actions = baseball_club_terms(topic, tuple(params['keywords']))
+    if clubs:
+        for short in clubs:
+            team_keywords = {canonical_keyword(name).casefold() for name in (short, *BASEBALL_CLUBS[short])}
+            for word in tuple(terms):
+                if word.casefold() in team_keywords:
+                    del terms[word]
+            terms[short] = (baseball_club_pattern(short), True)
+        context_words = BASEBALL_CONTEXT_WORDS | set(actions) | PROCEDURAL_WORDS
+        for word in tuple(terms):
+            if word.casefold() in context_words:
+                del terms[word]
+        for action in actions:
+            terms[action.upper() if action == 'fa' else action] = (BASEBALL_ACTION_TITLES[action], True)
+        if '투수' in terms:
+            terms['투수'] = (r'투수|[좌우]완|불펜|선발|마운드', True)
+    else:
+        for aspect in QUERY_KEYWORD_ASPECTS:
+            if aspect not in terms and ground_query_term(aspect, topic, people) == aspect:
+                terms[aspect] = (term_title_pattern(aspect), False)
+    return terms
 
 
 def selected_core_terms(params: dict, legacy: dict, people: set) -> dict[str, tuple[str, bool]]:
@@ -4196,6 +4317,8 @@ def supporting_title_pattern(word: str) -> str:
         return r'유행|트렌드|인기(?!척)|열풍|품절|화제|붐(?:이|은|을|[ .,!?]|$)'
     if word in ('해외', '국내'):
         return title_entity_pattern((word, word + '공연'), ignore_spacing=True)
+    if word in ('야구', '야구선수', '프로야구'):
+        return BASEBALL_CONTEXT_TITLE
     return title_entity_pattern(core_keyword_forms(word), ignore_spacing=True)
 
 
@@ -4220,6 +4343,13 @@ def title_scan_check(word: str, pattern: str, *, aliases=None) -> tuple[str, tup
     forms = aliases if aliases is not None else (*ENTITY_ALIASES.get(word, (word,)), *CORE_KEYWORD_ALIASES.get(word, ()))
     if aliases is None and (word in COMPANY_ALIASES or word == '꽃값'):
         forms = core_keyword_forms(word)
+    if word in BASEBALL_CLUBS and pattern == baseball_club_pattern(word):
+        literals = {max(alias.split(), key=len) for alias in (word, *BASEBALL_CLUBS[word])}
+        literals = sorted(form for form in literals if not any(other != form and other in form for other in literals))
+        checks = ' OR '.join('strpos(lower(a.title COLLATE "C"), %s) > 0' if form.isascii()
+                             else 'strpos(a.title, %s) > 0' for form in literals)
+        return (f'CASE WHEN {checks} THEN a.title ~* %s ELSE FALSE END',
+                (*[form.lower() for form in literals], pattern))
     compact = [''.join(form.split()) for form in forms]
     spaced_pattern = title_entity_pattern(forms, ignore_spacing=True)
     spaced = pattern in (spaced_pattern, f'(?:{spaced_pattern}){DISMISSAL_FRIEND_EXCLUSION}')
@@ -4337,6 +4467,18 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
     if exclusions:
         context += ' AND a.title !~* %s'
         context_values += ('|'.join(exclusions),)
+    clubs, actions = baseball_club_terms(params['q'], tuple(params['keywords']))
+    if clubs:
+        team = '|'.join(baseball_club_pattern(club) for club in clubs)
+        action = '|'.join(BASEBALL_ACTION_TITLES[word] for word in actions if word != 'fa') or BASEBALL_ACTION_TITLES['fa']
+        context += """ AND EXISTS (
+            SELECT 1 FROM regexp_split_to_table(a.title, %s) AS headline(part)
+            WHERE headline.part ~* %s AND headline.part ~* %s
+        )"""
+        context_values += (r'[…!?]|[.]{3}', team, action)
+        if {'투수', '타자', '포수'} & terms.keys() or '야구선수' in params['q']:
+            context += ' AND a.title !~* %s'
+            context_values += (r'(?:감독|코치).{0,12}(?:계약|영입|합류)|(?:계약|영입|합류).{0,12}(?:감독|코치)',)
     if len(terms) > 1 and all(required for _, required in terms.values()):
         scans = {word: title_scan_check(word, pattern) for word, (pattern, _) in terms.items()}
         anchor = min(scans, key=lambda word: (scans[word][0] == 'a.title ~* %s', word == '실적',
@@ -4344,9 +4486,20 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
         title_scan, title_scan_values = scans[anchor]
         if title_scan != 'a.title ~* %s' or '실적' in terms:
             remaining_checks = ' AND '.join('a.title ~* %s' for word in terms if word != anchor)
-            # 나머지 관점과 제외 조건은 진입 대상과 일치한 제목에만 적용한다.
-            title_checks = f'CASE WHEN {title_scan} THEN ({remaining_checks}{context}) ELSE FALSE END'
             title_values = (*title_scan_values, *(pattern for word, (pattern, _) in terms.items() if word != anchor))
+            # 나머지 관점과 제외 조건은 진입 대상과 일치한 제목에만 적용한다.
+            if clubs:
+                # 구단명과 사건 표현을 먼저 판정한 뒤 분야·문장을 검사한다.
+                title_checks = (f'CASE WHEN {title_scan} THEN '
+                                f'(CASE WHEN {remaining_checks} THEN (TRUE{context}) ELSE FALSE END) ELSE FALSE END')
+                calendar, calendar_values = article_filter(params, correlated_publisher=True,
+                                                           dedupe=False, include_policy=False)
+                unique, unique_values = duplicate_filter(params, 'matched.id')
+                return (f'''WITH matched AS MATERIALIZED (
+                    SELECT a.id FROM articles a WHERE {title_checks} {calendar}
+                ) SELECT id, true AS title_core FROM matched WHERE {allowed_article_sql('matched.id')} {unique}''',
+                        (*title_values, *context_values, *calendar_values, *unique_values))
+            title_checks = f'CASE WHEN {title_scan} THEN ({remaining_checks}{context}) ELSE FALSE END'
             return (f'SELECT a.id, true AS title_core FROM articles a WHERE {title_checks} {conditions}',
                     (*title_values, *context_values, *scope))
         title_values = tuple(pattern for pattern, _ in terms.values())
@@ -4585,7 +4738,11 @@ def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, cor
             ranking = f'SELECT *, {rank} AS rank_score, {count_sql} AS ranked_candidate_count FROM eligible'
             order = ('context_match DESC, ' if prioritize_title else '') + 'rank_score DESC, article_id DESC'
             if core:
-                order = 'core_match DESC, ' + ('support_matches DESC, ' if support else '') + 'title_core DESC, ' + order
+                order = 'title_core DESC, ' + order
+            if support:
+                order = 'support_matches DESC, ' + order
+            if core:
+                order = 'core_match DESC, ' + order
             if excluded or context_flag:
                 partition = 'person_context_match'
                 if excluded:
@@ -4654,6 +4811,9 @@ def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, cor
         if aspect:
             extra += ', a.title ~* %s AS aspect_match'
             select_values = (aspect,)
+    if params['mode'] != 'combined' and support:
+        extra += support_column
+        select_values += support_values
     if params['mode'] == 'topic':
         conditions, filter_values = '', ()
     elif params['mode'] == 'combined' or candidate_ids is not None:
@@ -5384,6 +5544,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
     conditions += context_conditions
     filter_values += context_values
     sports = national_team_sports(params['q'], params['keywords'])
+    scoped_clubs, _ = baseball_club_terms(params['q'], tuple(params['keywords']))
     candidate_ids = None
     keyword_count = None
     timings = {}
@@ -5424,7 +5585,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         return {'stats': stats, 'timings': timings, **({'incomplete': incomplete} if incomplete else {})}
     started = perf_counter()
     compound, lexical = {}, []
-    if terms and not core:
+    if terms and not core and not scoped_clubs:
         compound = search_stage(conn, params, incomplete, 'compound',
                                 lambda: compound_related_terms(conn, params, terms), {}, limit_ms=1000, reserve_ms=1400)
         lexical = search_stage(conn, params, incomplete, 'related',
@@ -5432,7 +5593,10 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
                                [], limit_ms=3700, reserve_ms=1400)
     timings['lexical_ms'] = (perf_counter() - started) * 1000
     started = perf_counter()
-    if params["keywords"]:
+    if scoped_clubs:
+        # 제목에서 구단·행동을 확인한 후보만 거리 계산에 넘긴다.
+        candidate_ids = list(core)
+    elif params["keywords"]:
         if candidate_ids is None:
             candidate_ids = search_stage(conn, params, incomplete, 'keywords',
                                          lambda: keyword_candidate_ids(conn, params), [], limit_ms=3500, reserve_ms=1400)
@@ -5444,7 +5608,9 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
     exact_alias_match = False
     ranking_params = params
     focus = topic_title_focus(params['q'])
-    if params['mode'] == 'topic' and focus:
+    if scoped_clubs and vector:
+        ranking_params = {**params, 'mode': 'combined'}
+    elif params['mode'] == 'topic' and focus:
         subject, context, _, detail = focus
         focused_ids = [row['id'] for row in load_rows('focused', f'''
             SELECT a.id FROM articles a WHERE a.title ~* %s AND a.title ~* %s {conditions}
@@ -5453,7 +5619,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         if focused_ids:
             candidate_ids = focused_ids
             ranking_params = {**params, 'mode': 'combined'}
-    if params['mode'] == 'topic' and (alias := params.get('web_alias')):
+    if not scoped_clubs and params['mode'] == 'topic' and (alias := params.get('web_alias')):
         pattern = title_entity_pattern((alias['term'], alias['canonical']))
         exact_ids = [row['id'] for row in load_rows('alias', f'''
             SELECT a.id FROM articles a WHERE a.title ~* %s {conditions}
@@ -5491,7 +5657,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         sql, values = candidate_query({**params, 'mode': 'keyword'}, None, ids, partial_terms=compound or None)
         rows = load_rows('lexical_ranking', sql, values, limit_ms=900, reserve_ms=650)
     timings['ranking_ms'] = (perf_counter() - ranking_started) * 1000
-    if (not compound and vector and params['mode'] in ('topic', 'combined')
+    if (not scoped_clubs and not compound and vector and params['mode'] in ('topic', 'combined')
             and (('required_terms' in params and core)
                  or (ranking_params['mode'] == 'combined' and not core and len(lexical) < 20 and 'related' not in incomplete))
             and not (sports or params.get('target_category') or params.get('excluded_categories'))):
@@ -5624,6 +5790,8 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         primary.sort(key=lambda event: (event['matches'][0].get('support_matches', 0),
                                         event['matches'][0].get('title_core', False)), reverse=True)
     related = [event for event in events if event['tier'] == 'related']
+    if params.get('supporting_terms') and not by_display_score:
+        related.sort(key=lambda event: event['matches'][0].get('support_matches', 0), reverse=True)
     limit = params['limit']
     if monthly_selection:
         primary = select_monthly_result_events(primary, monthly, limit)
