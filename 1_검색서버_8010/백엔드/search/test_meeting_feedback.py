@@ -346,15 +346,17 @@ def test_police_agency_takes_precedence_over_general_crime_term(convert_with_mod
      ('애플 아이폰 판매', 'Apple 아이폰 판매')),
     ('Tesla 주가', ['Tesla', '주가'], ['테슬라', '주가'], ('테슬라 주가 상승', 'Tesla 주가 상승')),
     ('Nvidia 실적 발표', ['Nvidia', '실적'], ['엔비디아', '실적'], ('엔비디아 실적 발표', 'Nvidia 실적 발표')),
-    ('K-pop 해외 인기', ['pop'], ['K-pop'], ('K-pop 해외 인기', '케이팝 해외 열풍')),
-    ('GTX-A 개통', ['GTX', '개통'], ['GTX-A', '개통'], ('GTX-A 개통', 'GTX – A 개통')),
+    ('K-pop 해외 인기', ['pop'], ['K-pop'], ('K-pop 해외 인기', 'K팝 해외 공연', 'K-팝 열풍',
+                                         '케이팝 해외 열풍', 'Kpop 해외 인기')),
+    ('GTX-A 개통', ['GTX', '개통'], ['GTX-A', '개통'], ('GTX-A 개통', 'GTX – A 개통', 'GTXA 개통')),
     ('GTX‑A 개통', ['GTX', '개통'], ['GTX-A', '개통'], ('GTX-A 개통',)),
     ('삼성전자주가', ['삼성전자주'], ['삼성전자', '주가'], ('삼성전자 주가 상승',)),
     ('SK하이닉스실적', ['하이닉스실적'], ['SK하이닉스', '실적'], ('SK 하이닉스 영업이익 증가',)),
     ('삼전주가', ['삼전주'], ['삼성전자', '주가'], ('삼전 주가 상승',)),
     ('부동산대책발표', ['부동산대책발표'], ['부동산', '대책', '발표'], ('부동산 대책 발표',)),
     ('아파트매매가격', ['아파트매매가격'], ['아파트', '매매', '가격'], ('아파트 매매 가격 상승',)),
-    ('이재 명 대통령', ['이재'], ['이재명'], ('이재명 대통령', '李 대통령')),
+    ('이재명대통령', ['이재명대통령'], ['이재명'], ('이재명 대통령', '李 대통령')),
+    ('이재 명 대통령', ['이재'], ['이재명'], ('이재명 대통령', '이재 명 대통령', '李 대통령')),
     ('尹 선고', ['선고'], ['윤석열', '선고'], ('윤석열 선고', '尹 선고', '尹대통령 선고')),
     ('李 대통령 지지율', ['지지율'], ['이재명', '지지율'], ('이재명 지지율', '李대통령 지지율')),
     ('윤통 재판', ['윤통', '재판'], ['윤석열', '재판'], ('윤석열 재판', '尹 재판', '윤통 재판')),
@@ -377,9 +379,29 @@ def test_grounding_does_not_use_compound_fragments_or_unrelated_surnames():
         assert engine.ground_query_term(word, 'GTX-A K-pop GPT-5') is None
     assert not re.search(engine.term_title_pattern('GPT-5'), 'GPT-50 출시')
     assert not re.search(engine.term_title_pattern('GTX-A'), 'GTX-ABC 개통')
+    assert not re.search(engine.term_title_pattern('K-pop'), 'pop 인기가 높아졌다')
+    assert not re.search(engine.term_title_pattern('K-pop'), 'UKpop 해외 인기')
     assert not re.search(engine.term_title_pattern('윤석열', person=True), '申尹씨 선고')
     assert not re.search(engine.term_title_pattern('이재명', person=True), '李씨 지지율')
     assert engine.split_question_compounds('전세사기 국가대표 SK하이닉스') == '전세사기 국가대표 SK하이닉스'
+
+
+@pytest.mark.parametrize(('keyword', 'required', 'aliases'), [
+    ('이재명', [], {'%이%재%명%', '%李%'}),
+    ('이재명', ['이재명', '지지율'], {'%이%재%명%', '%李%'}),
+    ('윤석열', ['윤석열', '재판'], {'%윤%석%열%', '%尹%', '%윤%통%'}),
+    ('K-pop', ['K-pop'], {'%k%pop%', '%k%팝%', '%케%이%팝%'}),
+    ('k-pop', ['k-pop'], {'%k%pop%', '%k%팝%', '%케%이%팝%'}),
+])
+def test_core_prefilters_aliases_before_checking_publishers(keyword, required, aliases):
+    params = engine.validate_params({'keywords': keyword, 'q': ' '.join(required)})
+    terms = engine.core_terms({**params, 'required_terms': required})
+    sql, values = engine.core_article_query(params, None, terms)
+    title_sql, _, publisher_sql = sql.partition('FROM article_sources')
+    assert 'CASE WHEN' in title_sql and 'LIKE ANY(%s::text[])' in title_sql
+    assert publisher_sql and 'FROM article_sources' not in publisher_sql
+    assert set(values[0]) == aliases
+    assert sql.count('%s') == len(values)
 
 
 def test_prompt_example_terms_cannot_override_question_fallback(convert_with_model):

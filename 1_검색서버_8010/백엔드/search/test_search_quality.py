@@ -313,9 +313,16 @@ def test_unconfirmed_automatic_terms_do_not_trigger_partial_or_semantic_search(m
     queries.assert_not_called()
 
 
-def test_broad_single_topic_ranks_a_bounded_subset_of_exact_core_matches(mock_search_queries, monkeypatch):
+@pytest.mark.parametrize(('topic', 'keyword', 'partition'), [
+    ('배출량', '배출량', {}),
+    ('이재명 대통령', '이재명', {'required_terms': ['이재명'], 'person_names': ['이재명'],
+                           'supporting_terms': ['대통령'], 'target_category': '정치'}),
+])
+def test_broad_single_topic_ranks_a_bounded_subset_of_exact_core_matches(
+        mock_search_queries, monkeypatch, topic, keyword, partition):
     conn, queries = mock_search_queries
-    params = {**engine.validate_params({'q': '배출량', 'keywords': '배출량'}), '_automatic_question': True}
+    params = {**engine.validate_params({'q': topic, 'keywords': keyword}), '_automatic_question': True,
+              **partition}
     exact_core = dict.fromkeys(range(1, 21), True)
     shortlist = list(range(5, 21))
     monkeypatch.setattr(engine, 'VECTOR_CANDIDATES', 2)
@@ -327,7 +334,11 @@ def test_broad_single_topic_ranks_a_bounded_subset_of_exact_core_matches(mock_se
     result = engine._search_db(conn, params, '[1]', stats_mode='deferred')
     assert result['_stats_plan'][1] == exact_core
     (select, arguments), (ranking, values) = [call.args for call in queries.call_args_list]
-    assert 'ORDER BY a.published_date DESC' in select and arguments == (list(exact_core), 16)
+    assert 'a.published_date DESC' in select and arguments[0] == list(exact_core) and arguments[-1] == 16
+    supporting = partition.get('supporting_terms', [])
+    assert ('AS support_matches' in ranking) == bool(supporting)
+    assert arguments[1:-1] == tuple(value for word in supporting for value in
+                                   (engine.supporting_title_pattern(word), engine.core_keyword_forms(word)))
     assert 'core_match DESC' in ranking and shortlist in values and list(exact_core) not in values
 
 

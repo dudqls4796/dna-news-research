@@ -251,7 +251,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.324'
+QUERY_REVISION = 'v0.2.325'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -507,7 +507,7 @@ def title_entity_pattern(aliases, *, ignore_spacing: bool = False) -> str:
             patterns.append(rf'(?<!{boundary}){alias}(?=(?:{PERSON_TITLE_ALTERNATION})?(?:{TITLE_PARTICLE})?(?!{boundary}))')
             continue
         if re.fullmatch(LATIN_COMPOUND, alias):
-            literal = r'\s*[-‐‑–]\s*'.join(map(re.escape, alias.split('-')))
+            literal = r'(?:\s*[-‐‑–]\s*)?'.join(map(re.escape, alias.split('-')))
             boundary = r'[가-힣A-Za-z0-9_\-‐‑–]'
             patterns.append(rf'(?<!{boundary}){literal}(?=(?:{TITLE_PARTICLE})?(?!{boundary}))')
             continue
@@ -4245,7 +4245,7 @@ def keyword_source(keywords: list[str], topic: str = '', *, fast_titles: bool = 
         if aliases or keyword in names or keyword in REGISTERED_PERSON_NAMES or latin:
             aliases = aliases or (keyword,)
             variants = {keyword.upper()} if latin else set()
-            pattern = term_title_pattern(keyword) if keyword in COMPANY_ALIASES else title_entity_pattern(aliases)
+            pattern = term_title_pattern(keyword) if keyword in COMPANY_ALIASES or compound else title_entity_pattern(aliases)
             if fast_titles:
                 title_scan, title_values = title_scan_check(keyword, pattern, aliases=aliases)
                 sources.append(f'''(SELECT article_id FROM article_keywords WHERE keyword=ANY(%s::text[])
@@ -4587,10 +4587,13 @@ QUERY_COMPOUND_ALIASES = {
     for word, aliases in (ENTITY_ALIASES | CORE_KEYWORD_ALIASES).items()
 }
 QUERY_COMPOUND_ALIASES = {word: aliases for word, aliases in QUERY_COMPOUND_ALIASES.items() if aliases}
+LATIN_COMPOUND_ALIAS_KEYS = {word.casefold(): word for word in CORE_KEYWORD_ALIASES
+                            if re.fullmatch(LATIN_COMPOUND, word)}
 
 
 def core_keyword_forms(word: str) -> list[str]:
-    aliases = (*ENTITY_ALIASES.get(word, (word,)), *CORE_KEYWORD_ALIASES.get(word, ()),
+    alias_key = LATIN_COMPOUND_ALIAS_KEYS.get(word.casefold(), word)
+    aliases = (*ENTITY_ALIASES.get(word, (alias_key,)), *CORE_KEYWORD_ALIASES.get(alias_key, ()),
                *([COMPANY_ALIASES[word]] if word in COMPANY_ALIASES else []))
     return sorted({variant for alias in aliases for variant in (alias, alias.lower(), alias.upper())})
 
@@ -4742,7 +4745,7 @@ def term_title_pattern(word: str, *, person: bool = False) -> str:
                 rf'(?=(?:{SHORT_NAME_PARTICLE})?(?![가-힣A-Za-z0-9]))')
     if TOPIC_MONTH.fullmatch(word):
         return rf'(?<![0-9])0?{int(word[:-1])}\s*월'
-    if word in COMPANY_ALIASES or word == '꽃값':
+    if word in COMPANY_ALIASES or word == '꽃값' or re.fullmatch(LATIN_COMPOUND, word):
         return title_entity_pattern(core_keyword_forms(word), ignore_spacing=True)
     return TOPIC_ASPECTS.get(word) or CORE_CUES.get(word) or title_entity_pattern(
         (*ENTITY_ALIASES.get(word, (word,)), *CORE_KEYWORD_ALIASES.get(word, ())), ignore_spacing=True)
@@ -4788,7 +4791,7 @@ def place_topic_aliases(word: str, terms: dict) -> tuple[str, ...]:
 def title_scan_check(word: str, pattern: str, *, aliases=None) -> tuple[str, tuple]:
     # 리터럴 패턴은 필요한 글자를 먼저 검사하고 공백·조사·경계는 기존 정규식으로 확인한다.
     forms = aliases if aliases is not None else (*ENTITY_ALIASES.get(word, (word,)), *CORE_KEYWORD_ALIASES.get(word, ()))
-    if aliases is None and (word in COMPANY_ALIASES or word == '꽃값'):
+    if aliases is None and (word in COMPANY_ALIASES or word == '꽃값' or re.fullmatch(LATIN_COMPOUND, word)):
         forms = core_keyword_forms(word)
     if word in BASEBALL_CLUBS and pattern == baseball_club_pattern(word):
         literals = {max(alias.split(), key=len) for alias in (word, *BASEBALL_CLUBS[word])}
@@ -4800,16 +4803,16 @@ def title_scan_check(word: str, pattern: str, *, aliases=None) -> tuple[str, tup
     compact = [''.join(form.split()) for form in forms]
     spaced_pattern = title_entity_pattern(forms, ignore_spacing=True)
     spaced = pattern in (spaced_pattern, f'(?:{spaced_pattern}){DISMISSAL_FRIEND_EXCLUSION}')
-    if (all(re.fullmatch(r'[가-힣A-Za-z0-9]{2,30}', form) for form in compact)
-            and (spaced or pattern == title_entity_pattern(forms))):
-        # SK하이닉스처럼 한글이 섞인 별칭은 한글만으로 먼저 좁혀 대소문자 변환 비용을 줄인다.
-        hangul = [''.join(re.findall(r'[가-힣]', form)) for form in compact]
-        literals = hangul if all(hangul) else [form.lower() for form in compact]
-        title = 'a.title' if all(hangul) else 'lower(a.title COLLATE "C")'
-        if not spaced:
-            literals = [re.sub(r'[^가-힣]+', '%', form).strip('%') if all(hangul)
-                        else '%'.join(form.lower().split()) for form in forms]
-        likes = list(dict.fromkeys('%' + ('%'.join(form) if spaced else form) + '%' for form in literals))
+    if (all(re.fullmatch(r'[가-힣A-Za-z0-9]+|[一-龯]', form) or re.fullmatch(LATIN_COMPOUND, form)
+            for form in compact) and (spaced or pattern == title_entity_pattern(forms))):
+        # 한글과 한자는 대소문자 변환 없이 검사하고, 가변 구분자는 LIKE의 와일드카드로 처리한다.
+        native = [re.findall(r'[가-힣一-龯]+', form) for form in forms]
+        parts = native if all(native) else [re.split(r'[-\s]+', form.lower()) for form in forms]
+        title = 'a.title' if all(native) else 'lower(a.title COLLATE "C")'
+        likes = list(dict.fromkeys(
+            '%' + '%'.join('%'.join(part) if spaced and not re.fullmatch(LATIN_COMPOUND, form) else part
+                           for part in pieces) + '%'
+            for form, pieces in zip(forms, parts)))
         if len(likes) == 1:
             return f'CASE WHEN {title} NOT LIKE %s THEN FALSE ELSE a.title ~* %s END', (likes[0], pattern)
         return f'CASE WHEN {title} LIKE ANY(%s::text[]) THEN a.title ~* %s ELSE FALSE END', (likes, pattern)
@@ -4937,20 +4940,17 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
             remaining_checks = ' AND '.join('a.title ~* %s' for word in terms if word != anchor)
             title_values = (*title_scan_values, *(pattern for word, (pattern, _) in terms.items() if word != anchor))
             # 나머지 관점과 제외 조건은 진입 대상과 일치한 제목에만 적용한다.
-            if clubs:
-                # 구단명과 사건 표현을 먼저 판정한 뒤 분야·문장을 검사한다.
-                title_checks = (f'CASE WHEN {title_scan} THEN '
-                                f'(CASE WHEN {remaining_checks} THEN (TRUE{context}) ELSE FALSE END) ELSE FALSE END')
-                calendar, calendar_values = article_filter(params, correlated_publisher=True,
-                                                           dedupe=False, include_policy=False)
-                unique, unique_values = duplicate_filter(params, 'matched.id')
-                return (f'''WITH matched AS MATERIALIZED (
-                    SELECT a.id FROM articles a WHERE {title_checks} {calendar}
-                ) SELECT id, true AS title_core FROM matched WHERE {allowed_article_sql('matched.id')} {unique}''',
-                        (*title_values, *context_values, *calendar_values, *unique_values))
-            title_checks = f'CASE WHEN {title_scan} THEN ({remaining_checks}{context}) ELSE FALSE END'
-            return (f'SELECT a.id, true AS title_core FROM articles a WHERE {title_checks} {conditions}',
-                    (*title_values, *context_values, *scope))
+            # 제목 두 조건을 값싼 순서로 판정한 뒤 일치한 기사만 출처를 조회한다.
+            matched = (f'CASE WHEN {remaining_checks} THEN (TRUE{context}) ELSE FALSE END'
+                       if clubs else f'{remaining_checks}{context}')
+            title_checks = f'CASE WHEN {title_scan} THEN ({matched}) ELSE FALSE END'
+            calendar, calendar_values = article_filter(params, correlated_publisher=True,
+                                                       dedupe=False, include_policy=False)
+            unique, unique_values = duplicate_filter(params, 'matched.id')
+            return (f'''WITH matched AS MATERIALIZED (
+                SELECT a.id FROM articles a WHERE {title_checks} {calendar} ORDER BY a.id
+            ) SELECT id, true AS title_core FROM matched WHERE {allowed_article_sql('matched.id')} {unique}''',
+                    (*title_values, *context_values, *calendar_values, *unique_values))
         title_values = tuple(pattern for pattern, _ in terms.values())
         title_checks = ' AND '.join('a.title ~* %s' for _ in terms)
         return (f'SELECT a.id, true AS title_core FROM articles a WHERE {title_checks} {conditions} {context}',
@@ -4962,7 +4962,7 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
                                          item[0] not in params['keywords']))
     aliases = place_topic_aliases(anchor, terms) if params.get('required_terms') else ()
     title_scan, title_scan_values = title_scan_check(anchor, anchor_pattern, aliases=(anchor, *aliases) if aliases else None)
-    source_scope, source_scope_values = article_filter(params, correlated_publisher=True, dedupe=False)
+    source_scope, source_scope_values = article_filter(params, correlated_publisher=True, dedupe=False, include_policy=False)
     user_scope = article_filter(params, dedupe=False, include_policy=False)[0]
     if clubs and len(terms) == 1 and title_required:
         # 짧은 구단명은 제목에 별칭이 있는 기사를 좁힌 뒤에만 야구 분류와 언론사를 확인한다.
@@ -4987,7 +4987,7 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
                 source_values += (core_keyword_forms(anchor),)
         unique, unique_values = duplicate_filter(params, 'id')
         return f'''
-            WITH possible AS MATERIALIZED ({source})
+            WITH possible AS MATERIALIZED (SELECT * FROM ({source}) hits ORDER BY id)
             SELECT id, bool_or(title_core) AS title_core FROM possible WHERE {allowed_article_sql('possible.id')} {unique} GROUP BY id
         ''', (*source_values, *unique_values)
     # 출처·중복 확인은 나머지 필수어까지 일치한 기사에 적용한다.
@@ -5109,6 +5109,18 @@ def event_actor_title_pattern(params: dict) -> str:
             rf'(?:\s+[가-힣0-9]+){{0,2}}\s+(?:{term_title_pattern(event)})')
 
 
+def article_support_checks(params: dict) -> list[tuple[str, tuple]]:
+    checks = [article_term_check(word, supporting_title_pattern(word), word in QUESTION_INTENT_TERMS)
+              for word in params.get('supporting_terms', ())]
+    if actor_event := event_actor_title_pattern(params):
+        checks.append(('a.title ~* %s', (actor_event,)))
+    if (response := RESPONSE_AFTER_EVENT.search(params['q'])) and (actors := TOPIC_WORD.findall(response[1])):
+        # 사건 이후의 주체가 제목에 있고 실제 조치가 언급된 기사를 앞에 둔다.
+        checks.append(('(a.title ~* %s AND a.title ~* %s)',
+                       (title_entity_pattern(actors, ignore_spacing=True), supporting_title_pattern('대응'))))
+    return checks
+
+
 def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, core=None, lexical=False,
                     partial_terms=None, exact_topic=False, wide_keyword=False) -> tuple[str, tuple]:
     prefix = ""
@@ -5147,14 +5159,7 @@ def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, cor
     aspect = topic_aspect_pattern(params.get('q', ''))
     additional = (additional_title_pattern(params)
                   if params['mode'] == 'combined' and 'supporting_terms' not in params else '')
-    support = [article_term_check(word, supporting_title_pattern(word), word in QUESTION_INTENT_TERMS)
-               for word in params.get('supporting_terms', ())]
-    if actor_event := event_actor_title_pattern(params):
-        support.append(('a.title ~* %s', (actor_event,)))
-    if (response := RESPONSE_AFTER_EVENT.search(params['q'])) and (actors := TOPIC_WORD.findall(response[1])):
-        # 사건 이후의 주체가 제목에 있고 실제 조치가 언급된 기사를 앞에 둔다.
-        support.append(('(a.title ~* %s AND a.title ~* %s)',
-                        (title_entity_pattern(actors, ignore_spacing=True), supporting_title_pattern('대응'))))
+    support = article_support_checks(params)
     support_column = ', (' + ' + '.join(f'({sql})::int' for sql, _ in support) + ') AS support_matches' if support else ''
     support_values = tuple(value for _, values in support for value in values)
     if partial_terms is None:
@@ -5877,7 +5882,7 @@ def event_followups(conn, events: list[dict], params: dict, *, vector: str | Non
                 prefix = re.match(r'[가-힣]+', os.path.commonprefix(aliases))
                 if prefix:
                     terms.append(f'%{prefix[0]}%')
-                elif all(re.fullmatch(r'[가-힣A-Za-z0-9 ]+', alias) for alias in aliases):
+                elif all(re.fullmatch(r'[가-힣一-龯A-Za-z0-9 ]+', alias) for alias in aliases):
                     # 정확한 별칭 검사 전에 각 표기의 가장 긴 리터럴로 후보를 좁힌다.
                     alias_groups.append(sorted({f'%{max(alias.split(), key=len).lower()}%' for alias in aliases}))
         alias_terms = min(alias_groups, key=lambda forms: (len(forms), -min(map(len, forms))), default=[])
@@ -6137,9 +6142,13 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
                                [], limit_ms=3700, reserve_ms=1400)
     timings['lexical_ms'] = (perf_counter() - started) * 1000
     started = perf_counter()
+    broad_name = (len(core) > VECTOR_CANDIDATES * 8 and params.get('person_names')
+                  and all(title_required for _, title_required in terms.values())
+                  and not (context_conditions or params.get('excluded_categories')))
     broad_topic = (not (timeline or count_only or scoped_clubs) and sort is None and not sports
                    and params.get('_automatic_question') and len(terms) == 1 and len(core) >= VECTOR_CANDIDATES
-                   and TOPIC_WORD.fullmatch(params['q']) is not None and not params.get('person_names'))
+                   and (broad_name or (TOPIC_WORD.fullmatch(params['q']) is not None
+                                       and not params.get('person_names'))))
     ranking_core = core
     shortlist_limit = None
     if scoped_clubs:
@@ -6149,10 +6158,14 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         candidate_ids = list(core)
         if len(core) > VECTOR_CANDIDATES * 8:
             shortlist_limit = VECTOR_CANDIDATES * 8
-            recent = load_rows('recent_core', '''SELECT a.id FROM articles a
+            support = article_support_checks(params) if broad_name else []
+            support_order = ' + '.join(f'({sql})::int' for sql, _ in support)
+            support_values = tuple(value for _, values in support for value in values)
+            order = f'({support_order}) DESC, ' if support_order else ''
+            recent = load_rows('recent_core', f'''SELECT a.id FROM articles a
                 JOIN unnest(%s::bigint[]) wanted(id) ON wanted.id=a.id
-                ORDER BY a.published_date DESC NULLS LAST, a.id DESC LIMIT %s''',
-                               (candidate_ids, shortlist_limit), limit_ms=2300, reserve_ms=2000)
+                ORDER BY {order}a.published_date DESC NULLS LAST, a.id DESC LIMIT %s''',
+                               (candidate_ids, *support_values, shortlist_limit), limit_ms=2300, reserve_ms=2000)
             candidate_ids = [row['id'] for row in recent] or sorted(core, reverse=True)[:shortlist_limit]
             ranking_core = {article_id: core[article_id] for article_id in candidate_ids}
     elif params["keywords"]:
@@ -6370,7 +6383,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         primary.sort(key=lambda event: (not event['matches'][0].get('editorial_title'),
                                         event['matches'][0].get('support_matches', 0),
                                         event['matches'][0].get('title_core', False)), reverse=True)
-    if broad_topic:
+    if broad_topic and not broad_name:
         primary.sort(key=lambda event: (not event['matches'][0].get('editorial_title'),
                                         not event['matches'][0].get('routine_title'),
                                         not event['matches'][0].get('short_title'),
