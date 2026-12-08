@@ -251,7 +251,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.329'
+QUERY_REVISION = 'v0.2.330'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -2039,8 +2039,20 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     if publisher:
         # 언론사를 지정한 질문 끝의 '기사'는 주제가 아니라 요청 대상이다.
         ask = QUESTION_ARTICLE_REQUEST.sub(' ', ask)
-    ask = ' '.join(ask.split())
-    return {**convert_question_topic(ask, today or search_date()), 'publisher': publisher}
+    ask = ' '.join(re.sub(r'(?<!\d)(\d{4})\s*년도(?!\w)', r'\1년', ask).split())
+    today = today or search_date()
+    result = {**convert_question_topic(ask, today), 'publisher': publisher}
+    # 보유 기간 뒤의 연도('2027년 의대 정원')는 발행일이 아니라 주제의 일부라 순위 보조어로 남긴다.
+    future_years = [year for year in dict.fromkeys(re.findall(r'(?<!\d)(\d{4})(?!\d)(?!\s*년?\s*(?:(?:상|하)반기|\d+\s*(?:분기|월)|(?:초|말|중)(?!\w)))', ask))
+                    if today.year < int(year) <= today.year + 30]
+    if future_years and isinstance(result.get('supporting_terms'), list):
+        known = ' '.join([*result['supporting_terms'], *result.get('required_terms', [])])
+        added = [year for year in future_years if year not in known]
+        result['supporting_terms'] = [*result['supporting_terms'], *added]
+        # 검색 단계는 보조어를 q 안의 표현으로만 인정하므로 q에도 남긴다.
+        if isinstance(result.get('q'), str) and (missing := [year for year in added if year not in result['q']]):
+            result['q'] = ' '.join((result['q'], *missing))
+    return result
 
 
 def convert_question_topic(ask: str, today: date) -> dict:

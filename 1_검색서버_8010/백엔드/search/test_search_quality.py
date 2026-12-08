@@ -1485,3 +1485,19 @@ def test_unknown_word_keeps_final_i_when_keyword_uses_it(monkeypatch):
 @pytest.mark.parametrize(('word', 'title'), [('폭락', '2차전지株 급락'), ('폭등', '방산주 급등')])
 def test_extreme_price_direction_matches_milder_titles(word, title):
     assert re.search(engine.CORE_CUES[word], title)
+
+
+@pytest.mark.parametrize(('ask', 'years'), [('의대 정원 동결 2027', ['2027']), ('2030년 탄소중립', ['2030'])])
+def test_future_year_stays_as_supporting_term(monkeypatch, ask, years):
+    monkeypatch.setattr(engine, 'convert_question_topic',
+                        lambda topic, today: {'q': topic, 'required_terms': ['의대'], 'supporting_terms': []})
+    result = engine.convert_question(ask, date(2026, 12, 8))
+    assert result['supporting_terms'] == years
+
+
+def test_year_with_do_suffix_is_normalized(monkeypatch):
+    seen = []
+    monkeypatch.setattr(engine, 'convert_question_topic',
+                        lambda topic, today: seen.append(topic) or {'q': topic, 'supporting_terms': []})
+    engine.convert_question('2025년도 의대 정원', date(2026, 12, 8))
+    assert seen == ['2025년 의대 정원']
