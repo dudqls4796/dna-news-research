@@ -101,6 +101,110 @@ def test_club_search_ranks_only_confirmed_core_ids(mock_search_queries, monkeypa
     assert [42] in values and 'support_matches' not in sql
 
 
+@pytest.mark.parametrize(('question', 'required'), [
+    ('NC 다이노스 감독 선임', ['NC다이노스', '감독', '선임']),
+    ('키움 히어로즈 외국인 선수', ['키움히어로즈', '외국인', '선수']),
+])
+def test_full_club_name_counts_as_one_required_term(monkeypatch, question, required):
+    monkeypatch.setattr(engine, 'chat_json', Mock(side_effect=AssertionError('정식 구단명 확인')))
+    conversion = engine.convert_question(question, date(2026, 12, 8))
+    assert conversion['required_terms'] == required
+    assert conversion['keywords'] == required
+    params = {**engine.validate_params({'keywords': conversion['keywords'], 'q': conversion['q']}), **conversion}
+    terms = engine.core_terms(params)
+    club, = engine.baseball_club_terms(params['q'], tuple(params['keywords']))[0]
+    assert terms[club][1] and required[1] in terms
+    sql, values = engine.core_article_query(params, '[1]', terms)
+    assert sql.count('%s') == len(values) and engine.club_context_filter(params)[0] in sql
+
+
+@pytest.mark.parametrize('exists', [True, False])
+def test_english_localization_requires_database_evidence(monkeypatch, exists):
+    monkeypatch.setattr(engine, 'chat_json', Mock(return_value=(
+        {'q': '현대자동차 실적', 'keywords': ['현대자동차', '실적']}, 3)))
+    monkeypatch.setattr(engine, 'keyword_frequencies',
+                        lambda words: {word: 37 for word in words if exists or word not in {'현대자동차', '현대차'}})
+    assert engine.localized_question('Hyundai Motor earnings', date(2026, 12, 8)) == (
+        ('현대자동차 실적', 3) if exists else None)
+
+
+def test_english_club_translation_does_not_leave_mascot_as_required_word(monkeypatch):
+    monkeypatch.setattr(engine, 'chat_json', Mock(return_value=(
+        {'q': '기아 타이거즈', 'keywords': ['기아타이거즈']}, 3)))
+    conversion = engine.convert_question('KIA Tigers', date(2026, 12, 7))
+    assert conversion['localized_query'] == '기아타이거즈'
+    assert conversion['required_terms'] == ['기아타이거즈']
+    assert conversion['keywords'] == ['기아타이거즈']
+    params = engine.validate_params({'q': conversion['q'], 'keywords': conversion['keywords']})
+    sql, values = engine.core_article_query(params, '[1]', engine.core_terms(params))
+    titles, context = sql.split(') SELECT a.id, true AS title_core')
+    assert 'matched_titles AS MATERIALIZED' in titles and 'article_sources' not in titles
+    assert 'article_categories' in context and 'article_sources' in context
+    assert sql.count('%s') == len(values)
+
+
+def test_unconfirmed_automatic_terms_do_not_trigger_partial_or_semantic_search(mock_search_queries, monkeypatch):
+    conn, queries = mock_search_queries
+    params = {**engine.validate_params({'q': '가상 행사 가짜어'}), '_automatic_question': True,
+              'required_terms': ['가상', '행사', '가짜어']}
+    monkeypatch.setattr(engine, 'find_core_articles', lambda *_: {})
+    for name in ('related_article_ids', 'keyword_candidate_ids', 'load_topic_candidates'):
+        monkeypatch.setattr(engine, name, Mock(side_effect=AssertionError('핵심 근거 없는 후보 조회')))
+    result = engine._search_db(conn, params, '[1]', stats_mode='deferred')
+    assert not (result['events'] or result['related_events'] or result.get('incomplete'))
+    assert result['stats']['basis'] == '필수어가 함께 일치하는 기사 없음'
+    queries.assert_not_called()
+
+
+def test_broad_single_topic_ranks_a_bounded_subset_of_exact_core_matches(mock_search_queries, monkeypatch):
+    conn, queries = mock_search_queries
+    params = {**engine.validate_params({'q': '배출량', 'keywords': '배출량'}), '_automatic_question': True}
+    exact_core = dict.fromkeys(range(1, 21), True)
+    shortlist = list(range(5, 21))
+    monkeypatch.setattr(engine, 'VECTOR_CANDIDATES', 2)
+    monkeypatch.setattr(engine, 'find_core_articles', lambda *_: exact_core)
+    for name in ('keyword_candidate_ids', 'load_topic_candidates'):
+        monkeypatch.setattr(engine, name, Mock(side_effect=AssertionError('검증된 핵심 후보로 충분함')))
+    queries.side_effect = [Mock(**{'fetchall.return_value': [{'id': ident} for ident in shortlist]}),
+                           Mock(**{'fetchall.return_value': []})]
+    result = engine._search_db(conn, params, '[1]', stats_mode='deferred')
+    assert result['_stats_plan'][1] == exact_core
+    (select, arguments), (ranking, values) = [call.args for call in queries.call_args_list]
+    assert 'ORDER BY a.published_date DESC' in select and arguments == (list(exact_core), 16)
+    assert 'core_match DESC' in ranking and shortlist in values and list(exact_core) not in values
+
+
+def test_duplicate_scan_looks_up_publishers_only_for_matching_day_and_title():
+    conn = Mock()
+    conn.execute.return_value.fetchall.return_value = [{'id': 2}]
+    assert engine.article_duplicate_ids(conn, '2026-03-01', '2026-03-31') == [2]
+    sql, values = conn.execute.call_args.args
+    scoped, ranking = sql.split('), ranked AS', 1)
+    assert 'article_sources' not in scoped
+    assert 'PARTITION BY published_date ORDER BY title_key' in scoped
+    assert 'PARTITION BY r.published_date, r.title_key, s.publisher ORDER BY r.id' in ranking
+    assert f'publisher IN ({engine.ALLOWED_PUBLISHERS_SQL})' in ranking
+    assert values == ('2026-03-01', '2026-03-31')
+
+
+def test_one_syllable_support_keeps_calendar_context():
+    assert not engine.useful_supporting_term('전', '한동훈 전 대표')
+    assert engine.useful_supporting_term('봄', '봄 이사철')
+    assert engine.useful_supporting_term('설', '설 연휴 귀성길')
+
+
+@pytest.mark.parametrize(('title', 'editorial'), [
+    ('[새로운 연재] 변화에 대한 생각', True),
+    ('뉴스를 읽는 방법 [새 연재]', True),
+    ('[단독] 기업 심사 결과 공개', False),
+    ('[현장 화보] 대표단이 회담 장소에 도착했다', False),
+    ('대표단이 회담 장소에 도착했다[취재사진관]', False),
+    ('기업 심사 결과 공개', False),
+])
+def test_editorial_title_uses_format_without_a_list_of_series(title, editorial):
+    assert bool(re.search(engine.EDITORIAL_TITLE, title)) == editorial
+
+
 @pytest.mark.parametrize('mode', ['keyword', 'topic', 'combined'])
 def test_supporting_evidence_is_available_to_all_candidate_paths(mode):
     params = {**engine.validate_params({'q': '직업 변호사'}), 'mode': mode,
@@ -575,6 +679,7 @@ def test_followup_candidates_share_date_scan_and_apply_publisher_priority_after_
     candidates, scoring = candidates.split('), scored_matches AS', 1)
     scoring, ranking = scoring.split('), followups AS', 1)
     assert 'FROM wanted GROUP BY terms, patterns, wrong_context' in windows
+    assert 'LIKE ANY(w.alias_terms)' in candidates
     assert candidates.count('FROM articles a') == 1
     assert 'a.published_date >= lower(w.days)' in candidates and 'a.published_date < upper(w.days)' in candidates
     assert candidates.count('a.id NOT IN (SELECT unnest(%s::bigint[]))') == 2

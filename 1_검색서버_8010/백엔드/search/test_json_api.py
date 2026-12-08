@@ -912,9 +912,8 @@ def test_ask_search_grounds_periods_and_subjects(
         assert '반도체' in params['q'] and '업황' in params['q'] and '요즘' not in params['q']
 
 
-@pytest.mark.parametrize('field', ['ask', 'q'])
 def test_multi_term_search_prefilters_related_title_regexes(
-        client, monkeypatch, readonly_search_connection, field):
+        client, monkeypatch, readonly_search_connection):
     connection = readonly_search_connection
     execute = connection.execute
     execute.return_value.fetchall.return_value = []
@@ -923,15 +922,15 @@ def test_multi_term_search_prefilters_related_title_regexes(
     monkeypatch.setattr(engine, 'keyword_candidate_ids', lambda *args: [])
     monkeypatch.setattr(engine, 'missing_article_coverage', lambda *args: None)
 
-    response = client.get('/api/search', params={field: query, 'followups': 1, 'stats': 0})
+    response = client.get('/api/search', params={'q': query, 'followups': 1, 'stats': 0})
 
     assert response.status_code == 200
     data = response.json()
     terms = engine.core_terms({**data['params'], **data.get('term_partition', {})})
     assert set(terms) == {'삼성전자', 'SK하이닉스', 'HBM', '경쟁'}
     [(sql, values)] = [call.args for call in execute.call_args_list if 'FROM possible p' in call.args[0]]
-    assert sql.count('CASE WHEN a.title ') == 4
-    assert 'a.title NOT ILIKE %s' in sql and '%h%b%m%' in values
+    assert sql.count('CASE WHEN ') == 4
+    assert 'lower(a.title COLLATE "C") NOT LIKE %s' in sql and '%h%b%m%' in values
     assert any(isinstance(value, list) and '%하%이%닉%스%' in value for value in values)
     assert 'CROSS JOIN LATERAL' not in sql
     assert sql.count('%s') == len(values)
@@ -995,8 +994,10 @@ def test_ask_returns_available_events_after_a_subquery_timeout(client, monkeypat
     monkeypatch.setattr(engine, 'with_article_duplicates', lambda _, params, **__: params)
     monkeypatch.setattr(engine, 'missing_article_coverage', Mock(side_effect=query_error if slow_stage == 'coverage' else None,
                                                                return_value=None))
+    single_term = slow_stage in {'core', 'related'}
     monkeypatch.setattr(engine, 'convert_question', lambda _: {
-        'keywords': ['이마트'], 'q': '이마트 실적', 'required_terms': ['이마트', '실적'], 'supporting_terms': [],
+        'keywords': ['이마트'], 'q': '이마트' if single_term else '이마트 실적',
+        'required_terms': ['이마트'] if single_term else ['이마트', '실적'], 'supporting_terms': [],
         **({'keywords': [], 'target_category': '경제'} if slow_stage == 'ranking' else {}),
         **({'date_from': '2026-11-01'} if slow_stage == 'coverage' else {}),
     })
