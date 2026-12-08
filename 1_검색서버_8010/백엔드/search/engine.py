@@ -238,7 +238,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.319.1'
+QUERY_REVISION = 'v0.2.321'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -360,6 +360,7 @@ QUESTION_DEICTICS = frozenset({'이', '그', '저', '이것', '그것', '저것'
                               '여기', '거기', '저기', '뭐', '무엇', '누구', '무슨', '어떤', '어느', '해당'})
 QUESTION_INTENT_TERMS = ('결과', '대응', '복귀')
 QUESTION_PROCESS_TERMS = frozenset({'재판', '심판', '변론', '심사', '심의', '심리', '교섭'})
+OFFICE_SELECTION_TERMS = frozenset({'선거', '선출', '경선', '임명', '인선', '지명'})
 RESPONSE_AFTER_EVENT = re.compile(rf'(?<!\w)(?:이후|뒤)\s+(.+?)\s+대응(?:{ALIAS_PARTICLE})?(?!\w)')
 QUESTION_REQUEST = re.compile(
     r'(?<!\w)(?:뭐(?:야|예요|에요|죠|인가요|니)?|어때(?:요)?|어땠(?:어|어요|나요)|'
@@ -450,10 +451,14 @@ RELATIVE_MONTH_DAY = re.compile(
 CALENDAR_RANGE_EDGE = rf'(?<!\w)\d{{1,2}}\s*일(?=\s*(?:{DATE_RANGE_SUFFIX})(?!\w))'
 DAYS_AGO = re.compile(rf'(?<!\w)(\d{{1,3}})\s*일\s*전{DATE_PARTICLE}')
 YEARS_AGO = re.compile(rf'(?<!\w)(\d{{1,4}})\s*년\s*전{DATE_PARTICLE}')
-UNSCOPED_QUESTION_DATE = re.compile(
-    rf'(?<!\w)(?:요즘|이맘\s*때|최근|다음\s*(?:달(?:\s*\d{{1,2}}\s*일)?|주|해)|'
-    rf'\d{{1,4}}\s*(?:년|개월|주일|주|일)\s*(?:후|뒤))'
-    rf'{DATE_PARTICLE}')
+RELATIVE_FUTURE_PERIOD = (r'다음\s*(?:달(?:\s*\d{1,2}\s*일)?|주|해)|'
+                          r'\d{1,4}\s*(?:년|개월|주일|주|일)\s*(?:후|뒤)')
+UNSCOPED_QUESTION_DATE = re.compile(rf'(?<!\w)(?:요즘|이맘\s*때|최근|{RELATIVE_FUTURE_PERIOD}){DATE_PARTICLE}')
+FUTURE_DATE_CUE = re.compile(rf'(?:{RELATIVE_FUTURE_PERIOD}|다음\s*주말|내일|내년|후년){DATE_PARTICLE}')
+CALENDAR_YEAR_NUMBER = re.compile(rf'(\d{{4}})(?:\s*년{DATE_PARTICLE})?')
+SCHEDULE_REQUEST = re.compile(
+    rf'(?<!\w)(?:(?:주요|예정)\s*)?(?:일정|스케줄|계획|예정|행사)(?:{ALIAS_PARTICLE})?(?:요)?(?!\w)')
+QUESTION_SUBJECT_MESSAGE = '어떤 뉴스를 찾는지 인물, 기관, 사건 이름이나 관심 주제를 적어 주세요.'
 RELATIVE_DAY_OFFSETS = {'오늘': 0, '어제': -1, '그저께': -2, '그제': -2, '엊그제': -2, '내일': 1}
 RELATIVE_DAY = re.compile(rf'(?<!\w)({"|".join(RELATIVE_DAY_OFFSETS)}){DATE_PARTICLE}')
 TOPIC_MONTH = re.compile(r'(?<!\d)(?:1[0-2]|0?[1-9])\s*월(?!요일|\s*\d{1,2}\s*일|\s*(?:부터|까지|이후|이전))')
@@ -1233,6 +1238,27 @@ def is_open_year_trend(ask: str) -> bool:
     return not has_question_date_filter(CURRENT_TREND_YEAR.sub(' ', ask))
 
 
+def is_subjectless_future_question(question: str, today: date) -> bool:
+    cues = list(QUESTION_DATE_CUE.finditer(question))
+    if not cues or any(re.match(r'\s*(?:까지|이전)(?!\w)', question[cue.end():]) for cue in cues):
+        return False
+    period = explicit_question_period(question, today)
+    if period and period[0] > today.isoformat():
+        # 명시 범위는 날짜 단서 하나에 시작일과 종료일이 함께 들어간다.
+        future = len(cues) == 1
+    else:
+        future = all(FUTURE_DATE_CUE.fullmatch(cue[0]) or
+                     ((year := CALENDAR_YEAR_NUMBER.fullmatch(cue[0])) and int(year[1]) > today.year)
+                     for cue in cues)
+        weekend = CALENDAR_WEEKEND.search(question)
+        if weekend and len(cues) == 1:
+            future = today.weekday() < 5 if weekend[1] == '이번' else weekend[1] == '다음'
+    if not future:
+        return False
+    source = SCHEDULE_REQUEST.sub(' ', without_question_dates(question))
+    return news_digest_category(source) == '' or not has_question_subject(without_question_deictics(source))
+
+
 def ground_question_filters(result: dict, ask: str, today: date) -> dict:
     """질문에 근거가 없는 조건을 제거한다. LLM의 null 문자열·무조건 날짜 추측을 차단한다."""
     result = dict(result)
@@ -1811,6 +1837,15 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
             required = [word for word in required if word != '대응']
     if required:
         supporting.extend(word for word in QUESTION_INTENT_TERMS if in_question(word))
+        # 선출·임명 대상이 인물의 호칭 없이 쓰였으면 모델이 생략한 직위도 제목 순위에 반영한다.
+        nouns = {word for _, word, named in source_nouns if not named}
+        words = [stems.get(word, word) for word in TOPIC_WORD.findall(source)]
+        names = [name.split() for name in people]
+        for index, (office, action) in enumerate(zip(words, words[1:])):
+            if (action in OFFICE_SELECTION_TERMS and office in nouns and office not in people
+                    and office not in OFFICE_SELECTION_TERMS
+                    and not any(words[index - len(name):index] == name for name in names)):
+                supporting.append(office)
     model_support = set(raw.get('supporting_terms') or []) if valid else set()
     if (len(required) > 3 and len(TOPIC_WORD.findall(source)) >= 8
             and (kept := [word for word in required if word not in model_support])):
@@ -1867,6 +1902,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     if not isinstance(ask, str) or not ask.strip() or len(ask) > 500:
         raise SearchError("질문은 1~500자로 입력하세요.")
     today = today or search_date()
+    if is_subjectless_future_question(QUESTION_EXCLUDED_TOPIC.sub(' ', ask), today):
+        raise SearchError(QUESTION_SUBJECT_MESSAGE)
     publishers = question_publisher_pattern()
     original_words = set(TOPIC_WORD.findall(ask.casefold()))
     ask = ' '.join(QUESTION_EXCLUDED_TOPIC.sub(' ', publishers.sub(' ', ask)).split())
@@ -1886,7 +1923,7 @@ def convert_question(ask: str, today: date | None = None) -> dict:
                     "web_query": None, "web_reason": "기간과 뉴스 분류 확인",
                     "required_terms": [], "supporting_terms": [], "person_names": [], "term_source": "legacy"}
     if not has_question_subject(without_question_deictics(source)):
-        raise SearchError('어떤 뉴스를 찾는지 인물, 기관, 사건 이름이나 관심 주제를 적어 주세요.')
+        raise SearchError(QUESTION_SUBJECT_MESSAGE)
     clubs, actions = baseball_club_terms(source, ())
     date_cues = [match[0] for match in QUESTION_DATE_CUE.finditer(ask) if not UNSCOPED_QUESTION_DATE.fullmatch(match[0])]
     if period is None and len(date_cues) == 1 and re.fullmatch(r'\d{4}\s*년', date_cues[0]):
@@ -4964,7 +5001,7 @@ def event_actor_title_pattern(params: dict) -> str:
 
 
 def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, core=None, lexical=False,
-                    partial_terms=None, exact_topic=False) -> tuple[str, tuple]:
+                    partial_terms=None, exact_topic=False, wide_keyword=False) -> tuple[str, tuple]:
     prefix = ""
     extra = ""
     result_order = ""
@@ -5018,6 +5055,17 @@ def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, cor
     match_join = ' AND ' if short_person_names(params) else ' OR '
     partial_column = ', (' + match_join.join(sql for sql, _ in partial) + ') AS partial_match' if partial else ''
     partial_values = tuple(value for _, values in partial for value in values)
+    if wide_keyword:
+        # 후보 ID는 날짜·언론사·중복을 이미 확인했다. 핵심 후보의 재판정과 제목 표시는 선택된 기사로 미룬다.
+        predicate = match_join.join(sql for sql, _ in partial)
+        return f'''
+            SELECT a.id, a.published_date, a.title AS candidate_title, g.group_id, NULL::double precision AS score,
+                   CASE WHEN NOT c.is_core THEN ({predicate}) END AS partial_match, s.publisher
+            FROM unnest(%s::bigint[], %s::boolean[]) c(article_id, is_core)
+            JOIN articles a ON a.id=c.article_id
+            LEFT JOIN article_groups g ON g.article_id=a.id
+            LEFT JOIN article_sources s ON s.article_id=a.id AND g.group_id IS NULL
+        ''', (candidate_ids, [article_id in core for article_id in candidate_ids], *partial_values)
     if params["mode"] == "keyword":
         source, values = (keyword_source(params["keywords"]) if candidate_ids is None
                           else ("SELECT article_id FROM unnest(%s::bigint[]) c(article_id)", (candidate_ids,)))
@@ -6045,13 +6093,20 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
                 candidate_ids = [row['id'] for row in semantic_rows()]
         candidate_ids = list(dict.fromkeys((*candidate_ids, *core)))
         ranking_params = {**params, 'mode': 'combined'}
+    wide_keyword = (not (timeline or count_only or incomplete or context_conditions or lexical or compound)
+                    and params['mode'] == 'keyword' and params.get('_explicit_keywords')
+                    and len(params['keywords']) == len(terms) == 1 and not params.get('required_terms')
+                    and not params.get('supporting_terms') and not params.get('person_names')
+                    and not (params.get('excluded_categories') or params.get('target_category') or scoped_clubs)
+                    and candidate_ids is not None and len(candidate_ids) > VECTOR_CANDIDATES * 8)
     ranking_started = perf_counter()
     if ranking_params['mode'] == 'topic':
         rows = load_topic_candidates(conn, ranking_params, vector, incomplete, 'ranking', limit_ms=5100, reserve_ms=1500)
     else:
         sql, values = candidate_query(ranking_params, vector, candidate_ids, core=ranking_core,
                                       lexical=bool(lexical or compound),
-                                      partial_terms=compound or None)
+                                      partial_terms=compound or None,
+                                      **({'wide_keyword': True} if wide_keyword else {}))
         rows = load_rows('ranking', sql, values, limit_ms=5100, reserve_ms=1500)
     if 'ranking' in incomplete and (core or lexical):
         # 순위 계산이 중단되어도 검증된 일치 후보는 최근 기사 순으로 반환한다.
@@ -6059,6 +6114,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
                      reverse=True)[:VECTOR_CANDIDATES * 3]
         sql, values = candidate_query({**params, 'mode': 'keyword'}, None, ids, partial_terms=compound or None)
         rows = load_rows('lexical_ranking', sql, values, limit_ms=900, reserve_ms=650)
+        wide_keyword = False
     timings['ranking_ms'] = (perf_counter() - ranking_started) * 1000
     if (not scoped_clubs and not broad_topic and not compound and vector and params['mode'] in ('topic', 'combined')
             and (('required_terms' in params and core)
@@ -6160,21 +6216,27 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         return {'stats': stats, 'timings': timings, **({'incomplete': incomplete} if incomplete else {})}
     started = perf_counter()
     group_ids = [e["group_id"] for e in events if e["grouped"]]
-    # 전체 article_groups를 집계하지 않고 반환할 사건만 group_id 인덱스로 일괄 조회.
-    summaries = load_rows('groups', f"""
-        SELECT wanted.group_id, summary.* FROM unnest(%s::bigint[]) AS wanted(group_id)
-        CROSS JOIN LATERAL (
-            SELECT count(*) AS article_count, max(g.summary) AS summary,
-                   min(a.published_date) AS date_from, max(a.published_date) AS date_to,
-                   COALESCE(max(g.article_id) FILTER (WHERE g.is_representative), min(a.id))
-                       AS representative_id,
-                   array_agg(DISTINCT s.publisher ORDER BY s.publisher)
-                       FILTER (WHERE s.publisher IS NOT NULL) AS publishers
+    coverage_columns = '''count(*) AS article_count, max(g.summary) AS summary,
+        min(a.published_date) AS date_from, max(a.published_date) AS date_to,
+        COALESCE(max(g.article_id) FILTER (WHERE g.is_representative), min(a.id)) AS representative_id,
+        array_agg(DISTINCT s.publisher ORDER BY s.publisher) FILTER (WHERE s.publisher IS NOT NULL) AS publishers'''
+    if wide_keyword:
+        scope, values = article_filter(params, include_policy=False)
+        group_sql = f'''SELECT g.group_id, {coverage_columns}
             FROM article_groups g JOIN articles a ON a.id=g.article_id
-            LEFT JOIN article_sources s ON s.article_id=a.id
-            WHERE g.group_id=wanted.group_id {conditions}
-        ) summary
-    """, (group_ids, *filter_values), limit_ms=2000, reserve_ms=800) if group_ids else []
+            JOIN article_sources s ON s.article_id=a.id
+            WHERE g.group_id=ANY(%s::bigint[]) AND s.publisher IN ({ALLOWED_PUBLISHERS_SQL}) {scope}
+            GROUP BY g.group_id'''
+        group_values = (group_ids, *values)
+    else:
+        group_sql = f'''SELECT wanted.group_id, summary.* FROM unnest(%s::bigint[]) AS wanted(group_id)
+            CROSS JOIN LATERAL (
+                SELECT {coverage_columns} FROM article_groups g JOIN articles a ON a.id=g.article_id
+                LEFT JOIN article_sources s ON s.article_id=a.id
+                WHERE g.group_id=wanted.group_id {conditions}
+            ) summary'''
+        group_values = (group_ids, *filter_values)
+    summaries = load_rows('groups', group_sql, group_values, limit_ms=2000, reserve_ms=800) if group_ids else []
     timings['group_lookup_ms'] = (perf_counter() - started) * 1000
     by_group = {s["group_id"]: s for s in summaries}
     for event in events:
@@ -6224,13 +6286,19 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
                  {m["id"] for e in events for m in e["matches"]} |
                  {row["id"] for row in excluded_rows + other_rows} |
                  {event["representative_id"] for event in monthly_candidates})
+    flags, flag_values = '', ()
+    if wide_keyword:
+        (word, (pattern, title_required)), = related_terms(params, terms).items()
+        predicate, flag_values = article_term_check(word, pattern, title_required)
+        flags = f', {SHORT_TITLE_SQL} AS short_title, a.title ~ %s AS routine_title, {predicate} AS partial_match'
+        flag_values = (ROUTINE_TITLE, *flag_values)
     details = load_rows('details', f"""
-        SELECT a.id, a.title, a.published_date, a.url, s.publisher, {article_evidence_column()},
+        SELECT a.id, a.title, a.published_date, a.url, s.publisher, {article_evidence_column()}{flags},
                ARRAY(SELECT DISTINCT ({NORMALIZED_MAJOR_SQL}) || COALESCE(' > ' || NULLIF(btrim(c.minor), ''), '')
                      FROM article_categories c WHERE c.article_id=a.id ORDER BY 1) AS categories
         FROM articles a LEFT JOIN article_sources s ON s.article_id=a.id
         WHERE a.id=ANY(%s::bigint[])
-    """, (ids,), limit_ms=2400, reserve_ms=650) if ids else []
+    """, (*flag_values, ids), limit_ms=2400, reserve_ms=650) if ids else []
     if 'details' in incomplete:
         details = load_rows('basic_details', """
             SELECT a.id, a.title, a.published_date, a.url, s.publisher, ARRAY[]::text[] AS categories
@@ -6240,7 +6308,11 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         if not details:
             return {**empty_search_result('응답 시간 제한'), 'timings': timings, 'incomplete': incomplete}
     supporting = params.get('supporting_terms', [])
+    match_flags = {}
     for article in details:
+        if wide_keyword:
+            match_flags[article['id']] = {key: article.pop(key) for key in ('short_title', 'routine_title', 'partial_match')
+                                          if key in article}
         basis = 'date_scope' if params['mode'] == 'digest' else 'required_terms' if article['id'] in core else 'semantic'
         article['match_reason'] = article_match_reason(article, compound or terms, supporting, basis=basis)
     by_id = {article['id']: article for article in details}
@@ -6248,7 +6320,7 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
     other_articles = [{**by_id[row['id']], 'score': row['score']} for row in other_rows]
     for event in events:
         event["representative"] = by_id[event["representative_id"]]
-        event["matches"] = [{**m, **by_id[m["id"]]} for m in event["matches"]]
+        event["matches"] = [{**m, **by_id[m["id"]], **match_flags.get(m["id"], {})} for m in event["matches"]]
         if not event['publishers'] and (publisher := event['representative']['publisher']):
             event.update(publishers=[publisher])
             event.update(event_coverage(event))

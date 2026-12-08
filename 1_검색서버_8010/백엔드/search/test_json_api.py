@@ -867,6 +867,71 @@ def test_deferred_keyword_search_reads_monthly_counts_only_to_limit_a_tier(monke
         monthly.assert_not_called()
 
 
+def test_wide_single_keyword_preserves_event_selection_and_full_monthly_counts(monkeypatch, mock_search_queries):
+    conn, queries = mock_search_queries
+    params = {**engine.validate_params({'keywords': 'AI', 'limit': 2}), '_explicit_keywords': True,
+              '_duplicate_article_ids': [99]}
+    article_ids = list(range(1, 13))
+    core = {article_id: bool(article_id % 2) for article_id in article_ids[:-2]}
+    monthly = Mock(return_value=[{'month': '2026-10', 'count': 100}, {'month': '2026-11', 'count': 5}])
+    monkeypatch.setattr(engine, 'find_core_articles', lambda *_: core)
+    monkeypatch.setattr(engine, 'keyword_candidate_ids', lambda *_: article_ids)
+    monkeypatch.setattr(engine, 'monthly_counts_for_selection', monthly)
+    monkeypatch.setattr(engine, 'event_articles', lambda *_: {})
+    reports, ranked = {}, []
+    for article_id in article_ids:
+        day = date(2026, 10 + article_id % 2, article_id)
+        title = f'AI 관련 기사 {article_id}'
+        reports[article_id] = dict(id=article_id, published_date=day, title=title,
+                                   url=f'https://example.test/{article_id}', publisher='동아일보')
+        ranked.append(dict(id=article_id, published_date=day, candidate_title=title,
+                           group_id=10 if article_id in (1, 3) else None, score=None,
+                           publisher=None if article_id in (1, 3) else '동아일보',
+                           short_title=article_id < 10, routine_title=False, partial_match=article_id != 12))
+    group = dict(group_id=10, representative_id=3, article_count=5, date_from=date(2026, 11, 1),
+                 date_to=date(2026, 11, 4), publishers=['동아일보', '한겨레'], summary=None)
+
+    def select(sql, values):
+        assert sql.count('%s') == len(values)
+        if 'AS candidate_title' in sql:
+            if 'c.is_core' not in sql:
+                return Mock(fetchall=lambda: [dict(row) for row in ranked])
+            assert values[0] == article_ids and values[1] == [ident in core for ident in article_ids]
+            assert 'short_title' not in sql and 'routine_title' not in sql and 'allowed_source' not in sql
+            rows = [{key: value for key, value in row.items() if key not in ('short_title', 'routine_title')}
+                    for row in ranked]
+            for row in rows:
+                if row['id'] in core:
+                    row['partial_match'] = None
+            return Mock(fetchall=lambda: rows)
+        if 'AS article_count' in sql:
+            assert values == ([10], [99])
+            if 'GROUP BY g.group_id' in sql:
+                assert 's.publisher IN' in sql and 'CROSS JOIN LATERAL' not in sql
+            return Mock(fetchall=lambda: [dict(group)])
+        assert 'AS evidence_keywords' in sql
+        details = [dict(reports[ident]) for ident in values[-1]]
+        if 'AS short_title' in sql:
+            assert values[-1] == [1, 3, 10, 11]
+            for detail in details:
+                row = ranked[detail['id'] - 1]
+                detail.update({key: row[key] for key in ('short_title', 'routine_title', 'partial_match')})
+        return Mock(fetchall=lambda: details)
+
+    queries.side_effect = select
+    regular = engine._search_db(conn, params, None, stats_mode='deferred')
+    monkeypatch.setattr(engine, 'VECTOR_CANDIDATES', 1)
+    queries.reset_mock()
+    wide = engine._search_db(conn, params, None, stats_mode='deferred')
+
+    assert any('c.is_core' in call.args[0] for call in queries.call_args_list)
+    assert any('GROUP BY g.group_id' in call.args[0] for call in queries.call_args_list)
+    assert {key: value for key, value in regular.items() if key != 'timings'} == {
+        key: value for key, value in wide.items() if key != 'timings'}
+    assert wide['candidate_count'] == len(article_ids) and wide['candidate_limit'] is None
+    assert monthly.call_count == 2 and monthly.call_args.args == (conn, params, core)
+
+
 @pytest.mark.parametrize(('query', 'raw_terms', 'required', 'supporting', 'period'), [
     ('요즘 반도체 업황이 어때?', ['요즘', '업황이'], '반도체', ['업황'], (None, None)),
     ('다음 달 누리호', ['다음 달', '다음', '달'], '누리호', [], (None, None)),
@@ -918,6 +983,40 @@ def test_subjectless_question_reports_input_error(client, monkeypatch):
     response = client.get('/api/search', params={'ask': '요즘 뭐가 이슈야?', 'stats': 0})
     assert response.status_code == 400
     assert '관심 주제를 적어' in response.json()['error']
+
+
+@pytest.mark.parametrize('ask', ['다음주 일정', '다음 달 주요 스케줄이 뭐야?', '내일 행사',
+                                 '2027년 1월 2일 계획', '2027년 일정'])
+def test_subjectless_future_question_skips_model_and_database(client, monkeypatch, ask):
+    monkeypatch.setattr(engine, 'search_date', lambda: date(2026, 12, 8))
+    for name in ('list_publishers', 'question_tokens', 'chat_json', 'query_embedding', 'connection_options'):
+        monkeypatch.setattr(engine, name, Mock(side_effect=AssertionError(name)))
+
+    response = client.get('/api/search', params={'ask': ask, 'followups': 1, 'stats': 0})
+
+    assert response.status_code == 400
+    assert response.json() == {'error': engine.QUESTION_SUBJECT_MESSAGE}
+
+
+def test_future_schedule_with_topic_uses_existing_search(client, monkeypatch, readonly_search_connection):
+    monkeypatch.setattr(engine, 'search_date', lambda: date(2026, 12, 8))
+    monkeypatch.setattr(engine, 'list_publishers', lambda: [])
+    monkeypatch.setattr(engine, '_ask_cache', engine.OrderedDict())
+    monkeypatch.setattr(engine, 'question_spelling_corrections', lambda _: {})
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: ({'q': '국회 일정', 'keywords': ['국회'],
+                        'required_terms': ['국회'], 'supporting_terms': ['일정']}, 1))
+    postprocess = engine.postprocess_question
+    monkeypatch.setattr(engine, 'postprocess_question', lambda raw: postprocess(raw, lambda _: {'국회': 10}))
+    snapshot = Mock(return_value=engine.empty_search_result('정상 처리'))
+    monkeypatch.setattr(engine, 'search_snapshot_results', snapshot)
+
+    response = client.get('/api/search', params={'ask': '다음주 국회 일정', 'followups': 1, 'stats': 0})
+
+    assert response.status_code == 200
+    assert response.json()['term_partition']['required_terms'] == ['국회', '일정']
+    conn, params, vector = snapshot.call_args.args
+    assert conn is readonly_search_connection and vector == 'vector'
+    assert params['date_from'] is params['date_to'] is None
 
 
 @pytest.mark.parametrize(('ask', 'period', 'category'), [

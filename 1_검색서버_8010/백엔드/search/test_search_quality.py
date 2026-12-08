@@ -1422,3 +1422,28 @@ def test_split_foreign_person_name_drops_given_name():
            'supporting_terms': [], 'person_names': ['도널드 트럼프'], 'q': source}
     result = engine.question_term_partition(raw, {'keywords': raw['keywords'], 'q': source}, source)
     assert result['required_terms'] == ['트럼프', '관세']
+
+
+@pytest.mark.parametrize(('source', 'required', 'office'), [
+    ('민주당 원내대표 선거', ['민주당', '선거'], '원내대표'),
+    ('국회의장 선출', ['선출'], '국회의장'),
+    ('교육감 선거', ['선거'], '교육감'),
+])
+def test_question_recovers_unqualified_office_as_evidence(source, required, office):
+    raw = {'keywords': required, 'q': source, 'required_terms': required, 'supporting_terms': []}
+    result = engine.question_term_partition(raw, {'keywords': required, 'q': source}, source)
+    assert set(required) <= set(result['required_terms'])
+    assert office in result['required_terms'] + result['supporting_terms']
+    assert result['person_names'] == []
+
+
+@pytest.mark.parametrize(('source', 'person', 'office', 'action'), [
+    ('이재명 대통령 방미', '이재명', '대통령', '방미'),
+    ('김철수 대표 선출', '김철수', '대표', '선출'),
+])
+def test_persons_title_does_not_become_required(source, person, office, action):
+    raw = {'keywords': [person, office, action], 'q': source, 'required_terms': [person, office, action],
+           'supporting_terms': [], 'person_names': [person]}
+    result = engine.question_term_partition(raw, {'keywords': [person, action], 'q': source}, source)
+    assert result['required_terms'] == [person, action]
+    assert office not in engine.core_terms({**result, 'q': source, 'keywords': [person, action]})
