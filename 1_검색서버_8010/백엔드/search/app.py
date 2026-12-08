@@ -30,7 +30,7 @@ try:
                          clean_month_title, timeline_articles, timeline_month_input, match_timeline_months,
                          event_coverage, timeline_context_label, timeline_month_representative, timeline_params,
                          unique_articles, normalized_title, consolidate_result_events,
-                         PERSON_BRANCH_CONTEXTS, REGISTERED_PERSON_NAMES, MAJOR_CATEGORIES, TIMELINE_SPIKE_ARTICLE_LIMIT,
+                         PERSON_BRANCH_CONTEXTS, REGISTERED_PERSON_NAMES, MAJOR_CATEGORIES, TIMELINE_SPIKE_ARTICLE_LIMIT, QUERY_TERM,
                          followup_key, FOLLOWUP_WINDOW_DAYS, list_publishers, major_publishers, OTHER_PUBLISHERS)
 except ImportError:
     from report import build_report, monthly_representatives, report_outline
@@ -40,7 +40,7 @@ except ImportError:
                         clean_month_title, timeline_articles, timeline_month_input, match_timeline_months,
                         event_coverage, timeline_context_label, timeline_month_representative, timeline_params,
                         unique_articles, normalized_title, consolidate_result_events,
-                        PERSON_BRANCH_CONTEXTS, REGISTERED_PERSON_NAMES, MAJOR_CATEGORIES, TIMELINE_SPIKE_ARTICLE_LIMIT,
+                        PERSON_BRANCH_CONTEXTS, REGISTERED_PERSON_NAMES, MAJOR_CATEGORIES, TIMELINE_SPIKE_ARTICLE_LIMIT, QUERY_TERM,
                         followup_key, FOLLOWUP_WINDOW_DAYS, list_publishers, major_publishers, OTHER_PUBLISHERS)
 
 HOST, PORT = "127.0.0.1", 8010
@@ -997,7 +997,7 @@ def read_term_partition(value: str) -> dict | None:
     for key, limit in limits.items():
         words = parsed.get(key)
         if (not isinstance(words, list) or len(words) > limit
-                or not all(isinstance(word, str) and re.fullmatch(r'[가-힣A-Za-z0-9 ]{1,100}', word)
+                or not all(isinstance(word, str) and len(word) <= 100 and QUERY_TERM.fullmatch(word)
                            and word.strip() == word for word in words)):
             return None
         partition[key] = list(dict.fromkeys(words))

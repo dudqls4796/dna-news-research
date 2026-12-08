@@ -339,6 +339,49 @@ def test_police_agency_takes_precedence_over_general_crime_term(convert_with_mod
     assert list(engine.core_terms(result)) == ['경찰청']
 
 
+@pytest.mark.parametrize(('ask', 'model_terms', 'required', 'titles'), [
+    ('OpenAI GPT-5 출시', ['OpenAI', 'GPT', '출시'], ['오픈AI', 'GPT-5', '출시'],
+     ('오픈AI GPT-5 출시', 'OpenAI GPT‑5 출시')),
+    ('Apple 아이폰 판매', ['Apple', '아이폰', '판매'], ['애플', '아이폰', '판매'],
+     ('애플 아이폰 판매', 'Apple 아이폰 판매')),
+    ('Tesla 주가', ['Tesla', '주가'], ['테슬라', '주가'], ('테슬라 주가 상승', 'Tesla 주가 상승')),
+    ('Nvidia 실적 발표', ['Nvidia', '실적'], ['엔비디아', '실적'], ('엔비디아 실적 발표', 'Nvidia 실적 발표')),
+    ('K-pop 해외 인기', ['pop'], ['K-pop'], ('K-pop 해외 인기', '케이팝 해외 열풍')),
+    ('GTX-A 개통', ['GTX', '개통'], ['GTX-A', '개통'], ('GTX-A 개통', 'GTX – A 개통')),
+    ('GTX‑A 개통', ['GTX', '개통'], ['GTX-A', '개통'], ('GTX-A 개통',)),
+    ('삼성전자주가', ['삼성전자주'], ['삼성전자', '주가'], ('삼성전자 주가 상승',)),
+    ('SK하이닉스실적', ['하이닉스실적'], ['SK하이닉스', '실적'], ('SK 하이닉스 영업이익 증가',)),
+    ('삼전주가', ['삼전주'], ['삼성전자', '주가'], ('삼전 주가 상승',)),
+    ('부동산대책발표', ['부동산대책발표'], ['부동산', '대책', '발표'], ('부동산 대책 발표',)),
+    ('아파트매매가격', ['아파트매매가격'], ['아파트', '매매', '가격'], ('아파트 매매 가격 상승',)),
+    ('이재 명 대통령', ['이재'], ['이재명'], ('이재명 대통령', '李 대통령')),
+    ('尹 선고', ['선고'], ['윤석열', '선고'], ('윤석열 선고', '尹 선고', '尹대통령 선고')),
+    ('李 대통령 지지율', ['지지율'], ['이재명', '지지율'], ('이재명 지지율', '李대통령 지지율')),
+    ('윤통 재판', ['윤통', '재판'], ['윤석열', '재판'], ('윤석열 재판', '尹 재판', '윤통 재판')),
+])
+def test_question_grounding_preserves_complete_search_terms(convert_with_model, ask, model_terms, required, titles):
+    converted = convert_with_model(ask, q=' '.join(model_terms), keywords=model_terms,
+                                   required_terms=model_terms, supporting_terms=[])
+    assert set(converted['required_terms']) == set(required)
+    terms = engine.core_terms(converted)
+    assert set(terms) == set(required)
+    for title in titles:
+        assert set(engine.article_match_reason({'title': title}, terms, [])['title']) == set(required)
+    for person in set(required) & engine.PERSON_QUERY_ALIASES.keys():
+        assert converted['person_names'] == [person]
+        assert terms[person][1]
+
+
+def test_grounding_does_not_use_compound_fragments_or_unrelated_surnames():
+    for word in ('GTX', 'A', 'pop', 'GPT'):
+        assert engine.ground_query_term(word, 'GTX-A K-pop GPT-5') is None
+    assert not re.search(engine.term_title_pattern('GPT-5'), 'GPT-50 출시')
+    assert not re.search(engine.term_title_pattern('GTX-A'), 'GTX-ABC 개통')
+    assert not re.search(engine.term_title_pattern('윤석열', person=True), '申尹씨 선고')
+    assert not re.search(engine.term_title_pattern('이재명', person=True), '李씨 지지율')
+    assert engine.split_question_compounds('전세사기 국가대표 SK하이닉스') == '전세사기 국가대표 SK하이닉스'
+
+
 def test_prompt_example_terms_cannot_override_question_fallback(convert_with_model):
     result = convert_with_model('올해 3분기 밝아 어느', q='삼성SDI 실적', keywords=['삼성SDI', '실적'],
                                 required_terms=['삼성SDI', '실적'], supporting_terms=['매출'],
@@ -1836,17 +1879,21 @@ def test_split_controls_query_evidence_and_core_ranking():
     assert engine.fold_events(rows, 'combined')[0]['matches'][0]['id'] == 2
 
 
-def test_resolved_timeline_reuses_partition_without_converting(monkeypatch):
-    partition = {'required_terms': ['크리스마스'], 'supporting_terms': ['솔로'],
+@pytest.mark.parametrize(('ask', 'topic', 'keyword', 'supporting'), [
+    ('솔로를 위한 크리스마스', '솔로를 위한 크리스마스', '크리스마스', ['솔로']),
+    ('K-pop 해외 인기', 'K-pop 해외 인기', 'K-pop', ['해외', '인기']),
+])
+def test_resolved_timeline_reuses_partition_without_converting(monkeypatch, ask, topic, keyword, supporting):
+    partition = {'required_terms': [keyword], 'supporting_terms': supporting,
                  'person_names': [], 'term_source': 'model'}
-    search = Mock(return_value={'params': {'keywords': ['크리스마스']}, 'term_partition': partition})
+    search = Mock(return_value={'params': {'keywords': [keyword]}, 'term_partition': partition})
     monkeypatch.setattr(app, 'search', search)
-    query = urlencode({'ask': '솔로를 위한 크리스마스', 'kw': '크리스마스',
-                       'q': '솔로를 위한 크리스마스', 'resolved': '1', 'term_partition': json.dumps(partition)})
+    query = urlencode({'ask': ask, 'kw': keyword, 'q': topic, 'resolved': '1',
+                       'term_partition': json.dumps(partition)})
     result, status = app.handle_query(query, as_json=True, timeline=True)
     assert status == 200
-    assert engine.timeline_params(result)['supporting_terms'] == ['솔로']
-    search.assert_called_once_with({'keywords': '크리스마스', 'q': '솔로를 위한 크리스마스'},
+    assert engine.timeline_params(result)['supporting_terms'] == supporting
+    search.assert_called_once_with({'keywords': keyword, 'q': topic},
                                    timeline=True, term_partition=partition)
 
 

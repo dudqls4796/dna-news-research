@@ -48,12 +48,24 @@ ALLOWED_PUBLISHERS_SQL = ','.join("'" + name + "'" for name in ALLOWED_PUBLISHER
 RESULT_MIN_COS = 0.85
 VECTOR_CANDIDATES = 200
 TITLE_MATCH_COS_MARGIN = 0.07
+PERSON_QUERY_ALIASES = {
+    '윤석열': ('尹', '윤통'),
+    '이재명': ('李',),
+}
+COMPANY_TITLE_ALIASES = {
+    '오픈AI': ('오픈AI', '오픈 AI', 'OpenAI'),
+    '애플': ('애플', 'Apple'),
+    '테슬라': ('테슬라', 'Tesla'),
+    '엔비디아': ('엔비디아', 'Nvidia'),
+}
 ENTITY_ALIASES = {
     '기아타이거즈': ('기아타이거즈', '기아 타이거즈', 'KIA', '타이거즈'),
     '삼성라이온즈': ('삼성라이온즈', '삼성 라이온즈', '라이온즈'),
     '삼성전자': ('삼성전자', '삼성 전자'),
     'SK하이닉스': ('SK하이닉스', 'SK 하이닉스', 'SK하닉', '하이닉스'),
     '오징어게임': ('오징어게임', '오징어 게임'),
+    **COMPANY_TITLE_ALIASES,
+    **{name: (name, *aliases) for name, aliases in PERSON_QUERY_ALIASES.items()},
 }
 for short, standard in prompts.QUERY_ALIASES.items():
     ENTITY_ALIASES[standard] = (*ENTITY_ALIASES.get(standard, (standard,)), short)
@@ -82,8 +94,8 @@ GROUP_MEMBERS = {
     ('에스파', 'aespa'): ('카리나', '윈터', '지젤', '닝닝'),
 }
 JOINT_QUERY_SUBJECTS = {'하이브', '뉴진스'}
-NON_PERSON_ENTITIES = ENTITY_ALIASES.keys() | JOINT_QUERY_SUBJECTS | {
-    '현대차', '테슬라', 'tesla', '엔비디아', 'nvidia', '카카오', '이마트', '롯데마트',
+NON_PERSON_ENTITIES = (ENTITY_ALIASES.keys() - PERSON_QUERY_ALIASES.keys()) | JOINT_QUERY_SUBJECTS | {
+    '현대차', '카카오', '이마트', '롯데마트',
     '쿠팡', '구글', 'google', '토스', 'kt',
 } | {
     name.casefold() for aliases in GROUP_MEMBERS for name in aliases
@@ -103,6 +115,7 @@ PERSON_TITLE_WORDS = {
     '대표이사', '의장', '감독', '코치', '장관', '차관', '대통령', '총리', '시장', '도지사', '선수',
     '작가', '기자', '변호사',
 }
+PERSON_TITLE_ALTERNATION = '|'.join(sorted(PERSON_TITLE_WORDS, key=lambda word: (-len(word), word)))
 QUERY_DOMAIN_WORDS = {'유통'}
 QUERY_LOCATION_WORDS = {'서울', '부산', '대구', '인천', '광주', '대전', '울산', '세종', '제주',
                         '강원', '충북', '충남', '전북', '전남', '경북', '경남'}
@@ -238,7 +251,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.322'
+QUERY_REVISION = 'v0.2.324'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -323,8 +336,11 @@ NEWS_WORDS = frozenset({'뉴스', '소식', '기사'})
 ASK_STOPWORDS = KEYWORD_STOPWORDS | NEWS_WORDS | frozenset({
     "요즘", "연구", "결과", "내용", "사건", "발표", "누가", "언제", "어떻게", "해당",
 })
-QUERY_WORD = re.compile(r'[가-힣]+|[A-Za-z0-9]+')
-TOPIC_WORD = re.compile(r'[가-힣A-Za-z0-9]+')
+LATIN_COMPOUND = r'[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9가-힣]+)+'
+TOPIC_WORD = re.compile(rf'{LATIN_COMPOUND}|[가-힣A-Za-z0-9]+')
+QUERY_WORD = re.compile(rf'{LATIN_COMPOUND}|[가-힣]+|[A-Za-z0-9]+')
+QUERY_TERM = re.compile(rf'(?:{TOPIC_WORD.pattern})(?: +(?:{TOPIC_WORD.pattern}))*')
+QUESTION_COMPOUND_DASH = re.compile(r'(?<=[A-Za-z0-9])[‐‑–](?=[A-Za-z0-9가-힣])')
 SHORT_LATIN_KEYWORD = re.compile(r'[A-Za-z][A-Za-z0-9]{1,7}')
 ENGLISH_QUERY = re.compile(r'[A-Za-z][A-Za-z0-9&.-]*(?:\s+[A-Za-z0-9][A-Za-z0-9&.-]*)+[?!.]?')
 ALIAS_PARTICLE = r'에서|에게|으로|이랑|랑|은|는|이|가|을|를|의|에|로|도|와|과'
@@ -486,6 +502,15 @@ def title_entity_pattern(aliases, *, ignore_spacing: bool = False) -> str:
     patterns = []
     for alias in aliases:
         compact = ''.join(alias.split())
+        if re.fullmatch(r'[一-龯]', alias):
+            boundary = r'[一-龯가-힣A-Za-z0-9_]'
+            patterns.append(rf'(?<!{boundary}){alias}(?=(?:{PERSON_TITLE_ALTERNATION})?(?:{TITLE_PARTICLE})?(?!{boundary}))')
+            continue
+        if re.fullmatch(LATIN_COMPOUND, alias):
+            literal = r'\s*[-‐‑–]\s*'.join(map(re.escape, alias.split('-')))
+            boundary = r'[가-힣A-Za-z0-9_\-‐‑–]'
+            patterns.append(rf'(?<!{boundary}){literal}(?=(?:{TITLE_PARTICLE})?(?!{boundary}))')
+            continue
         if ignore_spacing and re.fullmatch(r'[가-힣A-Za-z0-9]{2,30}', compact):
             literal = r'\s*'.join(map(re.escape, compact))
         else:
@@ -633,7 +658,7 @@ def grounded_topic(topic, question: str) -> str:
         return set(TOPIC_WORD.findall(normalize_query_term(text).casefold()))
 
     question = standardize_question(question)
-    if isinstance(topic, str) and re.fullmatch(r'[가-힣A-Za-z0-9\s]+', topic):
+    if isinstance(topic, str) and QUERY_TERM.fullmatch(topic.strip()):
         topic = standardize_question(topic)
         workweek = FOUR_DAY_WORKWEEK.search(question)
         if (words(topic) and words(topic) <= words(question)
@@ -984,7 +1009,7 @@ def postprocess_question(raw: dict, lookup=keyword_frequencies) -> dict:
             removed.append({"keyword": keyword, "reason": "일반어"})
         else:
             eligible.append(keyword)
-    lexical = {keyword for keyword in eligible if SHORT_LATIN_KEYWORD.fullmatch(keyword)
+    lexical = {keyword for keyword in eligible if (SHORT_LATIN_KEYWORD.fullmatch(keyword) or re.fullmatch(LATIN_COMPOUND, keyword))
                and re.search(title_entity_pattern((keyword,)), q, re.IGNORECASE)}
     short_terms = list(dict.fromkeys(
         canonical_keyword(normalize_query_term(word))
@@ -1328,9 +1353,13 @@ def ground_query_term(word: str, source: str, names=()) -> str | None:
     forms = (*ENTITY_ALIASES.get(canonical, (canonical,)), COMPANY_ALIASES.get(canonical, canonical))
     pattern = title_entity_pattern(dict.fromkeys((word, *forms)), ignore_spacing=True)
     source = normalize_query_term(source, names)
+    compounds = [match.span() for match in TOPIC_WORD.finditer(source) if re.fullmatch(LATIN_COMPOUND, match[0])]
     restored = None
     for match in re.finditer(rf'(?<![가-힣A-Za-z0-9])({pattern})({ALIAS_PARTICLE})?(?![가-힣A-Za-z0-9])',
                              source, re.IGNORECASE):
+        if any(match.start(1) < end and start < match.end(1)
+               and (match.start(1) > start or match.end(1) < end) for start, end in compounds):
+            continue
         if match[2] == '의' and any(surface == noun == match[0] for surface, noun, _ in question_nouns(source)):
             restored = restored or match[0]
             continue
@@ -1404,8 +1433,61 @@ def question_tokens(source: str):
     return tuple(analyzer.tokenize(source))
 
 
+def restore_question_names(text: str) -> str:
+    boundary = r'[一-龯가-힣A-Za-z0-9_]'
+    for name in sorted(name for name in TITLE_REQUIRED_PEOPLE if len(name) >= 3):
+        spaced = r'\s*'.join(map(re.escape, name))
+        pattern = rf'(?<!{boundary}){spaced}(?=(?:{TITLE_PARTICLE})?(?!{boundary}))'
+        text = re.sub(pattern, name, text)
+    for name, aliases in PERSON_QUERY_ALIASES.items():
+        text = re.sub(title_entity_pattern(aliases, ignore_spacing=True), name, text)
+        text = re.sub(rf'(?<!{boundary}){name}(?=(?:{PERSON_TITLE_ALTERNATION})(?:{TITLE_PARTICLE})?(?!{boundary}))',
+                      name + ' ', text)
+    return text
+
+
+def split_question_compounds(source: str) -> str:
+    """등록 복합어의 내부를 보존하고, 독립 명사가 이어진 낱말에 공백을 복원한다."""
+    registered = (ENTITY_ALIASES.keys() | COMPANY_ALIASES.keys() | QUERY_COMPOUND_ALIASES.keys()
+                  | CORE_CUES.keys() | TITLE_REQUIRED_PEOPLE)
+    subjects = ENTITY_ALIASES.keys() | COMPANY_ALIASES.keys() | TITLE_REQUIRED_PEOPLE
+    aspects = TOPIC_ASPECTS.keys() | set(QUERY_EVENT_ASPECTS) | set(QUERY_KEYWORD_ASPECTS)
+
+    def restore(match):
+        word = match[0]
+        if canonical_keyword(word) in registered:
+            return word
+        for end in range(len(word) - 2, 1, -1):
+            prefix, suffix = word[:end], word[end:]
+            if canonical_keyword(prefix) in subjects and normalize_query_term(suffix) in aspects:
+                return f'{prefix} {suffix}'
+        if not re.fullmatch(r'[가-힣]{5,30}', word):
+            return word
+        parts = question_tokens(word)
+        nouns = [token for token in parts if token.tag in {'NNG', 'NNP'}]
+        if (len(nouns) < 2 or parts[:len(nouns)] != tuple(nouns)
+                or any(not token.tag.startswith('J') for token in parts[len(nouns):])):
+            return word
+        edges = [nouns[0].start, *(token.end for token in nouns)]
+        chunks = []
+        index = 0
+        while index < len(nouns):
+            start = edges[index]
+            stop = next((i for i in range(len(nouns), index + 1, -1)
+                         if word[start:edges[i]] in registered), index + 1)
+            chunks.append(word[start:edges[stop]])
+            index = stop
+        if (len(chunks) < 2 or min(map(len, chunks)) < 2
+                or (len(chunks) == 2 and not (registered | aspects).intersection(chunks))
+                or (not registered.intersection(chunks) and has_competing_noun(word))):
+            return word
+        return ' '.join(chunks) + word[edges[-1]:]
+
+    return re.sub(r'(?<!\w)[가-힣A-Za-z0-9]{4,30}(?!\w)', restore, source)
+
+
 @lru_cache(maxsize=128)
-def has_competing_genitive_noun(surface: str) -> bool:
+def has_competing_noun(surface: str) -> bool:
     alternatives = _question_analyzer().analyze(surface, top_n=2)
     return any(score >= alternatives[0][1] - 3 and len(tokens) == 1
                and tokens[0].tag in {'NNG', 'NNP'} and tokens[0].form == surface
@@ -1418,8 +1500,11 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
     tokens = question_tokens(source)
     nouns = []
     for match in TOPIC_WORD.finditer(source):
+        if re.fullmatch(LATIN_COMPOUND, match[0]):
+            nouns.append((match[0], match[0], True))
+            continue
         parts = [token for token in tokens if match.start() <= token.start < match.end()]
-        genitive_noun = bool(parts and parts[-1].tag == 'JKG' and has_competing_genitive_noun(match[0]))
+        genitive_noun = bool(parts and parts[-1].tag == 'JKG' and has_competing_noun(match[0]))
         # 붙여 쓴 종결형에서 명사까지만 남긴다. '이슈야'에서는 계사가 길이 0으로 분석된다.
         copula_ending = False
         if parts and parts[-1].tag.startswith('E'):
@@ -1599,7 +1684,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
             return None
         terms = []
         for word in words:
-            if not isinstance(word, str) or not re.fullmatch(r'[가-힣A-Za-z0-9 ]{1,30}', word.strip()):
+            if not isinstance(word, str) or len(word.strip()) > 30 or not QUERY_TERM.fullmatch(word.strip()):
                 return None
             word = without_query_context(strip_particles(word))
             if not word:
@@ -1708,7 +1793,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         protected.append('사이버렉카')
     classified = {word.casefold() for word in (*(required or []), *(supporting or []))}
     protected.extend(word for word in TOPIC_WORD.findall(source)
-                     if re.fullmatch(r'[A-Z][A-Z0-9]{1,7}', word)
+                     if (re.fullmatch(r'[A-Z][A-Z0-9]{1,7}', word) or re.fullmatch(LATIN_COMPOUND, word))
                      and word.casefold() not in classified and canonical_keyword(word) == word)
     # '서울 공존'과 장소에 붙은 활용형 질문은 행동을 주제로 쓴다.
     location_actions = dict.fromkeys(stem for word in TOPIC_WORD.findall(source)
@@ -1904,6 +1989,7 @@ def localized_question(source: str, today: date) -> tuple[str, float] | None:
 def convert_question(ask: str, today: date | None = None) -> dict:
     if not isinstance(ask, str) or not ask.strip() or len(ask) > 500:
         raise SearchError("질문은 1~500자로 입력하세요.")
+    ask = QUESTION_COMPOUND_DASH.sub('-', ask)
     today = today or search_date()
     if is_subjectless_future_question(QUESTION_EXCLUDED_TOPIC.sub(' ', ask), today):
         raise SearchError(QUESTION_SUBJECT_MESSAGE)
@@ -1912,7 +1998,9 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     ask = ' '.join(QUESTION_EXCLUDED_TOPIC.sub(' ', publishers.sub(' ', ask)).split())
     if not ask:
         raise LLMError('질문의 검색 주제를 추출하지 못했습니다. 수동 검색을 이용하세요.')
-    question = standardize_question(ask)
+    normalized_names = restore_question_names(ask)
+    normalized_compounds = split_question_compounds(normalized_names)
+    question = standardize_question(normalized_compounds)
     keep_month = question_topic_month(ask)
     source = PLACE_TOPIC.sub(r'\1 \2', without_question_dates(question, keep_month=keep_month))
     source = ' '.join(source.split()).strip(' ·,~-')
@@ -1927,6 +2015,15 @@ def convert_question(ask: str, today: date | None = None) -> dict:
                     "required_terms": [], "supporting_terms": [], "person_names": [], "term_source": "legacy"}
     if not has_question_subject(without_question_deictics(source)):
         raise SearchError(QUESTION_SUBJECT_MESSAGE)
+    if (normalized_names != normalized_compounds and TOPIC_WORD.fullmatch(normalized_names.strip('?？!. '))
+            and QUERY_TERM.fullmatch(source.strip('?？!. '))):
+        topic = source.strip('?？!. ')
+        words = [canonical_keyword(noun) for _, noun, _ in question_nouns(topic)]
+        result = ground_question_filters({'keywords': words[:3], 'q': topic, 'removed_keywords': []}, ask, today)
+        return {**result, 'required_terms': words, 'supporting_terms': [],
+                'person_names': [word for word in words if word in TITLE_REQUIRED_PEOPLE],
+                'term_source': 'legacy', 'llm_ms': 0, 'cached': False, 'web_query': None,
+                'web_reason': '붙여 쓴 명사 구분'}
     clubs, actions = baseball_club_terms(source, ())
     date_cues = [match[0] for match in QUESTION_DATE_CUE.finditer(ask) if not UNSCOPED_QUESTION_DATE.fullmatch(match[0])]
     if period is None and len(date_cues) == 1 and re.fullmatch(r'\d{4}\s*년', date_cues[0]):
@@ -1982,7 +2079,12 @@ def convert_question(ask: str, today: date | None = None) -> dict:
                 _cache_put(_ask_cache, alias_key, result)
                 return result
     bare_person = question in REGISTERED_PERSON_NAMES
-    names = [question] if bare_person else query_entities(question)
+    # 기존 한글 기업명 질의에서 빈도 및 소속 판정을 유지한다.
+    names = [question] if bare_person else [
+        name for name in query_entities(question) if name not in PERSON_QUERY_ALIASES
+        and (name not in COMPANY_TITLE_ALIASES or any(
+            alias.isascii() and re.search(title_entity_pattern((alias,)), question, re.IGNORECASE)
+            for alias in COMPANY_TITLE_ALIASES[name]))]
     if not names and SHORT_LATIN_KEYWORD.fullmatch(question):
         names = [question]
     if names and not QUESTION_DATE_CUE.search(ask):
@@ -4136,7 +4238,10 @@ def keyword_source(keywords: list[str], topic: str = '', *, fast_titles: bool = 
             aliases = core_keyword_forms(keyword)
         if keyword == '국가대표' and national_team_sports(topic, keywords):
             aliases = NATIONAL_TEAM_ALIASES
-        latin = SHORT_LATIN_KEYWORD.fullmatch(keyword)
+        compound = re.fullmatch(LATIN_COMPOUND, keyword)
+        if compound:
+            aliases = core_keyword_forms(keyword)
+        latin = SHORT_LATIN_KEYWORD.fullmatch(keyword) or compound
         if aliases or keyword in names or keyword in REGISTERED_PERSON_NAMES or latin:
             aliases = aliases or (keyword,)
             variants = {keyword.upper()} if latin else set()
@@ -4458,6 +4563,7 @@ CORE_CUES = {
     '유가': r'유\s*가(?!\s*사\s*지\s*론)',
 }
 CORE_KEYWORD_ALIASES = {
+    'K-pop': ('K팝', 'K-팝', '케이팝'),
     '사이버렉카': ('사이버 렉카',),
     '주4일제': ('주 4일제',),
     '전세사기': ('전세 사기',), '개인정보': ('개인 정보',), '디어워즈': ('디 어워즈',),
@@ -4516,7 +4622,7 @@ def core_terms(params: dict) -> dict[str, tuple[str, bool]]:
             continue
         particle = QUERY_PARTICLE_SUFFIX.fullmatch(word)
         if (word not in people and particle and len(particle[1]) >= 2 and particle[2] not in ('이란', '란')
-                and not (particle[2] == '의' and has_competing_genitive_noun(word))
+                and not (particle[2] == '의' and has_competing_noun(word))
                 and is_query_particle(*particle.groups())):
             word = particle[1]
         if role and word.casefold() in PERSON_CONTEXT_WORDS:
