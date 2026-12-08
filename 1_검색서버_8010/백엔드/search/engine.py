@@ -92,7 +92,7 @@ PERSON_BRANCH_CONTEXTS = ('야구선수', '기업인')
 PERSON_BRANCH_MIN_EVENTS = 2
 MAJOR_CATEGORIES = ('경제', '정치', '사회', '지역', '국제', '문화', 'IT·과학', '스포츠',
                     '미분류', '생활')
-MAJOR_CATEGORY_ALIASES = {'IT_과학': 'IT·과학', '세계': '국제', '생활·문화': '문화'}
+MAJOR_CATEGORY_ALIASES = {'IT_과학': 'IT·과학', '세계': '국제', '생활·문화': '문화', '사건사고': '사회'}
 BUSINESS_CONTEXT_WORDS = {'기업인', '경영인', 'ceo'}
 POLITICAL_CONTEXT_WORDS = {'정치인', '의원', '국회의원'}
 PERSON_CONTEXT_WORDS = BUSINESS_CONTEXT_WORDS | POLITICAL_CONTEXT_WORDS | {
@@ -353,7 +353,9 @@ FOUR_DAY_WORKWEEK = re.compile(rf'(?<!\w)주\s*4일제(?:{ALIAS_PARTICLE})?(?!\w
 QUERY_ACTION_FILLER = re.compile(rf'(?<!\w)(?:끝나고|할\s*일)(?:{ALIAS_PARTICLE})?(?!\w)')
 PROCEDURAL_WORDS = {'진행', '어떻게'}
 QUERY_CONTEXT_FILLER = re.compile(rf'(?<!\w)(?:시즌|철|기간|끝나고|할\s*일)(?:{ALIAS_PARTICLE})?(?!\w)')
-QUESTION_META_TERMS = frozenset({'트렌드', '동향', '현황', '근황', '이슈', '소식', '정리', '추세', '추이'})
+QUESTION_META_TERMS = frozenset({'트렌드', '동향', '현황', '근황', '이슈', '소식', '정리', '추세', '추이', '이유'})
+# ‘축구 빼고 야구’처럼 제외를 요청한 대상은 검색어에서 뺀다.
+QUESTION_EXCLUDED_TOPIC = re.compile(r'(?<!\w)[\w·]+?(?:은|는|을|를|이랑|랑)?\s*(?:빼고|말고|제외하고)(?!\w)')
 QUESTION_DEICTICS = frozenset({'이', '그', '저', '이것', '그것', '저것', '이거', '그거', '저거',
                               '여기', '거기', '저기', '뭐', '무엇', '누구', '무슨', '어떤', '어느', '해당'})
 QUESTION_INTENT_TERMS = ('결과', '대응', '복귀')
@@ -1421,7 +1423,7 @@ def has_question_subject(source: str) -> bool:
     stems = {surface: noun for surface, noun, _ in question_nouns(request_free)}
     generic = ASK_STOPWORDS | QUESTION_META_TERMS | QUESTION_DEICTICS | {'일', '문제'}
     return any(stems.get(word, word) not in generic and not word.isdecimal()
-               for word in TOPIC_WORD.findall(request_free))
+               and not re.fullmatch(r'[A-Za-z]', word) for word in TOPIC_WORD.findall(request_free))
 
 
 @lru_cache(maxsize=256)
@@ -1861,7 +1863,7 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     today = today or search_date()
     publishers = question_publisher_pattern()
     original_words = set(TOPIC_WORD.findall(ask.casefold()))
-    ask = ' '.join(publishers.sub(' ', ask).split())
+    ask = ' '.join(QUESTION_EXCLUDED_TOPIC.sub(' ', publishers.sub(' ', ask)).split())
     if not ask:
         raise LLMError('질문의 검색 주제를 추출하지 못했습니다. 수동 검색을 이용하세요.')
     question = standardize_question(ask)

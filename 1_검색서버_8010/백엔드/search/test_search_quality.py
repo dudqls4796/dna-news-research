@@ -1386,3 +1386,13 @@ def test_foreign_question_uses_translated_model_terms():
     result = engine.question_term_partition(raw, params, source)
     assert result['required_terms'] == ['한국', '대통령', '미국']
     assert not {'What', 'happened', 'the'} & set(result['required_terms'])
+
+
+@pytest.mark.parametrize(('ask', 'expected'), [('축구 빼고 야구 소식', '야구 소식'), ('삼성 말고 LG 스마트폰', 'LG 스마트폰')])
+def test_question_drops_excluded_topic(ask, expected):
+    assert ' '.join(engine.QUESTION_EXCLUDED_TOPIC.sub(' ', ask).split()) == expected
+
+
+def test_single_latin_letter_is_not_question_subject():
+    assert not engine.has_question_subject('a')
+    assert engine.news_digest_category('사건사고') == '사회'
