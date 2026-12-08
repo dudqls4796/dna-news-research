@@ -472,7 +472,7 @@ def test_question_filters_cache_uses_search_date_and_model(monkeypatch):
         assert chat.call_count == 2
         assert chat.call_args.args == (
             prompts.QUERY_CONVERSION,
-            {'question': '지난달 나온 반도체 수출 기사', 'search_date': '2026-12-01'},
+            {'question': '지난달 나온 반도체 수출', 'search_date': '2026-12-01'},
             engine.ASK_SCHEMA,
         )
         monkeypatch.setenv('OPENAI_MODEL', 'updated-model')

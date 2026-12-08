@@ -1459,3 +1459,29 @@ def test_persons_title_does_not_become_required(source, person, office, action):
     result = engine.question_term_partition(raw, {'keywords': [person, action], 'q': source}, source)
     assert result['required_terms'] == [person, action]
     assert office not in engine.core_terms({**result, 'q': source, 'keywords': [person, action]})
+
+
+@pytest.mark.parametrize(('ask', 'expected'), [
+    ('한겨레가 쓴 노동 기사', '한겨레가 노동'),
+    ('동아일보 12월 기사 중 부동산', '동아일보 12월 부동산'),
+    ('조선일보에 실린 금리 기사', '조선일보에 금리'),
+])
+def test_question_drops_article_meta_words(ask, expected):
+    cleaned = engine.QUESTION_ARTICLE_SUBSET.sub(' ', engine.QUESTION_REPORTING_VERB.sub(' ', ask))
+    assert ' '.join(engine.QUESTION_ARTICLE_REQUEST.sub(' ', cleaned).split()) == expected
+
+
+def test_unknown_word_keeps_final_i_when_keyword_uses_it(monkeypatch):
+    engine.keeps_final_i.cache_clear()
+    counts = {'부린이': 2, '부린': 2, '한국은행이': 0, '한국은행': 900}
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: {w: counts.get(w, 0) for w in words})
+    try:
+        assert engine.keeps_final_i('부린이', '부린')
+        assert not engine.keeps_final_i('한국은행이', '한국은행')
+    finally:
+        engine.keeps_final_i.cache_clear()
+
+
+@pytest.mark.parametrize(('word', 'title'), [('폭락', '2차전지株 급락'), ('폭등', '방산주 급등')])
+def test_extreme_price_direction_matches_milder_titles(word, title):
+    assert re.search(engine.CORE_CUES[word], title)

@@ -251,7 +251,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.327'
+QUERY_REVISION = 'v0.2.329'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -442,9 +442,11 @@ QUESTION_PUBLISHER = re.compile(
 )
 QUESTION_REPORTING_VERB = re.compile(
     r'(?<!\w)(?:보도(?:하|되)(?:는|던|고|며|면서|면)|보도(?:한|된|하여|했던|됐던|해|돼)|'
-    r'다루(?:는|던|고|며|면서|면)|다(?:룬|뤄|뤘던))(?!\w)'
+    r'다루(?:는|던|고|며|면서|면)|다(?:룬|뤄|뤘던)|쓴|썼던|작성(?:한|된|했던)|실(?:린|렸던))(?!\w)'
 )
 QUESTION_ARTICLE_REQUEST = re.compile(rf'(?<!\w)기사(?:{TITLE_PARTICLE})?(?=[\s?？!.,。]*$)')
+# '기사 중'은 위치와 관계없이 검색 범위를 가리키는 표현이라 주제에서 뺀다.
+QUESTION_ARTICLE_SUBSET = re.compile(r'(?<!\w)기사(?:들)?\s*중(?:에서|에)?(?!\w)')
 DATE_PARTICLE = r'(?:\s*동안|간|의|에(?:는|도)?|은|는|을|를)?(?!\w)'
 DATE_RANGE_SUFFIX = r'부터|까지|이후|이전'
 CALENDAR_PERIOD_END = rf'(?:{DATE_PARTICLE}|(?={DATE_RANGE_SUFFIX}))'
@@ -1510,6 +1512,16 @@ def has_competing_noun(surface: str) -> bool:
 
 
 @lru_cache(maxsize=128)
+@lru_cache(maxsize=256)
+def keeps_final_i(surface: str, stem: str) -> bool:
+    """사전에 없는 낱말 끝의 '이'를 조사로 자른 분석('부린이'→'부린')을 기사 키워드 빈도로 되돌린다."""
+    try:
+        counts = keyword_frequencies([surface, stem], limit=1000, timeout_ms=400)
+    except (LoadError, psycopg.Error, OSError):
+        return False
+    return bool(counts.get(surface)) and counts[surface] >= counts.get(stem, 0)
+
+
 def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
     """형태소를 원문 낱말 단위로 모아 고유명사·영문 약어가 섞인 이름도 보존한다."""
     tokens = question_tokens(source)
@@ -1535,6 +1547,9 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
             word = source[match.start():end]
             if len(word) < 2 or (end != match.end() and not copula_ending
                                  and not re.fullmatch(ALIAS_PARTICLE, source[end:match.end()])):
+                word = match[0]
+            if (match[0] == word + '이' and len(parts) == 1 and parts[0].tag == 'NNP'
+                    and keeps_final_i(match[0], word)):
                 word = match[0]
             named = any(part.tag == 'NNP' for part in parts) or bool(re.search(r'[A-Z]{2,}', word))
             nouns.append((match[0], word, named))
@@ -2020,6 +2035,11 @@ def convert_question(ask: str, today: date | None = None) -> dict:
         raise SearchError("질문은 1~500자로 입력하세요.")
     ask = QUESTION_COMPOUND_DASH.sub('-', ask)
     ask, publisher = split_question_publisher(ask)
+    ask = QUESTION_ARTICLE_SUBSET.sub(' ', ask)
+    if publisher:
+        # 언론사를 지정한 질문 끝의 '기사'는 주제가 아니라 요청 대상이다.
+        ask = QUESTION_ARTICLE_REQUEST.sub(' ', ask)
+    ask = ' '.join(ask.split())
     return {**convert_question_topic(ask, today or search_date()), 'publisher': publisher}
 
 
@@ -4577,6 +4597,8 @@ CORE_CUES = {
     '지지율': r'지지율|국정\s*(?:지지|평가)|직무\s*수행\s*평가',
     '하락': r'하락|급락|약세|하향|내려|내렸|매도|사이드카|떨어',
     '급락': r'급락|하락|약세|사이드카',
+    '폭락': r'폭락|급락|하락|약세|사이드카',
+    '폭등': r'폭등|급등|상승|강세',
     '순위': CONTEXT_PATTERNS['순위'] + r'|포스트\s*시즌',
     '불화설': r'불화|갈등|충돌|하극상',
     '국가대표': title_entity_pattern(NATIONAL_TEAM_ALIASES) + r'|손흥민|이강인',
