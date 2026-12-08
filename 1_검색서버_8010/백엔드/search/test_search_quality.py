@@ -1396,3 +1396,29 @@ def test_question_drops_excluded_topic(ask, expected):
 def test_single_latin_letter_is_not_question_subject():
     assert not engine.has_question_subject('a')
     assert engine.news_digest_category('사건사고') == '사회'
+
+
+def test_spaced_foreign_person_name_stays_whole():
+    source = '엔비디아 젠슨 황 방한'
+    raw = {'keywords': ['엔비디아', '젠슨 황', '방한'], 'required_terms': ['엔비디아', '젠슨 황', '방한'],
+           'supporting_terms': [], 'person_names': ['젠슨 황'], 'q': source}
+    result = engine.question_term_partition(raw, {'keywords': ['엔비디아', '젠슨'], 'q': source}, source)
+    assert '젠슨' not in result['required_terms']
+    assert '젠슨 황' in result['required_terms'] and '방한' in result['required_terms']
+    assert result['person_names'] == ['젠슨 황']
+
+
+def test_spaced_foreign_person_name_uses_surname_when_title_form_is_short():
+    source = '일론 머스크 테슬라 보상안'
+    raw = {'keywords': [], 'required_terms': ['일론 머스크', '테슬라', '보상안'], 'supporting_terms': [],
+           'person_names': ['일론 머스크'], 'q': source}
+    result = engine.question_term_partition(raw, {'keywords': ['일론'], 'q': source}, source)
+    assert result['required_terms'] == ['머스크', '테슬라', '보상안']
+
+
+def test_split_foreign_person_name_drops_given_name():
+    source = '도널드 트럼프 관세'
+    raw = {'keywords': ['도널드', '트럼프', '관세'], 'required_terms': ['도널드', '트럼프', '관세'],
+           'supporting_terms': [], 'person_names': ['도널드 트럼프'], 'q': source}
+    result = engine.question_term_partition(raw, {'keywords': raw['keywords'], 'q': source}, source)
+    assert result['required_terms'] == ['트럼프', '관세']

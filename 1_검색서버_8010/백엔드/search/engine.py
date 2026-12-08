@@ -238,7 +238,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.316'
+QUERY_REVISION = 'v0.2.319.1'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -1593,7 +1593,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
                   | SEASON_CONTEXT_WORDS | PERSON_DESCRIPTORS
                   | {'ai', '육군', '해군', '공군', '해병대', '경찰청'})
     people = [name for name in grounded_terms('person_names', named_members) or []
-              if re.fullmatch(r'[가-힣]{1,5}|[A-Za-z][A-Za-z0-9]{0,29}', name)
+              if re.fullmatch(r'[가-힣]{1,5}(?: [가-힣]{1,4})?|[A-Za-z][A-Za-z0-9]{0,29}', name)
               and not is_non_person_entity(name) and web_word_forms(name).isdisjoint(non_people)
               and name_in_question(name)]
     people.extend(name for name in sorted(TITLE_REQUIRED_PEOPLE) if name_in_question(name))
@@ -1669,7 +1669,9 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
     if not any(word.casefold() not in affiliation_keys for word in subjects):
         affiliation_keys.clear()
     affiliations = [word for word in affiliations if word.casefold() in affiliation_keys]
-    protected = [*subjects, *aspects, *technology]
+    # ‘젠슨 황’처럼 띄어 쓴 인물명은 이름 일부만 따로 대상으로 삼지 않는다.
+    name_parts = {part for name in people if ' ' in name for part in name.split()}
+    protected = [word for word in (*subjects, *aspects, *technology) if word not in name_parts]
     if FOUR_DAY_WORKWEEK.search(source):
         protected.append('주4일제')
     cyber_rekka = in_question(r'사이버\s*렉카')
@@ -1736,7 +1738,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
                 required.extend(other_terms)
                 valid = False
     # 모델이 검색 키워드를 분할에서 빠뜨려도 명시적으로 보조어인 키워드만 필수에서 뺀다.
-    required.extend(required_keyword_terms(legacy, [*supporting, *context]))
+    required.extend(word for word in required_keyword_terms(legacy, [*supporting, *context]) if word not in name_parts)
     roles = [word for word in required if not web_word_forms(word).isdisjoint(PERSON_CONTEXT_WORDS)]
     if roles:
         if all(word in roles for word in required):
@@ -1790,6 +1792,10 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         people = [name for name in people if name in normalized and name not in QUESTION_PLACES
                   and (name in named or name in named_members or name in TITLE_REQUIRED_PEOPLE)]
     required = [word for word in normalized if word not in QUESTION_DEICTICS | {'결과'}]
+    # 띄어 쓴 외국 인명은 제목에 성만 쓰는 경우가 많아 두 글자 이상인 성을 필수어로 쓴다.
+    given_names = {part for name in people if ' ' in name and len(name.split()[-1]) >= 2 for part in name.split()[:-1]}
+    required = list(dict.fromkeys(word.split()[-1] if word in people and ' ' in word and len(word.split()[-1]) >= 2
+                                  else word for word in required if word not in given_names))
     if re.search(rf'(?<!\w)군\s+(?:복무|전역|제대)(?:{ALIAS_PARTICLE})?(?!\w)', normalized_source):
         # 복무 상태를 수식하는 '군'은 독립 대상과 달리 같은 기사에 따로 나올 필요가 없다.
         required = [word for word in required if word != '군']
