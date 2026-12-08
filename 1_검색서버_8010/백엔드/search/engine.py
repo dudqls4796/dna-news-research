@@ -251,7 +251,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.332'
+QUERY_REVISION = 'v0.2.333'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -445,6 +445,8 @@ QUESTION_REPORTING_VERB = re.compile(
     r'다루(?:는|던|고|며|면서|면)|다(?:룬|뤄|뤘던)|쓴|썼던|작성(?:한|된|했던)|실(?:린|렸던))(?!\w)'
 )
 QUESTION_ARTICLE_REQUEST = re.compile(rf'(?<!\w)기사(?:{TITLE_PARTICLE})?(?=[\s?？!.,。]*$)')
+QUESTION_MOST_REPORTED = re.compile(
+    r'(?<!\w)(?:가장|제일)\s*많이\s*(?:보도(?:된|한|됐던)|다(?:룬|뤄진)|나온|언급된|기사화된)(?!\w)')
 # '기사 중'은 위치와 관계없이 검색 범위를 가리키는 표현이라 주제에서 뺀다.
 QUESTION_ARTICLE_SUBSET = re.compile(r'(?<!\w)기사(?:들)?\s*중(?:에서|에)?(?!\w)')
 DATE_PARTICLE = r'(?:\s*동안|간|의|에(?:는|도)?|은|는|을|를)?(?!\w)'
@@ -957,18 +959,19 @@ def keyword_cooccurrence(words: tuple[str, ...], *, limit: int = SPARSE_REQUIRED
         """, (list(words), len(words), limit)).fetchone()[0]
 
 
-def sparse_required_demotions(required: list[str], anchors: set[str]) -> set[str]:
+def sparse_required_demotions(required: list[str], anchors: set[str], *, floor: int = 3,
+                              minimum: int = SPARSE_REQUIRED_MIN) -> set[str]:
     demoted: set[str] = set()
     try:
-        while len(required) - len(demoted) > 3:
+        while len(required) - len(demoted) > floor:
             kept = tuple(word for word in required if word not in demoted)
-            if keyword_cooccurrence(kept) >= SPARSE_REQUIRED_MIN:
+            if keyword_cooccurrence(kept) >= minimum:
                 break
             options = [word for word in kept if word not in anchors]
             if not options:
                 break
             demoted.add(max(options, key=lambda word: (
-                keyword_cooccurrence(tuple(other for other in kept if other != word)), options.index(word))))
+                keyword_cooccurrence(tuple(other for other in kept if other != word), limit=50), options.index(word))))
     # ponytail: 순위 보조 판단이라 DB·시간초과·테스트 대역 오류는 모두 기존 필수어 유지로 처리한다.
     except Exception:
         return set()
@@ -2003,13 +2006,18 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         # 긴 서술형 질문에서 모델이 보조어로 분류한 관점어는 필수어 한도를 넘길 때 보조어로 돌린다.
         supporting.extend(word for word in required if word in model_support)
         required = kept
-    if len(required) > 3 and not comparison:
+    if len(required) >= 3 and not comparison:
         # 등록 대상·인명·지명이 아닌 고유명사, 모델이 정식 표기로 바꾼 대상은 주제를 고정하므로 보호한다.
         # 지명은 넓은 문맥이라 고정 대상에서 뺀다('중구에서 지원 사업 추진'은 모든 낱말이 필요하다).
         anchors = {*query_entities(source), *people, *(word for word in required if word not in source),
                    *(word for _, word, named in source_nouns if named and word not in QUESTION_PLACES
                      and (word in NON_PLACE_WORDS or not LOCAL_PLACE_WORD.fullmatch(word)))}
-        if params.get('date_from') or params.get('date_to'):
+        if len(required) == 3:
+            # 세 낱말이 기사 키워드에 한 번도 함께 나오지 않으면 문맥어 하나를 순위 계산으로 돌린다.
+            demoted = sparse_required_demotions(required, anchors, floor=2, minimum=1)
+            supporting.extend(word for word in required if word in demoted)
+            required = [word for word in required if word not in demoted]
+        elif params.get('date_from') or params.get('date_to'):
             if set(required) == set(TOPIC_WORD.findall(normalized_source)):
                 # 기간이 지정된 명사 나열은 좁은 기간 안에서 넓은 문맥까지 모두 일치할 필요가 없다.
                 optional = [word for word in required if word not in anchors]
@@ -2079,6 +2087,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     ask = QUESTION_COMPOUND_DASH.sub('-', ask)
     ask, publisher = split_question_publisher(ask)
     ask = QUESTION_ARTICLE_SUBSET.sub(' ', ask)
+    # '가장 많이 보도된 사건'은 보도량 순위 요청이라 주요 뉴스 요약과 같은 질문으로 본다.
+    ask = QUESTION_MOST_REPORTED.sub('주요', ask)
     if publisher:
         # 언론사를 지정한 질문 끝의 '기사'는 주제가 아니라 요청 대상이다.
         ask = QUESTION_ARTICLE_REQUEST.sub(' ', ask)

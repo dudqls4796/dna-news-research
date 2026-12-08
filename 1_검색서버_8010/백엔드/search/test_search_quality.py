@@ -1505,8 +1505,19 @@ def test_year_with_do_suffix_is_normalized(monkeypatch):
 
 def test_sparse_required_terms_drop_context_that_blocks_overlap(monkeypatch):
     overlap = {('배달의민족', '수수료', '인상'): 9}
-    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words: overlap.get(words, len(words) < 4 and 1 or 0))
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: overlap.get(words, len(words) < 4 and 1 or 0))
     required = ['배달의민족', '수수료', '인상', '자영업자', '반발']
     assert engine.sparse_required_demotions(required, {'배달의민족'}) == {'자영업자', '반발'}
     overlap[tuple(required)] = 5
     assert engine.sparse_required_demotions(required, {'배달의민족'}) == set()
+
+
+def test_three_terms_without_overlap_keep_the_most_overlapping_pair(monkeypatch):
+    overlap = {('응급실', '뺑뺑이'): 50, ('의료대란', '응급실'): 5}
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: overlap.get(words, 0))
+    assert engine.sparse_required_demotions(['의료대란', '응급실', '뺑뺑이'], set(), floor=2, minimum=1) == {'의료대란'}
+
+
+@pytest.mark.parametrize('ask', ['가장 많이 보도된 사건', '제일 많이 나온 뉴스'])
+def test_most_reported_request_becomes_overview(ask):
+    assert engine.QUESTION_MOST_REPORTED.sub('주요', ask).startswith('주요 ')
