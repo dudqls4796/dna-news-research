@@ -1521,3 +1521,16 @@ def test_three_terms_without_overlap_keep_the_most_overlapping_pair(monkeypatch)
 @pytest.mark.parametrize('ask', ['가장 많이 보도된 사건', '제일 많이 나온 뉴스'])
 def test_most_reported_request_becomes_overview(ask):
     assert engine.QUESTION_MOST_REPORTED.sub('주요', ask).startswith('주요 ')
+
+
+@pytest.mark.parametrize(('word', 'stem'), [
+    ('반등했나', '반등'), ('인하될까', '인하'), ('올렸어', None), ('끝나', None), ('반등', '반등'), ('LG', 'LG'), ('전세사기', '전세사기'),
+])
+def test_inflected_required_term_is_reduced_to_noun(monkeypatch, word, stem):
+    engine.inflected_term_stem.cache_clear()
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: {'사면': 2000}.get(words[0]) and {'사면': 2000} or {})
+    try:
+        assert engine.inflected_term_stem(word) == stem
+        assert engine.inflected_term_stem('사면') == '사면'
+    finally:
+        engine.inflected_term_stem.cache_clear()

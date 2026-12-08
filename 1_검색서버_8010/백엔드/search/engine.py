@@ -251,7 +251,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.333'
+QUERY_REVISION = 'v0.2.334'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -1558,6 +1558,32 @@ def keeps_final_i(surface: str, stem: str) -> bool:
     return bool(counts.get(surface)) and counts[surface] >= counts.get(stem, 0)
 
 
+@lru_cache(maxsize=1024)
+def inflected_term_stem(word: str) -> str | None:
+    """활용 어미가 붙은 낱말을 명사로 줄인다. 명사로 줄일 수 없는 동사 활용형은 None."""
+    if not re.fullmatch(r'[가-힣]+', word):
+        return word
+    tokens = _question_analyzer().tokenize(word)
+    # 종결·연결 어미로 끝날 때만 활용형이다('전세사기'의 명사형 '-기'는 낱말의 일부).
+    if not tokens or tokens[-1].tag not in {'EF', 'EC'}:
+        return word
+    # '사면', '키움'처럼 기사 키워드로 쓰이는 낱말은 활용형으로 분석돼도 그대로 둔다.
+    try:
+        if keyword_frequencies([word], limit=50, timeout_ms=400).get(word, 0) >= 50:
+            return word
+    # ponytail: 판정용 조회라 DB 오류·테스트 대역이면 기존 필수어를 유지한다.
+    except Exception:
+        return word
+    nouns = []
+    for index, token in enumerate(tokens):
+        if token.tag in {'NNG', 'NNP'} and len(nouns) == index:
+            nouns.append(token.form)
+        elif (nouns and len(nouns) == index and token.tag in {'XSV', 'XSA'}
+              and all(rest.tag.startswith('E') for rest in tokens[index + 1:])):
+            return ''.join(nouns)
+    return None
+
+
 def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
     """형태소를 원문 낱말 단위로 모아 고유명사·영문 약어가 섞인 이름도 보존한다."""
     tokens = question_tokens(source)
@@ -2035,6 +2061,15 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
             demoted = sparse_required_demotions(required, anchors)
             supporting.extend(word for word in required if word in demoted)
             required = [word for word in required if word not in demoted]
+    # 모델이 활용형('반등했나', '올렸어')을 필수어로 내면 제목과 맞지 않는다. 명사+하다/되다는 명사로 줄이고,
+    # 동사 활용형은 순위 계산용 보조어로 돌린다.
+    protected = {*people, *query_entities(source)}
+    stemmed = {word: inflected_term_stem(word) for word in required if word not in protected}
+    if any(stem != word for word, stem in stemmed.items()):
+        kept = list(dict.fromkeys(stemmed.get(word, word) for word in required if stemmed.get(word, word)))
+        if kept:
+            supporting.extend(word for word in required if stemmed.get(word, word) is None)
+            required = kept
     required_keys = {word.casefold() for word in required}
     required_keys.update(part.casefold() for word in required for alias in QUERY_COMPOUND_ALIASES.get(word, ())
                          for part in alias.split())
