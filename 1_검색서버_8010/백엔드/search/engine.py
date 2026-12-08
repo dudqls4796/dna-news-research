@@ -251,7 +251,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.325'
+QUERY_REVISION = 'v0.2.327'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -435,6 +435,16 @@ HANGUL_ALPHABET_SAMPLE = '가나다라마바사아자차카타파하'
 HANGUL_JAMO = re.compile(r'[\u1100-\u11ff\u3131-\u318e\ua960-\ua97f\ud7b0-\ud7ff]+')
 PUBLISHER_WORD = (r'[가-힣]+(?:일보|신문)|한겨레|스포츠\s*(?:동아|조선)|연합뉴스|뉴스1|뉴시스|'
                   r'매일경제|한국경제|KBS|MBC|SBS|JTBC|YTN')
+QUESTION_PUBLISHER_NAMES = '|'.join(map(re.escape, sorted(ALLOWED_PUBLISHERS, key=lambda name: (-len(name), name))))
+QUESTION_PUBLISHER = re.compile(
+    rf'(?<!\w)(?:(?P<allowed>{QUESTION_PUBLISHER_NAMES})|{PUBLISHER_WORD})(?:{TITLE_PARTICLE})?(?!\w)',
+    re.IGNORECASE,
+)
+QUESTION_REPORTING_VERB = re.compile(
+    r'(?<!\w)(?:보도(?:하|되)(?:는|던|고|며|면서|면)|보도(?:한|된|하여|했던|됐던|해|돼)|'
+    r'다루(?:는|던|고|며|면서|면)|다(?:룬|뤄|뤘던))(?!\w)'
+)
+QUESTION_ARTICLE_REQUEST = re.compile(rf'(?<!\w)기사(?:{TITLE_PARTICLE})?(?=[\s?？!.,。]*$)')
 DATE_PARTICLE = r'(?:\s*동안|간|의|에(?:는|도)?|은|는|을|를)?(?!\w)'
 DATE_RANGE_SUFFIX = r'부터|까지|이후|이전'
 CALENDAR_PERIOD_END = rf'(?:{DATE_PARTICLE}|(?={DATE_RANGE_SUFFIX}))'
@@ -907,10 +917,15 @@ def list_publishers() -> list[dict]:
 
 
 def question_publisher_pattern() -> re.Pattern:
-    names = sorted({row['publisher'] for row in list_publishers()}, key=lambda name: (-len(name), name))
-    patterns = [r'\s*'.join(map(re.escape, name.split())) for name in names if name.strip()]
-    alternatives = '|'.join((*patterns, PUBLISHER_WORD))
-    return re.compile(rf'(?<!\w)(?:{alternatives})(?:에서의|에서는|에서도|{ALIAS_PARTICLE})?(?!\w)', re.IGNORECASE)
+    return QUESTION_PUBLISHER
+
+
+def split_question_publisher(ask: str) -> tuple[str, str | None]:
+    # 제외한 언론사는 선택하지 않는다. 단일 언론사 필터에 여러 언론사 중 하나를 임의로 넣지 않는다.
+    ask = QUESTION_EXCLUDED_TOPIC.sub(' ', ask)
+    publishers = question_publisher_pattern()
+    names = {name for match in publishers.finditer(ask) if (name := match.groupdict().get('allowed'))}
+    return ' '.join(publishers.sub(' ', ask).split()), next(iter(names)) if len(names) == 1 else None
 
 
 OTHER_PUBLISHERS = '__others__'
@@ -1940,6 +1955,20 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         # 긴 서술형 질문에서 모델이 보조어로 분류한 관점어는 필수어 한도를 넘길 때 보조어로 돌린다.
         supporting.extend(word for word in required if word in model_support)
         required = kept
+    if (len(required) > 3 and (params.get('date_from') or params.get('date_to')) and not comparison
+            and set(required) == set(TOPIC_WORD.findall(normalized_source))):
+        # 기간이 지정된 명사 나열은 좁은 기간 안에서 넓은 문맥까지 모두 일치할 필요가 없다.
+        # 등록 대상과 인명은 보호하고, 빈도가 높은 문맥어를 순위 계산에 남긴다.
+        anchors = {*query_entities(source), *people}
+        optional = [word for word in required if word not in anchors]
+        try:
+            counts = keyword_frequencies(optional, timeout_ms=250)
+        except (LoadError, psycopg.Error, OSError):
+            counts = {}
+        optional = sorted((word for word in optional if counts.get(word)), key=counts.__getitem__, reverse=True)
+        demoted = set(optional[:len(required) - 3])
+        supporting.extend(word for word in required if word in demoted)
+        required = [word for word in required if word not in demoted]
     required_keys = {word.casefold() for word in required}
     required_keys.update(part.casefold() for word in required for alias in QUERY_COMPOUND_ALIASES.get(word, ())
                          for part in alias.split())
@@ -1990,14 +2019,21 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     if not isinstance(ask, str) or not ask.strip() or len(ask) > 500:
         raise SearchError("질문은 1~500자로 입력하세요.")
     ask = QUESTION_COMPOUND_DASH.sub('-', ask)
-    today = today or search_date()
-    if is_subjectless_future_question(QUESTION_EXCLUDED_TOPIC.sub(' ', ask), today):
-        raise SearchError(QUESTION_SUBJECT_MESSAGE)
-    publishers = question_publisher_pattern()
-    original_words = set(TOPIC_WORD.findall(ask.casefold()))
-    ask = ' '.join(QUESTION_EXCLUDED_TOPIC.sub(' ', publishers.sub(' ', ask)).split())
+    ask, publisher = split_question_publisher(ask)
+    return {**convert_question_topic(ask, today or search_date()), 'publisher': publisher}
+
+
+def convert_question_topic(ask: str, today: date) -> dict:
+    """언론사와 분리한 질문을 해석해 같은 주제의 변환 캐시를 공유한다."""
     if not ask:
         raise LLMError('질문의 검색 주제를 추출하지 못했습니다. 수동 검색을 이용하세요.')
+    if is_subjectless_future_question(ask, today):
+        raise SearchError(QUESTION_SUBJECT_MESSAGE)
+    original_words = set(TOPIC_WORD.findall(ask.casefold()))
+    cleaned, reporting_verbs = QUESTION_REPORTING_VERB.subn(' ', ask)
+    if reporting_verbs:
+        cleaned = QUESTION_ARTICLE_REQUEST.sub(' ', cleaned)
+        ask = ' '.join(cleaned.split()).strip(' ?？.!·,~-')
     normalized_names = restore_question_names(ask)
     normalized_compounds = split_question_compounds(normalized_names)
     question = standardize_question(normalized_compounds)
@@ -2147,7 +2183,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
         def clean_term(word):
             if not isinstance(word, str):
                 return word
-            word = without_question_dates(publishers.sub(' ', word), keep_month=keep_month)
+            word = without_question_dates(question_publisher_pattern().sub(' ', word), keep_month=keep_month)
+            word = QUESTION_REPORTING_VERB.sub(' ', word)
             return ' '.join(part for part in word.split() if part.casefold() not in removed_words)
 
         alias = raw.get('resolved_alias') if web_query else None
@@ -5899,6 +5936,8 @@ def event_followups(conn, events: list[dict], params: dict, *, vector: str | Non
     '''
     mismatch, mismatch_values = category_mismatch_flag(params)
     unique, unique_values = duplicate_filter(params, 'a.id')
+    publisher = params.get('publisher')
+    publisher_filter = 'AND s.publisher=%s' if publisher else ''
     rank_order = f'{category_rank_sql("a.event_similarity", mismatch)} DESC NULLS LAST, ' if mismatch else ''
     query_score = ', 1-(a.embedding <=> (SELECT embedding FROM topic)) AS query_similarity' if vector else ''
     topic = 'topic AS (SELECT %s::vector AS embedding), ' if vector else ''
@@ -5936,7 +5975,7 @@ def event_followups(conn, events: list[dict], params: dict, *, vector: str | Non
             ) a
             CROSS JOIN LATERAL (
                 SELECT s.publisher FROM article_sources s
-                WHERE s.article_id=a.id AND s.publisher IN ({ALLOWED_PUBLISHERS_SQL}) OFFSET 0
+                WHERE s.article_id=a.id AND s.publisher IN ({ALLOWED_PUBLISHERS_SQL}) {publisher_filter} OFFSET 0
             ) s
             CROSS JOIN LATERAL (
                 SELECT embedding FROM article_embeddings WHERE article_id=a.id OFFSET 0
@@ -5961,7 +6000,8 @@ def event_followups(conn, events: list[dict], params: dict, *, vector: str | Non
         ORDER BY representative_id, end_date, published_date, id
     ''', (params.get('date_from'), FOLLOWUP_WINDOW_DAYS, params.get('date_to'),
           json.dumps(requests, ensure_ascii=False), *((vector,) if vector else ()), sorted(occupied),
-          *context_values, *unique_values, FOLLOWUP_MIN_COS, *mismatch_values)).fetchall()
+          *context_values, *unique_values, *((publisher,) if publisher else ()),
+          FOLLOWUP_MIN_COS, *mismatch_values)).fetchall()
     assigned = {}
     terms = core_terms(params) if params.get('mode') != 'digest' else {}
     supporting = params.get('supporting_terms', [])
@@ -6614,14 +6654,14 @@ def next_week_schedule_absence(ask: str, params: dict) -> dict | None:
     if len(cues) != 1 or not NEXT_WEEK.fullmatch(cues[0]):
         return None
     today = search_date()
-    question = QUESTION_EXCLUDED_TOPIC.sub(' ', ask)
+    question, publisher = split_question_publisher(ask)
     if is_subjectless_future_question(question, today, analyze=False):
         raise SearchError(QUESTION_SUBJECT_MESSAGE)
     week_start = today + timedelta(days=7 - today.weekday())
     # 질문 내 미래 날짜는 발행일로 확정하지 않으므로 이 범위는 빈 결과 안내에만 사용한다.
     topic = ' '.join(without_question_dates(question).split()).strip(' ·,~-')
     scoped = {**params, 'q': topic[:200], 'mode': 'topic', 'date_from': week_start.isoformat(),
-              'date_to': (week_start + timedelta(days=6)).isoformat()}
+              'date_to': (week_start + timedelta(days=6)).isoformat(), 'publisher': params['publisher'] or publisher}
     try:
         with search_db_connection() as conn:
             conn.read_only = True
@@ -6660,7 +6700,7 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
             try:
                 conversion = convert_question(ask)
                 params.update(keywords=conversion["keywords"], q=conversion["q"],
-                              **{k: params.get(k) or conversion.get(k) for k in ('date_from', 'date_to')})
+                              **{k: params.get(k) or conversion.get(k) for k in ('date_from', 'date_to', 'publisher')})
                 params.pop("mode", None)
                 metadata["conversion"] = conversion
                 trend_latest = sort != 'similarity' and is_open_year_trend(ask)

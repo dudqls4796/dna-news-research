@@ -47,16 +47,23 @@ def test_meeting_dates_are_grounded_and_removed_from_topic(monkeypatch, ask, dat
     infer_context.assert_not_called()
 
 
-@pytest.mark.parametrize(('ask', 'publisher', 'topic'), [
-    ('스포츠조선 야구', '스포츠조선', '야구'),
-    ('스포츠 조선에서 야구', '스포츠조선', '야구'),
-    ('스포츠동아 디어워즈', '스포츠동아', '디어워즈'),
-    ('중앙일보 부동산', '중앙일보', '부동산'),
-    ('동아일보에서는 마라톤 대회', '동아일보', '마라톤 대회'),
-    ('테스트 미디어의 마라톤 대회', '테스트미디어', '마라톤 대회'),
+@pytest.mark.parametrize('publisher', engine.ALLOWED_PUBLISHERS)
+@pytest.mark.parametrize('particle', ['', '가', '의', '에서', '에서는'])
+def test_question_extracts_each_supported_publisher(publisher, particle):
+    assert engine.split_question_publisher(f'{publisher}{particle} 반도체') == ('반도체', publisher)
+
+
+@pytest.mark.parametrize(('ask', 'proposed', 'topic', 'publisher'), [
+    ('스포츠조선 야구', '스포츠조선', '야구', None),
+    ('스포츠 조선에서 야구', '스포츠조선', '야구', None),
+    ('스포츠동아 디어워즈', '스포츠동아', '디어워즈', None),
+    ('중앙일보 부동산', '동아일보', '부동산', '중앙일보'),
+    ('동아일보에서는 마라톤 대회', '한겨레', '마라톤 대회', '동아일보'),
+    ('한겨레 말고 반도체', '한겨레', '반도체', None),
+    ('한겨레와 조선일보 반도체', '한겨레', '반도체', None),
+    ('반도체', '한겨레', '반도체', None),
 ])
-def test_question_ignores_publisher_even_if_model_proposes_it(monkeypatch, ask, publisher, topic):
-    monkeypatch.setattr(engine, 'list_publishers', lambda: [{'publisher': '테스트 미디어'}])
+def test_question_uses_only_publisher_grounded_in_question(monkeypatch, ask, proposed, topic, publisher):
     monkeypatch.setattr(engine, '_ask_cache', OrderedDict())
     monkeypatch.setattr(engine, 'infer_person_context', lambda _: None)
     monkeypatch.setattr(engine, 'tavily_api_key', lambda: '')
@@ -64,15 +71,15 @@ def test_question_ignores_publisher_even_if_model_proposes_it(monkeypatch, ask, 
     postprocess = engine.postprocess_question
     lookup = Mock(return_value={keyword: 5})
     monkeypatch.setattr(engine, 'postprocess_question', lambda raw: postprocess(raw, lookup))
-    raw = {'keywords': [publisher] if keyword == '야구' else [publisher, keyword],
-           'required_terms': [publisher, keyword], 'supporting_terms': [publisher],
-           'subject_names': [publisher], 'q': ask, 'publisher': publisher}
+    raw = {'keywords': [proposed] if keyword == '야구' else [proposed, keyword],
+           'required_terms': [proposed, keyword], 'supporting_terms': [proposed],
+           'subject_names': [proposed], 'q': ask, 'publisher': proposed}
     chat = Mock(return_value=(raw, 1))
     monkeypatch.setattr(engine, 'chat_json', chat)
     result = engine.convert_question(ask, TODAY)
     assert chat.call_args.args[1]['question'] == topic
     lookup.assert_called_once_with([] if keyword == '야구' else topic.split())
-    assert (result['q'], result['keywords'], result['publisher']) == (topic, [keyword], None)
+    assert (result['q'], result['keywords'], result['publisher']) == (topic, [keyword], publisher)
     assert result['required_terms'] == [keyword] and result['supporting_terms'] == []
     assert result['term_source'] == 'model'
 
@@ -204,6 +211,55 @@ def convert_with_model(monkeypatch):
         return engine.convert_question(question, today)
 
     return convert
+
+
+@pytest.mark.parametrize(('report', 'subject'), [
+    ('동아일보가 보도한', '반도체'), ('조선일보에 보도된', '금리'), ('한겨레에서 다룬', '산불'),
+])
+def test_reporting_phrase_cannot_replace_question_subject(convert_with_model, report, subject):
+    verb = report.split()[-1]
+    result = convert_with_model(f'{report} {subject} 기사', keywords=[verb, '기사'],
+                                required_terms=[verb, '기사'], supporting_terms=[])
+    assert result['q'] == subject
+    assert result['keywords'] == result['required_terms'] == [subject]
+    assert result['supporting_terms'] == []
+
+
+@pytest.mark.parametrize('frequency_available', [True, False])
+def test_dated_noun_list_uses_common_context_as_support(monkeypatch, convert_with_model, frequency_available):
+    counts = {'본회의': 2_000, '국회': 35_000, '통과': 6_000, '법안': 13_000}
+    lookup = Mock(return_value=counts if frequency_available else {})
+    monkeypatch.setattr(engine, 'keyword_frequencies', lookup)
+    result = convert_with_model('지난주 국회 본회의 통과 법안', keywords=['국회', '본회의', '법안'],
+                                required_terms=list(counts), supporting_terms=[])
+    assert (result['date_from'], result['date_to']) == ('2026-11-16', '2026-11-22')
+    assert set(result['required_terms']) == (counts.keys() - {'국회'} if frequency_available else counts.keys())
+    assert result['supporting_terms'] == (['국회'] if frequency_available else [])
+    lookup.assert_called_with(list(counts), timeout_ms=250)
+
+
+@pytest.mark.parametrize('override', ['', '한겨레'])
+def test_search_api_passes_publisher_to_read_only_search(monkeypatch, override):
+    db_search = Mock(return_value={'events': [], 'timings': {}})
+    conn = Mock(transaction=nullcontext)
+    conn.execute.return_value.fetchone.return_value = {'transaction_read_only': 'on'}
+    monkeypatch.setattr(engine, 'search_db_connection', lambda: nullcontext(conn))
+    monkeypatch.setattr(engine, 'article_data_snapshot', lambda _: None)
+    monkeypatch.setattr(engine, 'stable_article_data_snapshot', lambda *_: (None, None))
+    monkeypatch.setattr(engine, 'with_article_duplicates', lambda _, params, **kwargs: params)
+    monkeypatch.setattr(engine, 'query_embedding', lambda _: '[1]')
+    monkeypatch.setattr(engine, 'chat_json', lambda *_: ({'q': '반도체', 'keywords': ['반도체']}, 1))
+    monkeypatch.setattr(engine, '_ask_cache', OrderedDict())
+    monkeypatch.setattr(engine, 'search_snapshot_results', db_search)
+
+    result, status = app.handle_query(urlencode({'ask': '동아일보가 보도한 반도체 기사', 'publisher': override,
+                                                'followups': '1', 'stats': '0'}), as_json=True)
+
+    publisher = override or '동아일보'
+    assert status == 200 and result['read_only']
+    assert result['params']['publisher'] == db_search.call_args.args[1]['publisher'] == publisher
+    assert result['conversion']['publisher'] == '동아일보'
+    assert db_search.call_args.kwargs['include_followups']
 
 
 @pytest.mark.parametrize(('question', 'model_terms', 'required', 'supporting', 'topic'), [
@@ -510,7 +566,8 @@ def test_four_day_workweek_recovers_one_required_term_and_spacing_alias(convert_
     result = convert_with_model(f'조선일보 {topic}', q=model_topic, keywords=['주'], required_terms=['주'],
                                 supporting_terms=[], date_from='2026-11-04', date_to='2026-11-04')
     assert (result['q'], result['keywords'], result['required_terms']) == (topic, ['주4일제'], ['주4일제'])
-    assert result['publisher'] is result['date_from'] is result['date_to'] is None
+    assert result['publisher'] == '조선일보'
+    assert result['date_from'] is result['date_to'] is None
     terms = engine.core_terms(result)
     for title in ('주4일제 도입 논의', '주 4일제 추진', '기업들 주 4일제에 관심'):
         assert re.search(terms['주4일제'][0], title)
@@ -665,7 +722,7 @@ def test_company_and_group_in_relationship_query_stay_required(convert_with_mode
 def test_ai_education_restores_both_required_keywords_and_core_checks(convert_with_model, keywords):
     result = convert_with_model('중앙일보 AI 교육', keywords=keywords, required_terms=['교육'],
                                 supporting_terms=['AI'], person_names=['AI'])
-    assert result['q'] == 'AI 교육' and result['publisher'] is None
+    assert result['q'] == 'AI 교육' and result['publisher'] == '중앙일보'
     assert set(result['keywords']) == set(result['required_terms']) == {'AI', '교육'}
     assert result['supporting_terms'] == result['person_names'] == []
     params = engine.validate_params({'keywords': result['keywords'], 'q': result['q']})

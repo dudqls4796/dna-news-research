@@ -464,8 +464,10 @@ def test_question_filters_cache_uses_search_date_and_model(monkeypatch):
             engine, 'postprocess_question', side_effect=lambda r: original(r, lambda _: {'반도체': 10})), patch.dict(
             engine._ask_cache, clear=True):
         result = engine.convert_question('지난달 동아일보에서 나온 반도체 수출 기사', date(2026, 11, 18))
-        assert (result['date_from'], result['date_to'], result['publisher']) == ('2026-10-01', '2026-10-31', None)
+        assert (result['date_from'], result['date_to'], result['publisher']) == ('2026-10-01', '2026-10-31', '동아일보')
         assert engine.convert_question('지난달 동아일보에서 나온 반도체 수출 기사', date(2026, 11, 18))['cached']
+        other = engine.convert_question('지난달 조선일보에서 나온 반도체 수출 기사', date(2026, 11, 18))
+        assert other['cached'] and other['publisher'] == '조선일보'
         assert engine.convert_question('지난달 동아일보에서 나온 반도체 수출 기사', date(2026, 12, 1))['date_from'] == '2026-11-01'
         assert chat.call_count == 2
         assert chat.call_args.args == (
@@ -505,7 +507,7 @@ def test_conversion_restores_missing_terms_after_removing_filters():
     with patch.object(engine, 'chat_json', return_value=(raw, 1.0)), patch.dict(engine._ask_cache, clear=True):
         result = engine.convert_question('지난주 동아일보에서 월드컵 한국 경기 일정 알려줘', date(2026, 11, 19))
     assert set(result['q'].split()) == {'월드컵', '한국', '경기', '일정'}
-    assert (result['date_from'], result['date_to'], result['publisher']) == ('2026-11-09', '2026-11-15', None)
+    assert (result['date_from'], result['date_to'], result['publisher']) == ('2026-11-09', '2026-11-15', '동아일보')
     raw = {'keywords': [], 'q': '국대 축구'}
     with patch.object(engine, 'chat_json', return_value=(raw, 1.0)), patch.dict(engine._ask_cache, clear=True):
         result = engine.convert_question('지난주 국대 축구 불화설', date(2026, 11, 19))

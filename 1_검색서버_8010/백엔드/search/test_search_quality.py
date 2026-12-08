@@ -605,7 +605,7 @@ def test_missing_mixed_script_company_is_restored_as_one_word(monkeypatch):
     monkeypatch.setattr(engine, 'chat_json', lambda *_: (raw, 1.0))
     monkeypatch.setattr(engine, 'tavily_api_key', lambda: '')
     conversion = engine.convert_question('지난달 동아일보 SK하이닉스 실적', date(2026, 11, 20))
-    assert conversion['q'] == '실적 SK하이닉스' and conversion['publisher'] is None
+    assert conversion['q'] == '실적 SK하이닉스' and conversion['publisher'] == '동아일보'
 
 
 @pytest.mark.parametrize('question', ['삼성 주가', '삼성의 주가'])
@@ -791,7 +791,8 @@ def test_followup_lookup_batches_representatives_and_keeps_distinct_end_dates():
     assert context_values[0] == ['경제'] and sql.count(condition) == 1
     assert first_day is last_day is None and window == 60
     assert occupied == [1, 2]
-    assert criteria == [*context_values, .85]
+    assert criteria == [*context_values, '동아일보', .85]
+    assert 'AND s.publisher=%s' in sql
     assert sql.count('%s') == 5 + len(criteria)
     assert 'published_date > w.start_after' in sql and 'published_date <= w.last_date' in sql
     assert 'AS evidence_keywords FROM followups later' in sql
