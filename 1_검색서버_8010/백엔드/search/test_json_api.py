@@ -920,6 +920,54 @@ def test_subjectless_question_reports_input_error(client, monkeypatch):
     assert '관심 주제를 적어' in response.json()['error']
 
 
+@pytest.mark.parametrize(('ask', 'period', 'category'), [
+    ('지난달 가장 큰 뉴스', ('2026-11-01', '2026-11-30'), ''),
+    ('이번 주 굵직한 경제 뉴스', ('2026-12-07', '2026-12-08'), '경제'),
+    ('작년 이맘때 무슨 일', ('2025-12-01', '2025-12-31'), ''),
+    ('재작년 이맘 때 어떤 일이 있었나요?', ('2024-12-01', '2024-12-31'), ''),
+    ('오늘 주요 뉴스', ('2026-12-08', '2026-12-08'), ''),
+])
+def test_period_overview_uses_existing_digest_without_model(
+        client, monkeypatch, readonly_search_connection, ask, period, category):
+    monkeypatch.setattr(engine, 'search_date', lambda: date(2026, 12, 8))
+    monkeypatch.setattr(engine, 'chat_json', Mock(side_effect=AssertionError('해석 모델 호출')))
+    monkeypatch.setattr(engine, 'query_embedding', Mock(side_effect=AssertionError('임베딩 모델 호출')))
+
+    def snapshot(conn, params, vector, **options):
+        assert conn is readonly_search_connection
+        assert vector is None and options['stats_mode'] == 'deferred'
+        assert params['mode'] == 'digest'
+        assert engine.news_digest_category(params['q']) == category
+        return engine.empty_search_result('기간 내 주요 사건')
+
+    monkeypatch.setattr(engine, 'search_snapshot_results', snapshot)
+    response = client.get('/api/search', params={'ask': ask, 'followups': 1, 'stats': 0})
+    assert response.status_code == 200
+    data = response.json()
+    params = data['params']
+    assert (params['date_from'], params['date_to']) == period
+    assert params['keywords'] == data['term_partition']['required_terms'] == []
+
+
+@pytest.mark.parametrize('extra', [{}, {'q': '수출 동향'}, {'date_from': '2026-10-01'}])
+def test_missing_explicit_keyword_returns_notice_without_related_search(
+        client, monkeypatch, readonly_search_connection, extra):
+    monkeypatch.setattr(engine, 'missing_article_coverage', lambda *_: None)
+    monkeypatch.setattr(engine, 'find_core_articles', lambda *_: {})
+    monkeypatch.setattr(engine, 'keyword_candidate_ids', lambda *_: [])
+    monkeypatch.setattr(engine, 'related_article_ids', Mock(side_effect=AssertionError('연관 조회 호출')))
+    monkeypatch.setattr(engine, 'query_embedding', lambda _: '[1]')
+
+    response = client.get('/api/search', params={'kw': '미등록표기xyz', 'followups': 1, 'stats': 0, **extra})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data['events'] == data['related_events'] == []
+    assert '미등록표기xyz' in data['data_absence_message']
+    assert 'incomplete' not in data and 'stats' not in data
+    engine.related_article_ids.assert_not_called()
+
+
 def test_multi_term_search_prefilters_related_title_regexes(
         client, monkeypatch, readonly_search_connection):
     connection = readonly_search_connection

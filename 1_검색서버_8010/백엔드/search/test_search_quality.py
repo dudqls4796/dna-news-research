@@ -39,6 +39,42 @@ def test_standalone_publication_year(ask, expected):
     assert engine.explicit_question_period(ask, date(2026, 12, 8)) == expected
 
 
+@pytest.mark.parametrize('topic', ['가장 큰 산불 뉴스', '주요 부동산 대책', '경제와 정치 주요 뉴스'])
+def test_period_overview_keeps_specific_topics(topic):
+    assert engine.news_digest_category(topic) is None
+
+
+@pytest.mark.parametrize(('source', 'required'), [
+    ('삼성 vs SK하이닉스 HBM 경쟁', ['삼성', 'SK하이닉스', 'HBM']),
+    ('삼성 대 SK 하이닉스 HBM 대결', ['삼성', 'SK하이닉스', 'HBM']),
+    ('아이폰 갤럭시 배터리 수명 비교해 줘', ['아이폰', '갤럭시', '배터리']),
+])
+def test_comparisons_keep_two_subjects_and_one_scope(source, required):
+    params = {'q': source, 'keywords': ['삼성'] if '삼성' in source else ['아이폰']}
+    raw = {'required_terms': ['경쟁', '비교'], 'supporting_terms': []}
+    partition = engine.question_term_partition(raw, params, source)
+    assert partition['required_terms'] == required
+    final = {**params, **partition}
+    assert list(engine.core_terms(final)) == required
+
+
+def test_topic_summary_preserves_domain_after_name_and_affiliation():
+    source = '박민수 위원회 전력 수요 대책 정리'
+    params = {'q': source, 'keywords': ['박민수', '위원회']}
+    raw = {'required_terms': ['박민수', '위원회'], 'supporting_terms': ['대책']}
+    partition = engine.question_term_partition(raw, params, source)
+    assert '전력' in partition['required_terms']
+    assert '대책' in partition['supporting_terms']
+
+
+def test_event_end_title_prioritizes_the_event_actor():
+    topic = '화물기사 파업 언제 끝나'
+    pattern = engine.event_actor_title_pattern({'q': topic, 'required_terms': ['화물기사', '파업']})
+    assert pattern
+    assert re.search(pattern, '화물기사들 17일부터 파업')
+    assert not re.search(pattern, '노조 무기한 파업 “화물기사 처우 개선해야”')
+
+
 @pytest.mark.parametrize('question', ['그 사건 어떻게 됐어', '요즘 뭐가 이슈야?', '그것은 어떤 내용이야?'])
 def test_question_without_a_subject_requests_a_topic_before_model_call(monkeypatch, question):
     monkeypatch.setattr(engine, 'list_publishers', lambda: [])
@@ -1330,3 +1366,23 @@ def test_timeline_keeps_each_event_inside_its_month_including_months_without_sum
     single_month = app.render_timeline(dict(timeline, items=items[:2]), ['국가대표'])
     assert single_month.count('<details class="flow-month-details">') == 1
     assert single_month.count('class="timeline-event"') == 2
+
+
+def test_long_question_keeps_model_subjects_instead_of_every_word():
+    source = '요즘 반도체 주가가 많이 오르던데 삼성전자랑 SK하이닉스 중에 어디가 실적이 더 좋았는지 알려줘'
+    raw = {'keywords': ['삼성전자', 'SK하이닉스', '실적'], 'required_terms': ['삼성전자', 'SK하이닉스', '실적'],
+           'supporting_terms': ['반도체', '주가'], 'person_names': [], 'q': '삼성전자 SK하이닉스 실적 비교'}
+    params = engine.validate_params({'q': raw['q'], 'keywords': raw['keywords']})
+    result = engine.question_term_partition(raw, params, source)
+    assert {'삼성전자', 'SK하이닉스', '실적'} <= set(result['required_terms'])
+    assert not {'많이', '오르던데', '중에', '어디가', '좋았는지'} & set(result['required_terms'])
+
+
+def test_foreign_question_uses_translated_model_terms():
+    source = "What happened with the Korean president's visit to the US?"
+    raw = {'keywords': ['대통령', '미국', '방문'], 'required_terms': ['한국', '대통령', '미국', '방문'],
+           'supporting_terms': [], 'person_names': [], 'q': '한국 대통령 미국 방문'}
+    params = engine.validate_params({'q': raw['q'], 'keywords': raw['keywords']})
+    result = engine.question_term_partition(raw, params, source)
+    assert result['required_terms'] == ['한국', '대통령', '미국']
+    assert not {'What', 'happened', 'the'} & set(result['required_terms'])
