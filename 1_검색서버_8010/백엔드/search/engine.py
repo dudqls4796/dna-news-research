@@ -251,7 +251,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.330'
+QUERY_REVISION = 'v0.2.332'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -940,6 +940,39 @@ def major_publishers(publishers: list[dict]) -> list[str]:
             major.remove('동아일보')
         major.insert(0, '동아일보')
     return major
+
+
+SPARSE_REQUIRED_MIN = 5
+
+
+@lru_cache(maxsize=512)
+def keyword_cooccurrence(words: tuple[str, ...], *, limit: int = SPARSE_REQUIRED_MIN) -> int:
+    """기사 키워드에 모든 낱말이 함께 있는 기사 수를 limit까지 센다."""
+    with psycopg.connect(**connection_options(Path(os.environ.get("BIGKINDS_ENV_FILE", str(DEFAULT_ENV)))),
+                          autocommit=True, connect_timeout=10,
+                          options="-c default_transaction_read_only=on -c statement_timeout=800") as conn:
+        return conn.execute("""
+            SELECT count(*) FROM (SELECT article_id FROM article_keywords WHERE keyword = ANY(%s)
+                                  GROUP BY article_id HAVING count(DISTINCT keyword) = %s LIMIT %s) AS hits
+        """, (list(words), len(words), limit)).fetchone()[0]
+
+
+def sparse_required_demotions(required: list[str], anchors: set[str]) -> set[str]:
+    demoted: set[str] = set()
+    try:
+        while len(required) - len(demoted) > 3:
+            kept = tuple(word for word in required if word not in demoted)
+            if keyword_cooccurrence(kept) >= SPARSE_REQUIRED_MIN:
+                break
+            options = [word for word in kept if word not in anchors]
+            if not options:
+                break
+            demoted.add(max(options, key=lambda word: (
+                keyword_cooccurrence(tuple(other for other in kept if other != word)), options.index(word))))
+    # ponytail: 순위 보조 판단이라 DB·시간초과·테스트 대역 오류는 모두 기존 필수어 유지로 처리한다.
+    except Exception:
+        return set()
+    return demoted
 
 
 def keyword_frequencies(keywords: list[str], *, limit: int = 50001, timeout_ms: int = 10000) -> dict[str, int]:
@@ -1970,20 +2003,30 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         # 긴 서술형 질문에서 모델이 보조어로 분류한 관점어는 필수어 한도를 넘길 때 보조어로 돌린다.
         supporting.extend(word for word in required if word in model_support)
         required = kept
-    if (len(required) > 3 and (params.get('date_from') or params.get('date_to')) and not comparison
-            and set(required) == set(TOPIC_WORD.findall(normalized_source))):
-        # 기간이 지정된 명사 나열은 좁은 기간 안에서 넓은 문맥까지 모두 일치할 필요가 없다.
-        # 등록 대상과 인명은 보호하고, 빈도가 높은 문맥어를 순위 계산에 남긴다.
-        anchors = {*query_entities(source), *people}
-        optional = [word for word in required if word not in anchors]
-        try:
-            counts = keyword_frequencies(optional, timeout_ms=250)
-        except (LoadError, psycopg.Error, OSError):
-            counts = {}
-        optional = sorted((word for word in optional if counts.get(word)), key=counts.__getitem__, reverse=True)
-        demoted = set(optional[:len(required) - 3])
-        supporting.extend(word for word in required if word in demoted)
-        required = [word for word in required if word not in demoted]
+    if len(required) > 3 and not comparison:
+        # 등록 대상·인명·지명이 아닌 고유명사, 모델이 정식 표기로 바꾼 대상은 주제를 고정하므로 보호한다.
+        # 지명은 넓은 문맥이라 고정 대상에서 뺀다('중구에서 지원 사업 추진'은 모든 낱말이 필요하다).
+        anchors = {*query_entities(source), *people, *(word for word in required if word not in source),
+                   *(word for _, word, named in source_nouns if named and word not in QUESTION_PLACES
+                     and (word in NON_PLACE_WORDS or not LOCAL_PLACE_WORD.fullmatch(word)))}
+        if params.get('date_from') or params.get('date_to'):
+            if set(required) == set(TOPIC_WORD.findall(normalized_source)):
+                # 기간이 지정된 명사 나열은 좁은 기간 안에서 넓은 문맥까지 모두 일치할 필요가 없다.
+                optional = [word for word in required if word not in anchors]
+                try:
+                    counts = keyword_frequencies(optional, timeout_ms=250)
+                except (LoadError, psycopg.Error, OSError):
+                    counts = {}
+                optional = sorted((word for word in optional if counts.get(word)), key=counts.__getitem__,
+                                  reverse=True)
+                demoted = set(optional[:len(required) - 3])
+                supporting.extend(word for word in required if word in demoted)
+                required = [word for word in required if word not in demoted]
+        else:
+            # 기간 없는 긴 질문은 기사 키워드에 함께 나오는 기사가 드물 때만, 빼면 가장 많이 겹치는 문맥어부터 줄인다.
+            demoted = sparse_required_demotions(required, anchors)
+            supporting.extend(word for word in required if word in demoted)
+            required = [word for word in required if word not in demoted]
     required_keys = {word.casefold() for word in required}
     required_keys.update(part.casefold() for word in required for alias in QUERY_COMPOUND_ALIASES.get(word, ())
                          for part in alias.split())
