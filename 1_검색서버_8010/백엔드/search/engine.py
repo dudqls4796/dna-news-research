@@ -104,7 +104,8 @@ PERSON_BRANCH_CONTEXTS = ('야구선수', '기업인')
 PERSON_BRANCH_MIN_EVENTS = 2
 MAJOR_CATEGORIES = ('경제', '정치', '사회', '지역', '국제', '문화', 'IT·과학', '스포츠',
                     '미분류', '생활')
-MAJOR_CATEGORY_ALIASES = {'IT_과학': 'IT·과학', '세계': '국제', '생활·문화': '문화', '사건사고': '사회'}
+MAJOR_CATEGORY_ALIASES = {'IT_과학': 'IT·과학', 'IT': 'IT·과학', '과학': 'IT·과학', '세계': '국제', '생활·문화': '문화',
+                          '사건사고': '사회'}
 BUSINESS_CONTEXT_WORDS = {'기업인', '경영인', 'ceo'}
 POLITICAL_CONTEXT_WORDS = {'정치인', '의원', '국회의원'}
 PERSON_CONTEXT_WORDS = BUSINESS_CONTEXT_WORDS | POLITICAL_CONTEXT_WORDS | {
@@ -637,8 +638,10 @@ def fixed_person_name(topic: str) -> str | None:
     if (person := PERSON_ROLE_QUERY.fullmatch(topic)) and not lexical_role_terms(topic):
         left, right = person.groups()
         for context, name in ((left, right), (right, left)):
+            # 두 글자 일반명사('배우 사망'의 '사망')는 인명이 아니다. 두 글자 이름은 고유명사로 분석될 때만 받는다.
             if (context.casefold() in PERSON_CONTEXT_WORDS and re.fullmatch(r'[가-힣]{2,4}', name)
-                    and not is_non_person_entity(name)):
+                    and not is_non_person_entity(name)
+                    and (len(name) > 2 or [token.tag for token in question_tokens(name)] == ['NNP'])):
                 return name
     return None
 
@@ -973,8 +976,20 @@ def sparse_required_demotions(required: list[str], anchors: set[str], *, floor: 
             options = [word for word in kept if word not in anchors]
             if not options:
                 break
-            demoted.add(max(options, key=lambda word: (
-                keyword_cooccurrence(tuple(other for other in kept if other != word), limit=50), options.index(word))))
+            overlap = {word: keyword_cooccurrence(tuple(other for other in kept if other != word),
+                                                  limit=500 if len(kept) == 3 else 50)
+                       for word in options}
+            # 남는 낱말 중 가장 드문 낱말의 기사에서 함께 나온 비율이 높은 조합을 남긴다.
+            # 겹친 수만 보면 흔한 일반어 짝('AI 철회')이 구체적인 주제어 짝('AI 디지털교과서')을 이긴다.
+            try:
+                counts = keyword_frequencies(list(kept), timeout_ms=500)
+            except Exception:
+                counts = {}
+
+            def cohesion(word):
+                rest = [counts.get(other, 0) for other in kept if other != word]
+                return overlap[word] / min(rest) if len(kept) == 3 and counts and min(rest) else overlap[word]
+            demoted.add(max(options, key=lambda word: (cohesion(word), options.index(word))))
     # ponytail: 순위 보조 판단이라 DB·시간초과·테스트 대역 오류는 모두 기존 필수어 유지로 처리한다.
     except Exception:
         return set()
@@ -1965,6 +1980,9 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
     # 이름 없이 '국회의원 정원'처럼 묻는 정치 직군은 수식어가 아니라 주제 자체라 필수어로 둔다.
     role_words = PERSON_CONTEXT_WORDS if people else PERSON_CONTEXT_WORDS - POLITICAL_CONTEXT_WORDS
     roles = [word for word in required if not web_word_forms(word).isdisjoint(role_words)]
+    if not people and len(required) - len(roles) <= 1:
+        # '배우 사망'처럼 이름 없이 직군과 사건만 물으면 직군이 대상이다.
+        roles = []
     if roles:
         if all(word in roles for word in required):
             required.extend(word for word in required_keyword_terms(legacy, context) if word not in roles)

@@ -1625,3 +1625,16 @@ def test_last_season_is_latest_finished_season(question, period):
 
 def test_political_role_without_name_stays_required():
     assert '국회의원' not in engine.PERSON_CONTEXT_WORDS - engine.POLITICAL_CONTEXT_WORDS
+
+
+def test_two_char_common_noun_after_role_is_not_person():
+    assert engine.fixed_person_name('배우 사망') is None
+    assert engine.news_digest_category('주요 IT 뉴스') == 'IT·과학'
+
+
+def test_sparse_demotion_prefers_generic_word(monkeypatch):
+    overlap = {('AI', '디지털교과서'): 40, ('AI', '철회'): 127}
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: overlap.get(words, 0))
+    monkeypatch.setattr(engine, 'keyword_frequencies',
+                        lambda words, timeout_ms=0: {'AI': 50001, '디지털교과서': 49, '철회': 5441})
+    assert engine.sparse_required_demotions(['AI', '디지털교과서', '철회'], {'AI'}, floor=2, minimum=1) == {'철회'}
