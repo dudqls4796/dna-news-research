@@ -1594,11 +1594,13 @@ def test_undated_most_reported_category_is_recent_digest(monkeypatch):
     ('올 가을 독감 유행', ('2026-09-01', '2026-11-30')),
     ('작년 여름 폭염 피해', ('2025-06-01', '2025-08-31')),
     ('2025년 겨울 한파', ('2025-12-01', '2026-02-28')),
+    ('올 겨울 난방비 인상', None),
 ])
 def test_relative_year_season_is_three_month_period(question, period):
     assert engine.explicit_question_period(question, date(2026, 12, 9)) == period
 
 
-def test_dated_digest_is_not_replaced_by_recent_period():
-    source = '지난 3월 주요 경제 뉴스'
-    assert engine.QUESTION_DATE_CUE.search(source)
+def test_recent_digest_accepts_recent_cue(monkeypatch):
+    monkeypatch.setattr(engine, 'chat_json', Mock(side_effect=AssertionError('요약 요청은 모델 없이 처리')))
+    result = engine.convert_question('요즘 가장 화제가 된 뉴스', date(2026, 12, 9))
+    assert (result['keywords'], result['date_from']) == ([], '2026-11-10')

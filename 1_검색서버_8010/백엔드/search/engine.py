@@ -1235,7 +1235,8 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
         year = int(match[1]) if match[1] else today.year - {'작년': 1, '지난해': 1, '재작년': 2}.get(match[2], 0)
         first_month = {'봄': 3, '여름': 6, '가을': 9, '겨울': 12}[match[3]]
         end_year, end_month = year + (first_month == 12), (first_month + 1) % 12 + 1
-        if 1 <= year and end_year <= date.max.year:
+        # 아직 끝나지 않은 계절은 앞서 나온 전망 기사가 많아 기간을 걸지 않는다.
+        if 1 <= year and end_year <= date.max.year and date(end_year, end_month, 1) <= today:
             start = date(year, first_month, 1)
             end = date(end_year, end_month, monthrange(end_year, end_month)[1])
     elif match := CALENDAR_YEAR.search(ask):
@@ -2193,7 +2194,8 @@ def convert_question_topic(ask: str, today: date) -> dict:
                                     and not re.search(r'(?<!\w)하락', ask)) else ()
     period = explicit_question_period(ask, today)
     # 기간 없이 '주요 정치 뉴스'처럼 묻는 요약 요청은 최근 30일을 기간으로 본다.
-    recent = (not period and not QUESTION_DATE_CUE.search(ask) and re.search(r'(?<!\w)주요(?!\w)', source)
+    recent = (not period and all(re.match(r'요즘|최근', cue[0]) for cue in QUESTION_DATE_CUE.finditer(ask))
+              and re.search(r'(?<!\w)주요(?!\w)', source)
               and news_digest_category(source) is not None)
     if recent:
         period = ((today - timedelta(days=29)).isoformat(), today.isoformat())
