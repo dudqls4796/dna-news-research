@@ -468,7 +468,7 @@ SAME_PERIOD_YEAR = re.compile(
     rf'(?<!\w)(작년|지난해|재작년|올해|금년|\d{{4}}\s*년)\s*이맘\s*때{DATE_PARTICLE}'
 )
 CALENDAR_YEAR_MONTH = re.compile(rf'(?<!\w)(\d{{4}})\s*년\s*(\d{{1,2}})\s*월{CALENDAR_PERIOD_END}')
-CALENDAR_YEAR_SEASON = re.compile(rf'(?<!\d)(\d{{4}})\s*년\s*(봄|여름|가을|겨울)(?:철)?{DATE_PARTICLE}')
+CALENDAR_YEAR_SEASON = re.compile(rf'(?<![\w\d])(?:(\d{{4}})\s*년|(올해|올|금년|작년|지난해|재작년))\s*(봄|여름|가을|겨울)(?:철)?{DATE_PARTICLE}')
 CALENDAR_SUBPERIOD = re.compile(
     rf'(?<!\w)(?:(올해|금년|작년|재작년|지난해|내년|후년|\d{{4}}\s*년)\s*)?'
     rf'(상반기|하반기|[1-4]\s*분기){DATE_PARTICLE}')
@@ -1230,6 +1230,14 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
             start = end = date(year, month, int(day_word))
         except ValueError:
             return None
+    elif match := CALENDAR_YEAR_SEASON.search(ask):
+        # '2025년 여름', '작년 여름', '올 가을'은 그 해의 계절 세 달로 본다.
+        year = int(match[1]) if match[1] else today.year - {'작년': 1, '지난해': 1, '재작년': 2}.get(match[2], 0)
+        first_month = {'봄': 3, '여름': 6, '가을': 9, '겨울': 12}[match[3]]
+        end_year, end_month = year + (first_month == 12), (first_month + 1) % 12 + 1
+        if 1 <= year and end_year <= date.max.year:
+            start = date(year, first_month, 1)
+            end = date(end_year, end_month, monthrange(end_year, end_month)[1])
     elif match := CALENDAR_YEAR.search(ask):
         if re.match(r'\s*\d{1,2}\s*(?:월|일)(?![가-힣])', ask[match.end():]):
             return None
@@ -1256,13 +1264,6 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
                 end = start.replace(day=monthrange(year, month)[1])
             except ValueError:
                 pass
-    elif match := CALENDAR_YEAR_SEASON.search(ask):
-        year = int(match[1])
-        first_month = {'봄': 3, '여름': 6, '가을': 9, '겨울': 12}[match[2]]
-        end_year, end_month = year + (first_month == 12), (first_month + 1) % 12 + 1
-        if 1 <= year and end_year <= date.max.year:
-            start = date(year, first_month, 1)
-            end = date(end_year, end_month, monthrange(end_year, end_month)[1])
     else:
         cues = [match[0] for match in QUESTION_DATE_CUE.finditer(ask)
                 if not UNSCOPED_QUESTION_DATE.fullmatch(match[0])]
@@ -2190,9 +2191,17 @@ def convert_question_topic(ask: str, today: date) -> dict:
     # 의역은 주제 임베딩과 순위에만 사용한다. 원문에 같은 표현이 있으면 기존 필수어 판정을 유지한다.
     inferred_support = ('하락',) if ('하락' in TOPIC_WORD.findall(source)
                                     and not re.search(r'(?<!\w)하락', ask)) else ()
-    if (period := explicit_question_period(ask, today)) and period[0] <= today.isoformat():
+    period = explicit_question_period(ask, today)
+    # 기간 없이 '주요 정치 뉴스'처럼 묻는 요약 요청은 최근 30일을 기간으로 본다.
+    recent = (not period and not QUESTION_DATE_CUE.search(ask) and re.search(r'(?<!\w)주요(?!\w)', source)
+              and news_digest_category(source) is not None)
+    if recent:
+        period = ((today - timedelta(days=29)).isoformat(), today.isoformat())
+    if period and period[0] <= today.isoformat():
         if news_digest_category(source) is not None:
             digest = ground_question_filters({"keywords": [], "q": source[:200] or '뉴스', "removed_keywords": []}, ask, today)
+            if recent:
+                digest.update(date_from=period[0], date_to=period[1])
             return {**digest, "llm_ms": 0, "cached": False,
                     "web_query": None, "web_reason": "기간과 뉴스 분류 확인",
                     "required_terms": [], "supporting_terms": [], "person_names": [], "term_source": "legacy"}
