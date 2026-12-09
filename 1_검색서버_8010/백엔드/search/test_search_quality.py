@@ -1666,3 +1666,11 @@ def test_oil_price_cue_skips_reason_word():
     assert not re.search(pattern, '다시 그림을 그릴 이유가 됐죠') and not re.search(pattern, '마음의 여유가 없다')
     assert not re.search(pattern, '이태원 유가족 기자회견') and not re.search(pattern, '유가증권시장 상장')
     assert re.search(pattern, '국제유가 급등') and re.search(pattern, '고유가 시대')
+
+
+def test_cue_patterns_skip_unrelated_compounds():
+    cues = engine.CORE_CUES
+    for word, title in (('코스', '증시 롤러코스터'), ('코스', '홀로코스트 추모'), ('코스', '코스닥 급등'),
+                        ('이적', '일반이적 혐의'), ('유가', '정보 공유가 늘었다')):
+        assert not re.search(cues[word], title), (word, title)
+    assert re.search(cues['코스'], '가을 산책 코스') and re.search(cues['이적'], '손흥민 이적')
