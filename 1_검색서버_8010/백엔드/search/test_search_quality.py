@@ -1702,3 +1702,11 @@ def test_low_cost_carrier_and_fruit_price_aliases():
     assert 'LCC' in engine.CORE_KEYWORD_ALIASES['저가항공']
     assert engine.QUERY_COMPOUND_ALIASES['저가항공'][0] == '저가 항공'
     assert '사과 값' in engine.QUERY_COMPOUND_ALIASES['사과값']
+
+
+def test_railway_is_not_season_word():
+    assert engine.web_word_forms('철도') == {'철도'}
+    assert engine.without_query_context('철도') == '철도'
+    assert engine.without_query_context('여름 철') == '여름'
+    assert engine.QUERY_COMPOUND_ALIASES['전기차'] == ('전기 차',)
+    assert '주 52시간' in engine.QUERY_COMPOUND_ALIASES['주52시간']

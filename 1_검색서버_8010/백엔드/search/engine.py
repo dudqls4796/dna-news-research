@@ -371,7 +371,7 @@ QUERY_VERB_ENDING = re.compile(r'([가-힣]{2,}?)(?:하(?:려면|는|기|기로|
 FOUR_DAY_WORKWEEK = re.compile(rf'(?<!\w)주\s*4일제(?:{ALIAS_PARTICLE})?(?!\w)')
 QUERY_ACTION_FILLER = re.compile(rf'(?<!\w)(?:끝나고|할\s*일)(?:{ALIAS_PARTICLE})?(?!\w)')
 PROCEDURAL_WORDS = {'진행', '어떻게'}
-QUERY_CONTEXT_FILLER = re.compile(rf'(?<!\w)(?:시즌|철|기간|끝나고|할\s*일)(?:{ALIAS_PARTICLE})?(?!\w)')
+QUERY_CONTEXT_FILLER = re.compile(rf'(?<!\w)(?:(?:시즌|기간|끝나고|할\s*일)(?:{ALIAS_PARTICLE})?|철(?:은|는|이|에|의)?)(?!\w)')
 QUESTION_META_TERMS = frozenset({'트렌드', '동향', '현황', '근황', '이슈', '소식', '정리', '추세', '추이', '이유'})
 # ‘축구 빼고 야구’처럼 제외를 요청한 대상은 검색어에서 뺀다.
 QUESTION_EXCLUDED_TOPIC = re.compile(r'(?<!\w)[\w·]+?(?:은|는|을|를|이랑|랑)?\s*(?:빼고|말고|제외하고)(?!\w)')
@@ -1026,7 +1026,8 @@ def web_word_forms(word: str) -> set[str]:
     forms = {word, word.casefold(), word.upper()}
     forms.add(query_verb_stem(word))
     stem = QUERY_PARTICLE_SUFFIX.fullmatch(word)
-    if stem and is_query_particle(*stem.groups()):
+    # '철도'·'포도'의 '도'를 조사로 떼면 '철'·'포'가 된다. 한 글자 어간에서는 '도'를 떼지 않는다.
+    if stem and (len(stem[1]) >= 2 or stem[2] != '도') and is_query_particle(*stem.groups()):
         forms.update((stem[1], stem[1].casefold(), stem[1].upper()))
     return forms
 
@@ -1974,7 +1975,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
     seasons = {word for word in SEASON_CONTEXT_WORDS if in_question(word)}
     if seasons and any(web_word_forms(word).isdisjoint(seasons) for word in core_terms(legacy)):
         generic.update(seasons)
-    modifiers = [word for word in sorted(generic) if in_question(word)]
+    modifiers = [word for word in sorted(generic) if in_question(word, ALIAS_PARTICLE if len(word) >= 2 else '')]
     # '기관 분야'나 '인물 직함'으로 붙어 들어온 필수어에서도 대상은 보존한다.
     modifier_keys = {word.casefold() for word in (*modifiers, *context)}
     required = [' '.join(part for part in word.split() if web_word_forms(part).isdisjoint(modifier_keys))
@@ -4842,6 +4843,7 @@ CORE_KEYWORD_ALIASES = {
     '국민의힘': ('국힘',), '국힘': ('국민의힘',), '전당대회': ('전당 대회', '당권 경쟁'),
     '꽃값': ('꽃 값', '꽃가격', '꽃 가격'),
     '사과값': ('사과 값', '사과가격', '사과 가격'),
+    '기름값': ('기름 값',), '전기차': ('전기 차',), '주52시간': ('주 52시간', '주52시간제', '주 52시간제'),
     '저가항공': ('저가 항공', 'LCC', '저비용항공사', '저비용 항공사', '저비용항공'),
     '카카오': ENTITY_ALIASES['카카오톡'], '카카오톡': ('카카오',),
     '배달앱': ('배달 앱', '배달'), '사건사고': ('사건', '사고'), '의대': ('의과대학', '의과 대학'),
