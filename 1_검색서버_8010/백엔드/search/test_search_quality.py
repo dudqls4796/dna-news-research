@@ -1696,3 +1696,9 @@ def test_predicate_words_not_source_targets():
     for word in ('늘어난', '어려운', '들어'):
         assert engine.question_tokens(word)[0].tag.startswith('V')
     assert not engine.question_tokens('층간소음')[0].tag.startswith('V')
+
+
+def test_low_cost_carrier_and_fruit_price_aliases():
+    assert 'LCC' in engine.CORE_KEYWORD_ALIASES['저가항공']
+    assert engine.QUERY_COMPOUND_ALIASES['저가항공'][0] == '저가 항공'
+    assert '사과 값' in engine.QUERY_COMPOUND_ALIASES['사과값']
