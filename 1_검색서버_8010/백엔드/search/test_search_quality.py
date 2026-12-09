@@ -1674,3 +1674,12 @@ def test_cue_patterns_skip_unrelated_compounds():
                         ('이적', '일반이적 혐의'), ('유가', '정보 공유가 늘었다')):
         assert not re.search(cues[word], title), (word, title)
     assert re.search(cues['코스'], '가을 산책 코스') and re.search(cues['이적'], '손흥민 이적')
+
+
+def test_question_words_and_plurals():
+    assert engine.pronoun_led('뭐가') and engine.pronoun_led('거야') and engine.pronoun_led('언제부터')
+    assert not engine.pronoun_led('환율') and not engine.pronoun_led('대책')
+    assert ('의사들이', '의사', False) in engine.question_nouns('의사들이 파업')
+    assert not any(word == '거야' for _, word, _ in engine.question_nouns('왜 환율이 오르는 거야'))
+    assert engine.ground_query_term('교사', '교사들 시위') == '교사'
+    assert re.search(engine.title_entity_pattern(('교사',), ignore_spacing=True), '교사들, 거리로')

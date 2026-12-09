@@ -537,7 +537,9 @@ def title_entity_pattern(aliases, *, ignore_spacing: bool = False) -> str:
             literal = re.escape(alias) if alias.isascii() else r'\s*'.join(map(re.escape, alias.split()))
         if ignore_spacing or (not alias.isascii() and len(alias.split()) > 1) or alias in prompts.QUERY_ALIASES:
             # PostgreSQL 환경에 따라 \w가 한글을 포함하지 않는다.
-            literal = rf'(?<![가-힣A-Za-z0-9_]){literal}(?=(?:{TITLE_PARTICLE})?(?![가-힣A-Za-z0-9_]))'
+            # '교사들'·'의사들이'처럼 복수 접미사가 붙은 표기도 같은 대상이다.
+            plural = '(?:들)?' if re.search(r'[가-힣]$', compact) else ''
+            literal = rf'(?<![가-힣A-Za-z0-9_]){literal}(?={plural}(?:{TITLE_PARTICLE})?(?![가-힣A-Za-z0-9_]))'
         elif alias.isascii():
             literal = rf'(?<![A-Za-z0-9]){literal}(?![A-Za-z0-9])'
         patterns.append(literal)
@@ -1433,7 +1435,7 @@ def ground_query_term(word: str, source: str, names=()) -> str | None:
     source = normalize_query_term(source, names)
     compounds = [match.span() for match in TOPIC_WORD.finditer(source) if re.fullmatch(LATIN_COMPOUND, match[0])]
     restored = None
-    for match in re.finditer(rf'(?<![가-힣A-Za-z0-9])({pattern})({ALIAS_PARTICLE})?(?![가-힣A-Za-z0-9])',
+    for match in re.finditer(rf'(?<![가-힣A-Za-z0-9])({pattern})(들(?:{ALIAS_PARTICLE})?|{ALIAS_PARTICLE})?(?![가-힣A-Za-z0-9])',
                              source, re.IGNORECASE):
         if any(match.start(1) < end and start < match.end(1)
                and (match.start(1) > start or match.end(1) < end) for start, end in compounds):
@@ -1615,6 +1617,12 @@ def inflected_term_stem(word: str) -> str | None:
     return None
 
 
+def pronoun_led(word: str) -> bool:
+    """'뭐가'·'거야'·'언제부터'처럼 대명사·의존명사로 시작하는 말은 질문 표현이다."""
+    tokens = question_tokens(word) if re.fullmatch(r'[가-힣]+', word) else []
+    return bool(tokens) and tokens[0].tag in ('NP', 'NNB')
+
+
 def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
     """형태소를 원문 낱말 단위로 모아 고유명사·영문 약어가 섞인 이름도 보존한다."""
     tokens = question_tokens(source)
@@ -1634,12 +1642,16 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
                 copula_ending = True
         while parts and parts[-1].tag.startswith('J') and not genitive_noun:
             parts.pop()
+        if parts and parts[0].tag in ('NP', 'NNB'):
+            continue
+        if len(parts) >= 2 and (parts[-1].tag, parts[-1].form) == ('XSN', '들'):
+            parts.pop()  # '의사들'은 '의사' 기사와 같은 대상이다.
         if (parts and parts[0].start == match.start()
                 and (genitive_noun or all(part.tag in {'NNP', 'NNG', 'NNB', 'SL', 'SN', 'XPN', 'XSN'} for part in parts))):
             end = parts[-1].start + parts[-1].len
             word = source[match.start():end]
             if len(word) < 2 or (end != match.end() and not copula_ending
-                                 and not re.fullmatch(ALIAS_PARTICLE, source[end:match.end()])):
+                                 and not re.fullmatch(rf'들(?:{ALIAS_PARTICLE})?|{ALIAS_PARTICLE}', source[end:match.end()])):
                 word = match[0]
             if (match[0] == word + '이' and len(parts) == 1 and parts[0].tag == 'NNP'
                     and keeps_final_i(match[0], word)):
@@ -1767,7 +1779,7 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
     filler = CORE_FILLER | ASK_STOPWORDS | QUESTION_DEICTICS
     nouns = {canonical_keyword(word) for _, word, _ in source_nouns}
     candidates = [word for word in words if 2 <= len(word) <= 30 and not word.isdecimal()
-                  and not TOPIC_MONTH.fullmatch(word) and word.casefold() not in filler
+                  and not TOPIC_MONTH.fullmatch(word) and word.casefold() not in filler and not pronoun_led(word)
                   and word not in meta and word not in optional and (not has_modifier or word in nouns)]
     if len(candidates) > 4:
         # 긴 서술형 질문은 원문 낱말을 모두 필수어로 쓰지 않고 모델의 대상 분류를 따른다.
@@ -4864,6 +4876,8 @@ def core_terms(params: dict) -> dict[str, tuple[str, bool]]:
     topic_words = TOPIC_WORD.findall(remainder)
     for word in topic_words:
         if word.isdecimal() or not web_word_forms(word).isdisjoint(CORE_FILLER):
+            continue
+        if pronoun_led(word):
             continue
         particle = QUERY_PARTICLE_SUFFIX.fullmatch(word)
         if (word not in people and particle and len(particle[1]) >= 2 and particle[2] not in ('이란', '란')
