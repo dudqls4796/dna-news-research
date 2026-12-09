@@ -1460,14 +1460,20 @@ def ground_query_term(word: str, source: str, names=()) -> str | None:
     return restored
 
 
-def normalize_required_terms(required: list[str], supporting: list[str], source: str, names=()) -> list[str]:
-    """질문에 있는 필수어를 보존하고, 겹치는 구절을 정리한다."""
-    required = [grounded for word in required if (grounded := ground_query_term(word, source, names))]
+def merge_query_compounds(required: list[str], source: str) -> list[str]:
+    """'대만 해협'처럼 띄어 쓴 등록 합성어는 한 낱말로 합친다."""
     for compound, aliases in QUERY_COMPOUND_ALIASES.items():
         pattern = title_entity_pattern((compound, *aliases), ignore_spacing=True)
         if re.search(rf'(?<!\w)(?:{pattern})(?:{ALIAS_PARTICLE})?(?!\w)', source, re.IGNORECASE):
             forms = {compound, *aliases, *(part for alias in aliases for part in alias.split())}
             required = [compound if word in forms else word for word in required]
+    return list(dict.fromkeys(required))
+
+
+def normalize_required_terms(required: list[str], supporting: list[str], source: str, names=()) -> list[str]:
+    """질문에 있는 필수어를 보존하고, 겹치는 구절을 정리한다."""
+    required = merge_query_compounds([grounded for word in required
+                                      if (grounded := ground_query_term(word, source, names))], source)
     if any(set(word.split()) - PROCEDURAL_WORDS for word in required):
         required = [' '.join(part for part in word.split() if part not in PROCEDURAL_WORDS) for word in required]
     required = list(dict.fromkeys(filter(None, required)))
@@ -1817,7 +1823,7 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
         # 개요 요청에서도 대상·소속 다음에 나오는 분야를 보존한다.
         required = required[:max(3 if meta and broad else 2, len(places))]
     supporting = [word for word in words if word in optional and word not in required and word not in meta]
-    return required, supporting
+    return merge_query_compounds(required, source), supporting
 
 
 def question_term_partition(raw: dict, params: dict, source: str, *, frequencies: dict[str, int] | None = None,
@@ -4854,6 +4860,7 @@ CORE_KEYWORD_ALIASES = {
     '꽃값': ('꽃 값', '꽃가격', '꽃 가격'),
     '사과값': ('사과 값', '사과가격', '사과 가격'),
     '기름값': ('기름 값',), '전기차': ('전기 차',), '주52시간': ('주 52시간', '주52시간제', '주 52시간제'),
+    '대만해협': ('대만 해협',),
     '저가항공': ('저가 항공', 'LCC', '저비용항공사', '저비용 항공사', '저비용항공'),
     '카카오': ENTITY_ALIASES['카카오톡'], '카카오톡': ('카카오',),
     '배달앱': ('배달 앱', '배달'), '사건사고': ('사건', '사고'), '의대': ('의과대학', '의과 대학'),

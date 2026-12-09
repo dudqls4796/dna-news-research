@@ -1710,6 +1710,7 @@ def test_railway_is_not_season_word():
     assert engine.without_query_context('여름 철') == '여름'
     assert engine.QUERY_COMPOUND_ALIASES['전기차'] == ('전기 차',)
     assert '주 52시간' in engine.QUERY_COMPOUND_ALIASES['주52시간']
+    assert engine.QUERY_COMPOUND_ALIASES['대만해협'] == ('대만 해협',)
 
 
 def test_adverb_is_not_specific_term():
