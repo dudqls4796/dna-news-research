@@ -4781,7 +4781,7 @@ CORE_KEYWORD_ALIASES = {
 COMPANY_ALIASES = {
     '한국전력': '한전', '현대자동차': '현대차', '삼성전자': '삼전', 'SK텔레콤': 'SKT',
     '한국토지주택공사': 'LH', '국민건강보험공단': '건보공단', '더불어민주당': '민주당',
-    '국민의힘': '국힘', '배달의민족': '배민',
+    '국민의힘': '국힘', '배달의민족': '배민', '엔씨소프트': '엔씨',
 }
 COMPANY_ALIASES.update({short: name for name, short in COMPANY_ALIASES.items()})
 COMPANY_ALIAS_KEYS = {word.casefold(): word for word in COMPANY_ALIASES}
