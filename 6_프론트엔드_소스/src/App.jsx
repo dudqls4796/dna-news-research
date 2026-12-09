@@ -340,10 +340,25 @@ function splitSearchCandidates(result, question) {
     .map(value => value.trim()).filter(value => value && value.toLocaleLowerCase() !== original.toLocaleLowerCase()))].slice(0, 4)
 }
 
-export function ArticleResults({ result, question, filters, sort, onDisplayChange, actions, absenceNotice, monthView, onSearch }) {
+const PAGE_SIZE = 10
+
+function Pagination({ page, count, onChange }) {
+  const first = Math.floor(page / 10) * 10
+  const pages = Array.from({ length: Math.min(10, count - first) }, (_, i) => first + i)
+  const arrow = 'px-2 py-1 text-[15px] text-[#666] disabled:opacity-30'
+  return <nav className="mt-6 flex items-center justify-center gap-1" aria-label="페이지">
+    {count > 10 && <button type="button" className={arrow} disabled={first === 0} onClick={() => onChange(first - 10)} aria-label="이전 페이지 묶음">‹</button>}
+    {pages.map(index => <button key={index} type="button" aria-current={index === page ? 'page' : undefined}
+      className={`min-w-9 px-2 py-1 text-[15px] ${index === page ? 'font-extrabold text-[#1f9d55]' : 'text-[#666] hover:text-[#171717]'}`}
+      onClick={() => onChange(index)}>{index + 1}</button>)}
+    {count > 10 && <button type="button" className={arrow} disabled={first + 10 >= count} onClick={() => onChange(first + 10)} aria-label="다음 페이지 묶음">›</button>}
+  </nav>
+}
+
+export function ArticleResults({ result, question, filters, sort, onDisplayChange, actions, absenceNotice, monthView, onSearch, reportTotal }) {
   const [note, setNote] = useState('')
   const [shareUrl, setShareUrl] = useState('')
-  const [relatedOpen, setRelatedOpen] = useState(false)
+  const [page, setPage] = useState(0)
   const allEvents = useMemo(() => [...result.events, ...(result.related_events || [])], [result])
   const monthData = monthView?.data
   const monthBasis = monthView?.basis
@@ -356,8 +371,11 @@ export function ArticleResults({ result, question, filters, sort, onDisplayChang
   const rows = useMemo(() => filterEvents(events, filters, sort, scope), [events, filters, sort, scope])
   const core = rows.filter(event => event.tier !== 'related')
   const related = rows.filter(event => event.tier === 'related')
-  const similarityOrder = sort === 'similarity'
-  useEffect(() => setRelatedOpen(core.length === 0), [result, monthView?.month, monthView?.basis, core.length === 0])
+  // 연관 결과는 따로 보이지 않고, 핵심 결과가 없을 때만 대신 보여 준다.
+  const listed = core.length ? core : related
+  const pageCount = Math.ceil(listed.length / PAGE_SIZE)
+  const currentPage = Math.min(page, Math.max(0, pageCount - 1))
+  useEffect(() => setPage(0), [result, monthView?.month, monthView?.basis, filters, sort])
   const otherArticles = useMemo(() => uniqueArticles([...(result.other_articles || []), ...(result.excluded_articles || [])]), [result])
   const visibleOther = monthView ? [] : otherArticles.filter(articleMatchesFilters(filters))
   if (sort === 'similarity') visibleOther.sort(compareArticleRelevance)
@@ -365,13 +383,13 @@ export function ArticleResults({ result, question, filters, sort, onDisplayChang
     const names = [...new Set([...allEvents, ...events])].flatMap(event => [...eventReports(event), ...(event.followups || [])]).concat(otherArticles).map(a => a.publisher).filter(Boolean)
     return [...new Set([...names, ...filters.within_publisher])].sort((a, b) => a.localeCompare(b, 'ko'))
   }, [allEvents, events, otherArticles, filters.within_publisher])
-  const visibleArticles = uniqueArticles(rows.flatMap(event => [event.representative, ...event.articles]))
+  const visibleArticles = uniqueArticles(listed.flatMap(event => [event.representative, ...event.articles]))
   const exportArticles = uniqueArticles(core.flatMap(event => [event.representative, ...event.articles]))
   const updateFilter = (key, value) => onDisplayChange({ ...filters, [key]: value }, sort)
   const articleResult = monthView ? monthData : result
   const pending = monthView && !monthData && !monthView.error
   const notice = monthView ? monthData?.data_absence_message : absenceNotice
-  const saveable = uniqueArticles([...visibleArticles, ...rows.flatMap(event => event.followups), ...visibleOther]).filter(a => Number.isInteger(a.id))
+  const saveable = uniqueArticles([...visibleArticles, ...listed.flatMap(event => event.followups), ...visibleOther]).filter(a => Number.isInteger(a.id))
   const allSaved = saveable.every(article => actions.savedIds.has(article.id))
 
   async function copyLink() {
@@ -413,9 +431,9 @@ export function ArticleResults({ result, question, filters, sort, onDisplayChang
 
   return <section id="articles" className="section"><div className="section-inner rounded-[14px] bg-white p-8">
     <div className="section-heading flex flex-wrap items-end justify-between gap-4"><div>
-      <h2 id="article-list-heading" tabIndex={-1}>{monthView ? <>{monthLabel(monthView.month)} 기사 <span>{number(monthView.count)}</span> <small className="trend-count-note">{sameReportCountNote}</small></> : <>사건별 기사 <span>{number(visibleArticles.length)}</span></>}</h2>
+      <h2 id="article-list-heading" tabIndex={-1}>{monthView ? <>{monthLabel(monthView.month)} 기사 <span>{number(monthView.count)}</span> <small className="trend-count-note">{sameReportCountNote}</small></> : <>동일 사건별 기사 <span>{number(listed.length)}</span>{reportTotal > 0 && <small className="ml-3 align-baseline text-[17px] font-medium text-[#888]">(총 보도량 {number(reportTotal)}건)</small>}</>}</h2>
       {monthView ? <p className="month-filter-label">그래프에서 선택한 달의 기사입니다. <button type="button" className="underline" onClick={monthView.onClear}>전체 기간 보기</button></p>
-        : <p className="month-filter-label">검색 결과를 사건별로 묶은 기사입니다. 동일 보도까지 센 위 보도량과는 기준이 다릅니다. 막대를 선택하면 그 달의 보도 기사를 모두 볼 수 있습니다.</p>}
+        : null}
       <p>관련도는 기사 제목과 검색 주제의 유사도 또는 제목·키워드 일치를 반영한 참고값입니다.</p></div>
       <div className="actions flex flex-wrap gap-1.5">
         <button type="button" className={outline} disabled={!saveable.length || actions.busy} aria-pressed={saveable.length > 0 && allSaved}
@@ -443,18 +461,17 @@ export function ArticleResults({ result, question, filters, sort, onDisplayChang
             onChange={() => updateFilter('within_publisher', selected ? filters.within_publisher.filter(v => v !== publisher) : [...filters.within_publisher, publisher])} />{publisher}</label>
         })}</div></details>}
     </div>
-    <div className="list-top flex flex-wrap items-center justify-between gap-2"><span>사건 <b>{number(rows.length)}</b>개{monthData && core.length === 20 && monthView.count > core.length && ' · 상위 20개'}</span>
+    <div className="list-top flex flex-wrap items-center justify-between gap-2"><span>사건 <b>{number(listed.length)}</b>개{monthData && core.length === monthData.params?.limit && monthView.count > core.length && ` · 상위 ${core.length}개`}</span>
       <label>정렬 <select value={sort} onChange={e => onDisplayChange(filters, e.target.value)}><option value="latest">최신순</option><option value="similarity">관련도순</option></select></label></div>
     {articleResult?.followups_error && <p className={errorText} role="status">{articleResult.followups_error}</p>}
     {pending && <p className={`${muted} p-6`} role="status">이 달의 기사를 불러오고 있습니다.</p>}
     {monthView?.error && <div className="flex flex-wrap items-center gap-3 p-6"><p className={errorText} role="alert">{monthView.error}</p><button type="button" className={small} onClick={monthView.onRetry}>다시 시도</button></div>}
-    {!similarityOrder && core.length > 0 && <div className="articles-list overflow-hidden bg-white" aria-label="핵심 결과">{core.map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={i} actions={actions} sort={sort} />)}</div>}
-    {related.length > 0 && <div className="mt-6"><button type="button" className="text-left text-base font-bold" aria-expanded={relatedOpen} aria-controls="related-results" onClick={() => setRelatedOpen(open => !open)}>
-      연관 결과 <span className="text-[#888]">사건 {number(related.length)}건</span> <span className="related-toggle-icon" aria-hidden="true">{relatedOpen ? '−' : '+'}</span></button>
-      <div id="related-results" hidden={!relatedOpen}><p className={`${muted} my-2`}>질문의 핵심 단어 중 하나 이상이 일치하거나 주제의 의미가 비슷한 기사입니다.</p>
-        {!similarityOrder && <div className="articles-list overflow-hidden bg-white">{related.map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={core.length + i} actions={actions} sort={sort} />)}</div>}</div></div>}
-    {similarityOrder && rows.length > 0 && <div className="articles-list overflow-hidden bg-white" aria-label="관련도순 결과">
-      {(relatedOpen ? rows : core).map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={i} actions={actions} sort={sort} />)}</div>}
+    {listed.length > 0 && <div className="articles-list overflow-hidden bg-white" aria-label="검색 결과">
+      {listed.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE).map((event, i) => <ArticleCard key={`${event.grouped}-${event.group_id}`} event={event} index={currentPage * PAGE_SIZE + i} actions={actions} sort={sort} />)}</div>}
+    {pageCount > 1 && <Pagination page={currentPage} count={pageCount} onChange={next => {
+      setPage(next)
+      document.getElementById('article-list-heading')?.scrollIntoView({ block: 'start' })
+    }} />}
     {articleResult && !rows.length && !visibleOther.length && !notice && <div className="empty">{events.length ? '결과 내 검색 조건에 맞는 기사가 없습니다.' : '조건에 맞는 기사가 없습니다.'}</div>}
     {visibleOther.length > 0 && <details className="event-detail mt-6"><summary>다른 기사 보기 <span>{number(visibleOther.length)}건　⌄</span></summary><ul>{visibleOther.map(article => <li key={articleKey(article)}><ArticleLink article={article} /><small>{articleMeta(article)}{sort === 'similarity' && ` · 관련도 ${relevanceScore(article).toFixed(4)}`}</small><span className="mt-1 block"><SaveButton article={article} actions={actions} /></span></li>)}</ul></details>}
   </div></section>
@@ -993,7 +1010,8 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
                 : <p className={muted} role="status">월별 기사와 주요 이슈를 집계하고 있습니다.</p>}
             </div></section>}
           </>}
-          <ArticleResults key={queryString(criteria)} result={result} question={criteria.ask} filters={filters} sort={sort} onDisplayChange={updateDisplay} actions={actions} absenceNotice={absenceNotice} monthView={monthView} onSearch={submitSearch} />
+          <ArticleResults key={queryString(criteria)} result={result} question={criteria.ask} filters={filters} sort={sort} onDisplayChange={updateDisplay} actions={actions} absenceNotice={absenceNotice} monthView={monthView} onSearch={submitSearch}
+            reportTotal={trendStats?.monthly?.reduce((sum, month) => sum + month.count, 0)} />
         </>}
       </>}
       <footer className="footer flex items-center gap-5"><Logo onClick={e => navigate(e, 'search')} /><span>취재의 맥락을 더 깊게. &nbsp; © DICE News Archive</span>{user && <button type="button" className="footer-withdraw" onClick={() => setWithdrawOpen(true)}>회원탈퇴</button>}</footer>

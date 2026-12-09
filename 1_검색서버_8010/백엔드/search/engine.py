@@ -229,7 +229,9 @@ TITLE_RANK_SQL = """COALESCE(score, 0.78) + 0.035 * name_match::int
     + 0.20 * (name_match AND context_match)::int + 0.10 * (name_match AND focus_match)::int
     - 0.30 * wrong_context::int"""
 HNSW_CANDIDATES = min(800, 1000)  # pgvector 0.7의 ef_search 상한
-MAX_LIMIT = 50
+MAX_LIMIT = 300
+# ponytail: 후속 기사는 앞쪽 사건만 조회한다(100개 이상이면 5.5초 안에 끝나지 않음). 페이지별 지연 조회로 바꾸면 전체 가능.
+FOLLOWUP_EVENT_LIMIT = 50
 MERGE_GAP_DAYS = 3
 MERGE_MIN_COS = 0.88
 MERGE_MAX_SPAN_DAYS = 14
@@ -2129,6 +2131,15 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         if kept:
             supporting.extend(word for word in required if stemmed.get(word, word) is None)
             required = kept
+    if len(required) == 1 and not people and not (raw.get('date_from') or params.get('date_from')):
+        # '작년 겨울'처럼 기간으로 바뀐 계절은 제외한다. '연말 이벤트'처럼 시기 말과 대상 한 낱말뿐이면 시기가 주제를 좁히는 유일한 말이다.
+        # 시기를 보조어로만 두면 1년 내내의 '이벤트' 기사가 섞인다. 함께 나온 기사가 충분할 때만 필수어로 올린다.
+        season = next((word for word in supporting if word in SEASON_CONTEXT_WORDS and in_question(word)), None)
+        try:
+            if season and keyword_cooccurrence((season, required[0]), limit=20) >= 20:
+                required = [*required, season]
+        except Exception:
+            pass
     required_keys = {word.casefold() for word in required}
     required_keys.update(part.casefold() for word in required for alias in QUERY_COMPOUND_ALIASES.get(word, ())
                          for part in alias.split())
@@ -6825,7 +6836,7 @@ def search_snapshot_results(conn, params, vector, *, timeline, sort, cover_month
                 occupied = {article['id'] for field in ('excluded_articles', 'other_articles')
                             for article in result.get(field, [])}
                 followups = search_stage(conn, params, incomplete, 'followups',
-                                         lambda: event_followups(conn, events, params, vector=vector,
+                                         lambda: event_followups(conn, events[:FOLLOWUP_EVENT_LIMIT], params, vector=vector,
                                                                  occupied_ids=occupied),
                                          None, limit_ms=5500, reserve_ms=150)
         except psycopg.Error:
@@ -7459,7 +7470,7 @@ def self_test() -> None:
     assert search({})['events'] == [] and search({"keywords": ", ,", "q": " "})['candidate_count'] == 0
     for bad in ([], {"keywords": [1]}, {"keywords": None}, {"q": None},
                 {"q": "a", "mode": "hybrid"}, {"q": "a", "limit": True},
-                {"q": "a", "limit": 51}, {"q": "a", "publishers": []}, {"q": "x" * 201},
+                {"q": "a", "limit": MAX_LIMIT + 1}, {"q": "a", "publishers": []}, {"q": "x" * 201},
                 {"keywords": [str(i) for i in range(31)]}, {"keywords": "x" * 101}):
         try:
             validate_params(bad)

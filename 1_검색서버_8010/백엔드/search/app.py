@@ -934,6 +934,11 @@ def handle_query(query: str, as_json: bool = False, timeline: bool = False, *,
             options['sort'] = values['sort']
         if as_json and not timeline and not monthly_issues and parsed.get('followups') == ['1']:
             options['include_followups'] = True
+        if as_json and not timeline and not monthly_issues and (limit := parsed.get('limit', [''])[0]):
+            # 화면 목록은 페이지로 넘겨 보므로 사건 수를 요청할 수 있다(범위 검사는 엔진이 한다).
+            if not limit.isdecimal():
+                return failure('limit은 정수여야 합니다.', 400)
+            params['limit'] = int(limit)
         if monthly_issues:
             if 'ask' in params:
                 return failure('해석된 검색 조건으로 월별 주요 이슈를 조회하세요.', 400)

@@ -1638,3 +1638,10 @@ def test_sparse_demotion_prefers_generic_word(monkeypatch):
     monkeypatch.setattr(engine, 'keyword_frequencies',
                         lambda words, timeout_ms=0: {'AI': 50001, '디지털교과서': 49, '철회': 5441})
     assert engine.sparse_required_demotions(['AI', '디지털교과서', '철회'], {'AI'}, floor=2, minimum=1) == {'철회'}
+
+
+def test_lone_season_word_becomes_required(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 50)
+    raw = {'keywords': [], 'required_terms': ['이벤트'], 'supporting_terms': ['연말'], 'subject_names': []}
+    result = engine.question_term_partition(raw, {'keywords': [], 'q': '연말 이벤트'}, '연말 이벤트')
+    assert result['required_terms'] == ['이벤트', '연말']

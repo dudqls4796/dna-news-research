@@ -24,7 +24,7 @@ export function queryString(fields) {
 }
 
 export function searchQuery(criteria) {
-  return queryString({ ...criteria, followups: '1', stats: '0' })
+  return queryString({ ...criteria, followups: '1', stats: '0', limit: '300' })
 }
 
 export function writeSearchUrl(criteria, filters, sort, { replace, hash = location.hash }) {

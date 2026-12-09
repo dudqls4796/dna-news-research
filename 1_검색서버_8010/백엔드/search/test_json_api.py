@@ -1456,3 +1456,11 @@ def test_frontend_assets_and_classic_fallback(client, monkeypatch, fixture_dir):
     for path in ('/assets/missing.js', '/assets/%2e%2e/index.html', '/assets/%2e%2e/%2e%2e/private.txt',
                  '/assets/%2e%2e%5cindex.html', '/assets/index-a1.js%3Aother'):
         assert client.get(path).status_code == 404
+
+
+def test_search_api_accepts_event_limit(monkeypatch):
+    calls = []
+    monkeypatch.setattr(app, 'search', lambda params, **_: calls.append(params) or {'events': [], 'params': params})
+    app.handle_query('kw=a&limit=50', as_json=True)
+    assert calls[-1]['limit'] == 50
+    assert app.handle_query('kw=a&limit=x', as_json=True)[1] == 400
