@@ -1722,3 +1722,7 @@ def test_source_partition_keeps_model_target_when_trimming():
     raw = {'required_terms': ['요양원', '비용'], 'supporting_terms': ['나이 든', '부모님'], 'keywords': ['요양원', '비용']}
     result = engine.source_question_partition(source, {}, engine.question_nouns(source), raw, [])
     assert result and result[0][0] == '요양원' and '나이' not in result[0]
+
+
+def test_colloquial_fillers_dropped():
+    assert {'요새', '얘기'} <= engine.TOPIC_FILLER

@@ -423,7 +423,7 @@ QUERY_ALIAS_PATTERN = re.compile(
     rf'(?<![가-힣A-Za-z0-9])({"|".join(prompts.QUERY_ALIASES)})(?:{ALIAS_PARTICLE})?(?![가-힣A-Za-z0-9])'
 )
 TOPIC_FILLER = KEYWORD_STOPWORDS | frozenset({
-    '기사', '뉴스', '요즘', '좀', '왜', '뭐', '누가', '언제', '어떻게', '이렇게',
+    '기사', '뉴스', '요즘', '요새', '얘기', '좀', '왜', '뭐', '누가', '언제', '어떻게', '이렇게',
     '얼마나', '관련해서', '나온', '나와', '나왔어', '늘었어', '됐어', '알려줘', '찾아줘', '어때', '어때요',
 })
 TIMELINE_ASPECT_FILLER = TOPIC_FILLER | NEWS_WORDS | {
