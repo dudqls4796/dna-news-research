@@ -645,6 +645,7 @@ def fixed_person_name(topic: str) -> str | None:
             # 두 글자 일반명사('배우 사망'의 '사망')는 인명이 아니다. 두 글자 이름은 고유명사로 분석될 때만 받는다.
             if (context.casefold() in PERSON_CONTEXT_WORDS and re.fullmatch(r'[가-힣]{2,4}', name)
                     and not is_non_person_entity(name)
+                    and not any(token.tag.startswith(('XSV', 'XSA', 'E')) for token in question_tokens(name))
                     and (len(name) > 2 or [token.tag for token in question_tokens(name)] == ['NNP'])):
                 return name
     return None
@@ -1453,6 +1454,8 @@ def ground_query_term(word: str, source: str, names=()) -> str | None:
             return word
         # 모델이나 이전 검색 조건이 잘라낸 이름은 질문에 실제로 있는 표기로 복원한다.
         restored = restored or match[0]
+    if restored is None and any(stem == word and surface != stem for surface, stem, _ in question_nouns(source)):
+        return word  # '인상된'·'투자한'처럼 동사로 쓴 동작 명사
     return restored
 
 
@@ -1644,6 +1647,12 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
             parts.pop()
         if parts and parts[0].tag in ('NP', 'NNB'):
             continue
+        verb = next((i for i, token in enumerate(parts) if token.tag == 'XSV'), None)
+        if (verb and parts[verb - 1].tag == 'NNG' and len(parts[verb - 1].form) >= 2
+                and all(token.tag.startswith('E') for token in parts[verb + 1:])):
+            # '파업하는'·'인상된'·'은퇴했다'는 동작 명사가 대상이다.
+            parts = parts[:verb]
+            copula_ending = True
         if len(parts) >= 2 and (parts[-1].tag, parts[-1].form) == ('XSN', '들'):
             parts.pop()  # '의사들'은 '의사' 기사와 같은 대상이다.
         if (parts and parts[0].start == match.start()
@@ -1757,7 +1766,10 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
                  if word.end() in adnominal_ends and word[0] != '위한'}
     request_words = TOPIC_WORD.findall(request_free)
     noun_surfaces = {surface for surface, noun, _ in source_nouns if len(noun) >= 2}
-    has_modifier = any(left in modifiers and right in noun_surfaces for left, right in zip(request_words, request_words[1:]))
+    # '파업하는 이유'처럼 메타어를 꾸미는 말은 그 자체가 주제다.
+    has_modifier = any(left in modifiers and right in noun_surfaces
+                       and stems.get(right, right) not in QUESTION_META_TERMS | CORE_FILLER
+                       for left, right in zip(request_words, request_words[1:]))
     words = list(dict.fromkeys(canonical_keyword(stems.get(word, word)) for word in request_words
                               if not has_modifier or word not in modifiers))
     meta = QUESTION_META_TERMS.intersection(words)
@@ -1780,7 +1792,11 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
     nouns = {canonical_keyword(word) for _, word, _ in source_nouns}
     candidates = [word for word in words if 2 <= len(word) <= 30 and not word.isdecimal()
                   and not TOPIC_MONTH.fullmatch(word) and word.casefold() not in filler and not pronoun_led(word)
-                  and word not in meta and word not in optional and (not has_modifier or word in nouns)]
+                  and word not in meta and word not in optional
+                  # '늘어난'·'어려운'·'들어'처럼 용언만 남은 말은 대상이 아니다.
+                  and (not has_modifier or word in nouns)
+                  and not (re.fullmatch(r'[가-힣]+', word)
+                           and question_tokens(word)[:1] and question_tokens(word)[0].tag.startswith('V'))]
     if len(candidates) > 4:
         # 긴 서술형 질문은 원문 낱말을 모두 필수어로 쓰지 않고 모델의 대상 분류를 따른다.
         return None
@@ -4879,6 +4895,9 @@ def core_terms(params: dict) -> dict[str, tuple[str, bool]]:
             continue
         if pronoun_led(word):
             continue
+        if action := next((stem for surface, stem, _ in question_nouns(word) if surface == word != stem
+                           and not re.fullmatch(rf'{re.escape(stem)}들?(?:{ALIAS_PARTICLE})?', word)), None):
+            word = action  # '은퇴했다' → '은퇴'
         particle = QUERY_PARTICLE_SUFFIX.fullmatch(word)
         if (word not in people and particle and len(particle[1]) >= 2 and particle[2] not in ('이란', '란')
                 and not (particle[2] == '의' and has_competing_noun(word))

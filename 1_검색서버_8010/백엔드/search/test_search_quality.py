@@ -1683,3 +1683,16 @@ def test_question_words_and_plurals():
     assert not any(word == '거야' for _, word, _ in engine.question_nouns('왜 환율이 오르는 거야'))
     assert engine.ground_query_term('교사', '교사들 시위') == '교사'
     assert re.search(engine.title_entity_pattern(('교사',), ignore_spacing=True), '교사들, 거리로')
+
+
+def test_verb_form_action_nouns():
+    assert ('파업하는', '파업', False) in engine.question_nouns('의사들이 파업하는 이유')
+    assert ('인상된', '인상', False) in engine.question_nouns('금리 인상된 이후')
+    assert engine.ground_query_term('투자', '삼성 반도체 투자한 곳') == '투자'
+    assert engine.fixed_person_name('배우 은퇴했다') is None
+
+
+def test_predicate_words_not_source_targets():
+    for word in ('늘어난', '어려운', '들어'):
+        assert engine.question_tokens(word)[0].tag.startswith('V')
+    assert not engine.question_tokens('층간소음')[0].tag.startswith('V')
