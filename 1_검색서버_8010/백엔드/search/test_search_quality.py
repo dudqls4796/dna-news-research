@@ -1604,3 +1604,12 @@ def test_recent_digest_accepts_recent_cue(monkeypatch):
     monkeypatch.setattr(engine, 'chat_json', Mock(side_effect=AssertionError('요약 요청은 모델 없이 처리')))
     result = engine.convert_question('요즘 가장 화제가 된 뉴스', date(2026, 12, 9))
     assert (result['keywords'], result['date_from']) == ([], '2026-11-10')
+
+
+def test_season_word_does_not_block_digest_category():
+    assert engine.news_digest_category('여름 주요 사건') is not None
+
+
+def test_frequent_keyword_compound_is_not_split(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, limit=5: 50)
+    assert engine.split_question_compounds('중대재해처벌법 적용 사례') == '중대재해처벌법 적용 사례'

@@ -1119,7 +1119,7 @@ def news_digest_category(topic: str) -> str | None:
     topic = QUESTION_REQUEST.sub(' ', OVERVIEW_EVENT_QUESTION.sub(' ', topic))
     topic, has_modifier = OVERVIEW_MODIFIER.subn(' ', topic)
     words = set(re.findall(r'IT[·_]과학|생활·문화|[가-힣]+|[A-Za-z0-9]+', topic))
-    generic = ASK_STOPWORDS | TOPIC_FILLER | {'주요', '최신', '헤드라인', '보여줘', '정리해줘'}
+    generic = ASK_STOPWORDS | TOPIC_FILLER | SEASON_CONTEXT_WORDS | {'주요', '최신', '헤드라인', '보여줘', '정리해줘'}
     substantive = {word for word in words if web_word_forms(word).isdisjoint(generic)}
     # 크기·중요도를 나타내는 말은 뉴스 전체의 개요를 요청할 때만 검색어에서 뺀다.
     if has_modifier:
@@ -1526,6 +1526,12 @@ def split_question_compounds(source: str) -> str:
         if (len(nouns) < 2 or parts[:len(nouns)] != tuple(nouns)
                 or any(not token.tag.startswith('J') for token in parts[len(nouns):])):
             return word
+        # 기사 키워드로 자주 쓰인 복합어('중대재해처벌법')는 그 자체가 주제라 나누지 않는다.
+        try:
+            if keyword_cooccurrence((word,), limit=50) >= 50:
+                return word
+        except Exception:
+            pass
         edges = [nouns[0].start, *(token.end for token in nouns)]
         chunks = []
         index = 0
