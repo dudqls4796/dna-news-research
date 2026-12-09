@@ -468,7 +468,7 @@ SAME_PERIOD_YEAR = re.compile(
     rf'(?<!\w)(작년|지난해|재작년|올해|금년|\d{{4}}\s*년)\s*이맘\s*때{DATE_PARTICLE}'
 )
 CALENDAR_YEAR_MONTH = re.compile(rf'(?<!\w)(\d{{4}})\s*년\s*(\d{{1,2}})\s*월{CALENDAR_PERIOD_END}')
-CALENDAR_YEAR_SEASON = re.compile(rf'(?<![\w\d])(?:(\d{{4}})\s*년|(올해|올|금년|작년|지난해|재작년))\s*(봄|여름|가을|겨울)(?:철)?{DATE_PARTICLE}')
+CALENDAR_YEAR_SEASON = re.compile(rf'(?<![\w\d])(?:(\d{{4}})\s*년|(올해|올|금년|작년|지난해|재작년|지난|이번))\s*(봄|여름|가을|겨울)(?:철)?{DATE_PARTICLE}')
 CALENDAR_SUBPERIOD = re.compile(
     rf'(?<!\w)(?:(올해|금년|작년|재작년|지난해|내년|후년|\d{{4}}\s*년)\s*)?'
     rf'(상반기|하반기|[1-4]\s*분기){DATE_PARTICLE}')
@@ -1235,6 +1235,9 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
         year = int(match[1]) if match[1] else today.year - {'작년': 1, '지난해': 1, '재작년': 2}.get(match[2], 0)
         first_month = {'봄': 3, '여름': 6, '가을': 9, '겨울': 12}[match[3]]
         end_year, end_month = year + (first_month == 12), (first_month + 1) % 12 + 1
+        if match[2] == '지난' and date(end_year, end_month, 1) > today:
+            # '지난 여름'은 이미 끝난 가장 최근의 그 계절이다.
+            year, end_year = year - 1, end_year - 1
         # 아직 끝나지 않은 계절은 앞서 나온 전망 기사가 많아 기간을 걸지 않는다.
         if 1 <= year and end_year <= date.max.year and date(end_year, end_month, 1) <= today:
             start = date(year, first_month, 1)
@@ -1959,7 +1962,9 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
                 valid = False
     # 모델이 검색 키워드를 분할에서 빠뜨려도 명시적으로 보조어인 키워드만 필수에서 뺀다.
     required.extend(word for word in required_keyword_terms(legacy, [*supporting, *context]) if word not in name_parts)
-    roles = [word for word in required if not web_word_forms(word).isdisjoint(PERSON_CONTEXT_WORDS)]
+    # 이름 없이 '국회의원 정원'처럼 묻는 정치 직군은 수식어가 아니라 주제 자체라 필수어로 둔다.
+    role_words = PERSON_CONTEXT_WORDS if people else PERSON_CONTEXT_WORDS - POLITICAL_CONTEXT_WORDS
+    roles = [word for word in required if not web_word_forms(word).isdisjoint(role_words)]
     if roles:
         if all(word in roles for word in required):
             required.extend(word for word in required_keyword_terms(legacy, context) if word not in roles)
@@ -2050,6 +2055,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         # 등록 대상·인명·지명이 아닌 고유명사, 모델이 정식 표기로 바꾼 대상은 주제를 고정하므로 보호한다.
         # 지명은 넓은 문맥이라 고정 대상에서 뺀다('중구에서 지원 사업 추진'은 모든 낱말이 필요하다).
         anchors = {*query_entities(source), *people, *(word for word in required if word not in source),
+                   *(() if people else POLITICAL_CONTEXT_WORDS.intersection(required)),
                    *(word for _, word, named in source_nouns if named and word not in QUESTION_PLACES
                      and (word in NON_PLACE_WORDS or not LOCAL_PLACE_WORD.fullmatch(word)))}
         if len(required) == 3:

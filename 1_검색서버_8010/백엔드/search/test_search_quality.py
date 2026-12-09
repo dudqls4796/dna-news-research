@@ -1613,3 +1613,15 @@ def test_season_word_does_not_block_digest_category():
 def test_frequent_keyword_compound_is_not_split(monkeypatch):
     monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, limit=5: 50)
     assert engine.split_question_compounds('중대재해처벌법 적용 사례') == '중대재해처벌법 적용 사례'
+
+
+@pytest.mark.parametrize(('question', 'period'), [
+    ('지난 여름 주요 뉴스', ('2026-06-01', '2026-08-31')),
+    ('지난 겨울 한파', ('2025-12-01', '2026-02-28')),
+])
+def test_last_season_is_latest_finished_season(question, period):
+    assert engine.explicit_question_period(question, date(2026, 12, 9)) == period
+
+
+def test_political_role_without_name_stays_required():
+    assert '국회의원' not in engine.PERSON_CONTEXT_WORDS - engine.POLITICAL_CONTEXT_WORDS
