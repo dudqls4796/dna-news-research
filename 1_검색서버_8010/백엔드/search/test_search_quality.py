@@ -1711,6 +1711,7 @@ def test_railway_is_not_season_word():
     assert engine.QUERY_COMPOUND_ALIASES['전기차'] == ('전기 차',)
     assert '주 52시간' in engine.QUERY_COMPOUND_ALIASES['주52시간']
     assert engine.QUERY_COMPOUND_ALIASES['대만해협'] == ('대만 해협',)
+    assert engine.QUERY_COMPOUND_ALIASES['직접고용'] == ('직접 고용',)
 
 
 def test_adverb_is_not_specific_term():
@@ -1732,3 +1733,12 @@ def test_adverbs_and_predicates_are_not_terms():
     assert engine.adverb_or_predicate('솔직히') and engine.adverb_or_predicate('그래서')
     assert engine.adverb_or_predicate('받을')
     assert not engine.adverb_or_predicate('국민연금') and not engine.adverb_or_predicate('은퇴')
+
+
+def test_earnings_title_scan_splits_lookahead():
+    pattern = engine.TOPIC_ASPECTS['실적']
+    sql, values = engine.title_scan_check('실적', pattern)
+    assert '!~*' in sql
+    cue, excluded = values
+    assert re.search(cue, '삼성전자 영업이익 급증') and re.search(excluded, '성과급 잔치')
+    assert not cue.startswith('^(?!')

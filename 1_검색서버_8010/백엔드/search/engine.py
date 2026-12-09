@@ -4874,6 +4874,7 @@ CORE_KEYWORD_ALIASES = {
     '사과값': ('사과 값', '사과가격', '사과 가격'),
     '기름값': ('기름 값',), '전기차': ('전기 차',), '주52시간': ('주 52시간', '주52시간제', '주 52시간제'),
     '대만해협': ('대만 해협',),
+    '직접고용': ('직접 고용',),
     '저가항공': ('저가 항공', 'LCC', '저비용항공사', '저비용 항공사', '저비용항공'),
     '카카오': ENTITY_ALIASES['카카오톡'], '카카오톡': ('카카오',),
     '배달앱': ('배달 앱', '배달'), '사건사고': ('사건', '사고'), '의대': ('의과대학', '의과 대학'),
@@ -5125,6 +5126,10 @@ def title_scan_check(word: str, pattern: str, *, aliases=None) -> tuple[str, tup
         if len(likes) == 1:
             return f'CASE WHEN {title} NOT LIKE %s THEN FALSE ELSE a.title ~* %s END', (likes[0], pattern)
         return f'CASE WHEN {title} LIKE ANY(%s::text[]) THEN a.title ~* %s ELSE FALSE END', (likes, pattern)
+    if lookahead := re.fullmatch(r'\^\(\?!\.\*(\(\?:.*\))\)\.\*(\(\?:.*\))', pattern):
+        # '^(?!.*제외).*단서'는 행마다 되짚어 느리므로 단서와 제외를 나눠 검사한다.
+        excluded, cue = lookahead.groups()
+        return 'CASE WHEN a.title ~* %s THEN a.title !~* %s ELSE FALSE END', (cue, excluded)
     return 'a.title ~* %s', (pattern,)
 
 
