@@ -1557,3 +1557,27 @@ def test_model_supporting_rare_word_without_overlap_stays_supporting(monkeypatch
 
 def test_incident_compound_matches_either_word():
     assert {'사건', '사고'} <= set(engine.core_keyword_forms('사건사고'))
+
+
+def test_after_marker_word_moves_to_supporting_when_terms_rarely_overlap(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 2 if len(words) == 3 else 50)
+    source = '한강 노벨문학상 이후 출판계'
+    params = {'q': source, 'keywords': ['한강', '노벨문학상', '출판계']}
+    raw = {'required_terms': ['한강', '노벨문학상', '출판계'], 'supporting_terms': []}
+    partition = engine.question_term_partition(raw, params, source)
+    assert partition['required_terms'] == ['한강', '출판계']
+    assert '노벨문학상' in partition['supporting_terms']
+
+
+def test_biggest_news_superlative_is_digest_request():
+    assert engine.QUESTION_BIGGEST_NEWS.sub('주요', '올해 가장 큰 사건사고') == '올해 주요 사건사고'
+    assert engine.QUESTION_BIGGEST_NEWS.sub('주요', '가장 큰 피해') == '가장 큰 피해'
+
+
+def test_long_digest_uses_grouped_events_and_count_only_stats():
+    wide = {'mode': 'digest', 'date_from': '2026-01-01', 'date_to': '2026-12-09'}
+    assert engine.wide_digest(wide)
+    assert not engine.wide_digest({**wide, 'date_from': '2026-11-01', 'date_to': '2026-11-30'})
+    assert not engine.wide_digest({**wide, 'mode': 'topic'})
+    sql, _ = engine.candidate_query({**wide, 'q': '주요 뉴스', 'keywords': [], 'publisher': None}, None)
+    assert 'top_groups' in sql

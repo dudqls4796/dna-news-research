@@ -251,7 +251,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.335'
+QUERY_REVISION = 'v0.2.336'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -445,6 +445,9 @@ QUESTION_REPORTING_VERB = re.compile(
     r'다루(?:는|던|고|며|면서|면)|다(?:룬|뤄|뤘던)|쓴|썼던|작성(?:한|된|했던)|실(?:린|렸던))(?!\w)'
 )
 QUESTION_ARTICLE_REQUEST = re.compile(rf'(?<!\w)기사(?:{TITLE_PARTICLE})?(?=[\s?？!.,。]*$)')
+# '가장 큰 사건사고'처럼 뉴스 일반명사를 꾸미는 최상급도 주요 뉴스 요약 요청이다.
+QUESTION_BIGGEST_NEWS = re.compile(r'(?<!\w)(?:가장|제일)\s*(?:큰|중요한|화제(?:가\s*된|였던)|주목(?:받은|된))'
+                                   r'(?=\s*(?:사건사고|사건|뉴스|이슈|사고)(?!\w))')
 QUESTION_MOST_REPORTED = re.compile(
     r'(?<!\w)(?:가장|제일)\s*많이\s*(?:보도(?:된|한|됐던)|다(?:룬|뤄진)|나온|언급된|기사화된)(?!\w)')
 # '기사 중'은 위치와 관계없이 검색 범위를 가리키는 표현이라 주제에서 뺀다.
@@ -2044,6 +2047,15 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         if len(required) == 3:
             # 세 낱말이 기사 키워드에 한 번도 함께 나오지 않으면 문맥어 하나를 순위 계산으로 돌린다.
             demoted = sparse_required_demotions(required, anchors, floor=2, minimum=1)
+            # 'A 이후 B'의 A는 시점 표시라 세 낱말이 함께 나온 기사가 드물면 A를 순위 계산으로 돌린다.
+            marker = re.search(r'(\S+)\s+이후(?!\w)', source)
+            marker = marker and next((word for word in required if word in marker.group(1)), None)
+            if not demoted and marker and len(required) == 3:
+                try:
+                    if keyword_cooccurrence(tuple(required)) < SPARSE_REQUIRED_MIN:
+                        demoted = {marker}
+                except Exception:
+                    pass
             supporting.extend(word for word in required if word in demoted)
             required = [word for word in required if word not in demoted]
         elif params.get('date_from') or params.get('date_to'):
@@ -2138,7 +2150,7 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     ask, publisher = split_question_publisher(ask)
     ask = QUESTION_ARTICLE_SUBSET.sub(' ', ask)
     # '가장 많이 보도된 사건'은 보도량 순위 요청이라 주요 뉴스 요약과 같은 질문으로 본다.
-    ask = QUESTION_MOST_REPORTED.sub('주요', ask)
+    ask = QUESTION_BIGGEST_NEWS.sub('주요', QUESTION_MOST_REPORTED.sub('주요', ask))
     if publisher:
         # 언론사를 지정한 질문 끝의 '기사'는 주제가 아니라 요청 대상이다.
         ask = QUESTION_ARTICLE_REQUEST.sub(' ', ask)
@@ -5295,6 +5307,17 @@ def article_support_checks(params: dict) -> list[tuple[str, tuple]]:
     return checks
 
 
+def wide_digest(params: dict) -> bool:
+    """두 달을 넘는 기간 요약인지 확인한다(기사 전체 집계가 제한 시간을 넘는 범위)."""
+    if params.get('mode') != 'digest':
+        return False
+    try:
+        return (date.fromisoformat(str(params['date_to'])[:10])
+                - date.fromisoformat(str(params['date_from'])[:10])).days > 62
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, core=None, lexical=False,
                     partial_terms=None, exact_topic=False, wide_keyword=False) -> tuple[str, tuple]:
     prefix = ""
@@ -5303,12 +5326,23 @@ def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, cor
     select_values = ()
     conditions, filter_values = article_filter(params)
     if params['mode'] == 'digest':
+        # 두 달을 넘는 기간은 기사 전체를 훑으면 순위 제한 시간을 넘으므로 기사가 많은 동일 보도 묶음만 본다.
+        # 단독 기사는 언론사 1곳이라 어차피 여러 언론사가 다룬 사건 뒤로 밀린다.
+        # ponytail: 상위 3000개 묶음 고정, 기간이 더 길어져 다시 느려지면 월별 사전 집계로 바꾼다.
+        top_groups, group_join, group_values = '', 'LEFT JOIN article_groups g ON g.article_id=a.id', ()
+        if wide_digest(params):
+            top_groups = f"""top_groups AS MATERIALIZED (
+                SELECT g.group_id FROM article_groups g JOIN articles a ON a.id=g.article_id
+                WHERE TRUE {conditions} GROUP BY g.group_id ORDER BY count(*) DESC LIMIT 3000
+            ), """
+            group_join = 'JOIN article_groups g ON g.article_id=a.id AND g.group_id IN (SELECT group_id FROM top_groups)'
+            group_values = tuple(filter_values)
         return f"""
-            WITH scoped AS MATERIALIZED (
+            WITH {top_groups}scoped AS MATERIALIZED (
                 SELECT a.id, a.published_date, g.group_id, g.is_representative, s.publisher,
                        g.group_id IS NOT NULL AS grouped, COALESCE(g.group_id, a.id) AS event_id,
                        {SHORT_TITLE_SQL} AS short_title, a.title ~ %s AS routine_title
-                FROM articles a LEFT JOIN article_groups g ON g.article_id=a.id
+                FROM articles a {group_join}
                 LEFT JOIN LATERAL (
                     SELECT publisher FROM article_sources WHERE article_id=a.id OFFSET 0
                 ) s ON TRUE
@@ -5326,7 +5360,7 @@ def candidate_query(params: dict, vector: str | None, candidate_ids=None, *, cor
                    short_title, routine_title, latest_match, publisher
             FROM ranked JOIN coverage USING (grouped, event_id) WHERE position=1
             ORDER BY routine_title, publisher_count DESC, article_count DESC, short_title, latest_match DESC, id DESC LIMIT %s
-        """, (ROUTINE_TITLE, *filter_values, VECTOR_CANDIDATES)
+        """, (*group_values, ROUTINE_TITLE, *filter_values, VECTOR_CANDIDATES)
     excluded = params.get('excluded_categories')
     category_sql, category_values = category_flag(excluded) if excluded else category_mismatch_flag(params)
     category_column = 'category_excluded' if excluded else 'category_mismatch'
@@ -5853,6 +5887,9 @@ def stats_query(keywords: list[str], candidate_ids=None, params: dict | None = N
 def collect_core_stats(conn, params: dict, core: dict[int, bool], terms: dict, *, related_ids: list[int] | None = None,
                        cover_months: bool = False, include_keywords: bool = True) -> dict:
     # 기사와 기사 키워드의 ID 인덱스를 순서대로 읽어 빈도가 높은 검색의 무작위 접근을 줄인다.
+    if wide_digest(params):
+        # 긴 기간 요약은 기사 전체의 키워드·월별 대표 사건 집계가 제한 시간을 넘어 월별 기사 수만 센다.
+        cover_months = include_keywords = False
     ids = sorted(related_ids if related_ids is not None else core)
     title_ids = [article_id for article_id in ids if core.get(article_id)] if cover_months else None
     # 표시용 키워드에서 질문에 이미 쓰인 핵심어와 별칭을 뺀다.
