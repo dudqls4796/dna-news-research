@@ -233,7 +233,7 @@ export function Trend({ stats, selectedMonth, onSelectMonth, onClear }) {
   const total = visibleMonths.reduce((sum, month) => sum + month.count, 0)
   const range = visibleMonths.length ? `${visibleMonths[0].month.replace('-', '.')} — ${visibleMonths.at(-1).month.replace('-', '.')}` : ''
   return <section id="trend" className="section"><div className="section-inner rounded-[14px] bg-white p-8">
-    <div className="section-heading flex items-end justify-between gap-4"><div><h2>월별 기사 추이</h2><p>관련 기사 수 {number(total)}건</p>
+    <div className="section-heading flex items-end justify-between gap-4"><div><h2>월별 기사 추이</h2><p>보도량 {number(total)}건 <small className="trend-count-note">{sameReportCountNote}</small></p>
       {(stats.basis_label || stats.basis) && <p>{stats.basis_label || (stats.basis === 'related' ? '연관 결과 기준' : stats.basis)}</p>}</div>{range && <span className={tag}>{range}</span>}</div>
     <div className="chart-card bg-white">
       <div className="chart-title flex flex-wrap items-center justify-between gap-2"><div><span>ARTICLE TREND</span><b>월별 보도량</b></div>
@@ -413,8 +413,9 @@ export function ArticleResults({ result, question, filters, sort, onDisplayChang
 
   return <section id="articles" className="section"><div className="section-inner rounded-[14px] bg-white p-8">
     <div className="section-heading flex flex-wrap items-end justify-between gap-4"><div>
-      <h2 id="article-list-heading" tabIndex={-1}>{monthView ? <>{monthLabel(monthView.month)} 기사 <span>{number(monthView.count)}</span> <small className="trend-count-note">{sameReportCountNote}</small></> : <>관련 기사 <span>{number(visibleArticles.length)}</span></>}</h2>
-      {monthView && <p className="month-filter-label">그래프에서 선택한 달의 기사입니다. <button type="button" className="underline" onClick={monthView.onClear}>전체 기간 보기</button></p>}
+      <h2 id="article-list-heading" tabIndex={-1}>{monthView ? <>{monthLabel(monthView.month)} 기사 <span>{number(monthView.count)}</span> <small className="trend-count-note">{sameReportCountNote}</small></> : <>사건별 기사 <span>{number(visibleArticles.length)}</span></>}</h2>
+      {monthView ? <p className="month-filter-label">그래프에서 선택한 달의 기사입니다. <button type="button" className="underline" onClick={monthView.onClear}>전체 기간 보기</button></p>
+        : <p className="month-filter-label">검색 결과를 사건별로 묶은 기사입니다. 동일 보도까지 센 위 보도량과는 기준이 다릅니다. 막대를 선택하면 그 달의 보도 기사를 모두 볼 수 있습니다.</p>}
       <p>관련도는 기사 제목과 검색 주제의 유사도 또는 제목·키워드 일치를 반영한 참고값입니다.</p></div>
       <div className="actions flex flex-wrap gap-1.5">
         <button type="button" className={outline} disabled={!saveable.length || actions.busy} aria-pressed={saveable.length > 0 && allSaved}

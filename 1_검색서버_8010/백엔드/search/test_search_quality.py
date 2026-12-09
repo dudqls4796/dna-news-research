@@ -22,7 +22,7 @@ def test_core_query_seeds_three_required_terms_by_frequency_before_publisher_fil
     assert engine.find_core_articles(conn, params, None, terms) == {17: True}
     lookup, _ = queries.call_args_list[0].args
     sql, values = queries.call_args_list[1].args
-    assert 'LIMIT 16385' in lookup
+    assert 'LIMIT 65537' in lookup
     candidates, _, matched = sql.partition('), matched AS MATERIALIZED')
     assert '%예%비%율%' in values and ['예비율'] in values
     assert 'article_sources' not in candidates and 'article_sources' in matched
@@ -1534,3 +1534,26 @@ def test_inflected_required_term_is_reduced_to_noun(monkeypatch, word, stem):
         assert engine.inflected_term_stem('사면') == '사면'
     finally:
         engine.inflected_term_stem.cache_clear()
+
+
+def test_joined_company_name_keeps_other_question_terms(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 5)
+    source = '네이버 웹툰 미국 상장'
+    params = {'q': source, 'keywords': ['네이버웹툰', '미국상장']}
+    raw = {'required_terms': ['네이버웹툰', '미국', '상장'], 'supporting_terms': [], 'keywords': ['네이버웹툰', '미국상장']}
+    required = engine.question_term_partition(raw, params, source)['required_terms']
+    assert {'네이버', '웹툰', '상장'} <= set(required)
+
+
+def test_model_supporting_rare_word_without_overlap_stays_supporting(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 0)
+    source = '부린이 청약'
+    params = {'q': source, 'keywords': ['청약']}
+    raw = {'required_terms': ['청약'], 'supporting_terms': ['부린이']}
+    partition = engine.question_term_partition(raw, params, source)
+    assert partition['required_terms'] == ['청약']
+    assert '부린이' in partition['supporting_terms']
+
+
+def test_incident_compound_matches_either_word():
+    assert {'사건', '사고'} <= set(engine.core_keyword_forms('사건사고'))

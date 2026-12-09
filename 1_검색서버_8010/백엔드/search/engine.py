@@ -251,7 +251,7 @@ TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
 PROMPT_REVISION = 'v0.2.20'
-QUERY_REVISION = 'v0.2.334'
+QUERY_REVISION = 'v0.2.335'
 TIMELINE_REVISION = 'v0.2.160'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
@@ -1725,7 +1725,10 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
     places = QUESTION_PLACES.intersection(words) - set(context)
     compounds = {word for field in ('keywords', 'required_terms') if isinstance(raw.get(field), list)
                  for word in raw[field] if isinstance(word, str)}
+    # '일본여행'처럼 지명과 붙여 쓴 주제만 대상으로 줄인다('네이버웹툰'은 상호라 다른 낱말도 남긴다).
+    # 넷 이상 낱말이 남은 질문('네이버 웹툰 미국 상장')은 줄이지 않는다.
     joined = any(left + right in compounds and left + right not in QUERY_COMPOUND_ALIASES
+                 and QUESTION_PLACES.intersection((left, right))
                  for left, right in zip(words, words[1:]))
     if not (meta or broad or places or trend or request_free != source or joined or has_modifier):
         return None
@@ -1743,7 +1746,7 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
         if not candidates and not meta:
             return None
     required = sorted(candidates, key=lambda word: word not in places)
-    if broad or joined:
+    if broad or (joined and len(required) <= 3):
         # 개요 요청에서도 대상·소속 다음에 나오는 분야를 보존한다.
         required = required[:max(3 if meta and broad else 2, len(places))]
     supporting = [word for word in words if word in optional and word not in required and word not in meta]
@@ -2061,6 +2064,18 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
             demoted = sparse_required_demotions(required, anchors)
             supporting.extend(word for word in required if word in demoted)
             required = [word for word in required if word not in demoted]
+    if len(required) == 2 and not comparison:
+        # 모델이 보조어로 둔 낯선 표현('부린이')이 원문 복원으로 필수어가 됐는데 함께 나온 기사가 없으면 되돌린다.
+        entities = {*people, *query_entities(source)}
+        optional = [word for word in required if word in model_support and word not in entities]
+        if len(optional) == 1:
+            try:
+                if keyword_cooccurrence(tuple(required), limit=1) == 0:
+                    supporting.extend(optional)
+                    required = [word for word in required if word not in optional]
+            # ponytail: 판정용 조회라 DB 오류·테스트 대역이면 기존 필수어를 유지한다.
+            except Exception:
+                pass
     # 모델이 활용형('반등했나', '올렸어')을 필수어로 내면 제목과 맞지 않는다. 명사+하다/되다는 명사로 줄이고,
     # 동사 활용형은 순위 계산용 보조어로 돌린다.
     protected = {*people, *query_entities(source)}
@@ -4731,7 +4746,7 @@ CORE_KEYWORD_ALIASES = {
     '국민의힘': ('국힘',), '국힘': ('국민의힘',), '전당대회': ('전당 대회', '당권 경쟁'),
     '꽃값': ('꽃 값', '꽃가격', '꽃 가격'),
     '카카오': ENTITY_ALIASES['카카오톡'], '카카오톡': ('카카오',),
-    '배달앱': ('배달 앱', '배달'), '의대': ('의과대학', '의과 대학'),
+    '배달앱': ('배달 앱', '배달'), '사건사고': ('사건', '사고'), '의대': ('의과대학', '의과 대학'),
     '공연': ('해외공연', '해외 공연', '국내공연', '국내 공연'),
 }
 COMPANY_ALIASES = {
@@ -5204,7 +5219,7 @@ def find_core_articles(conn, params: dict, vector: str | None, terms: dict) -> d
     if params.get('_automatic_question') and len(terms) >= 3:
         forms = {word: core_keyword_forms(word) for word in terms}
         rows = conn.execute('''SELECT word, (SELECT count(*) FROM (
-            SELECT 1 FROM article_keywords WHERE keyword=word LIMIT 16385) bounded) AS n
+            SELECT 1 FROM article_keywords WHERE keyword=word LIMIT 65537) bounded) AS n
             FROM unnest(%s::text[]) words(word)''', (sorted({form for variants in forms.values() for form in variants}),)).fetchall()
         counts = {row['word']: row['n'] for row in rows}
         frequencies = {word: sum(counts.get(form, 0) for form in variants) for word, variants in forms.items()}
