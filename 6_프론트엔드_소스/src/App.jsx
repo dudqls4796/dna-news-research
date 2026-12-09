@@ -39,6 +39,7 @@ async function saveArticlesAsPdf(articles, options, setNote) {
 }
 
 function ChartIcon() { return <svg className="chart-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 4v16h16M7 15l4-4 3 2 5-6" /><path d="M16 7h3v3" /></svg> }
+function NewspaperIcon() { return <svg className="chart-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5.5 20.5h13a2 2 0 0 0 2-2v-14a2 2 0 0 0-2-2h-11a2 2 0 0 0-2 2v14" /><path d="M5.5 7.5h-3v11a2 2 0 0 0 4 0" /><rect x="8.5" y="5.5" width="3.5" height="3.5" /><path d="M14.5 7.5h3M8.5 11.5h9M8.5 14.5h9M8.5 17.5h9" /></svg> }
 function Bookmark({ filled = false }) { return <svg className="bookmark-icon" viewBox="0 0 24 24" aria-hidden="true" fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"><path d="M6 3.5h12v17l-6-4-6 4z" /></svg> }
 function LinkIcon({ status }) { return <svg className="bookmark-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{status === '복사됨' ? <path d="M5 12l4 4L19 6" /> : status === '복사 실패' ? <><path d="M12 3L2.5 20h19L12 3z" /><path d="M12 9v4m0 3h.01" /></> : <><path d="M10 13a5 5 0 0 0 7.1 0l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1" /><path d="M14 11a5 5 0 0 0-7.1 0l-2 2a5 5 0 0 0 7.1 7.1l1.1-1.1" /></>}</svg> }
 function BrandLogo({ className }) { return <span className={className} role="img" aria-label="DNA"><svg className="dna-login-symbol" viewBox="0 0 430 480" aria-hidden="true"><image href={logoUrl} width="1200" height="480" /></svg><span className="dna-login-word" aria-hidden="true">D<span>N</span>A</span></span> }
@@ -55,7 +56,7 @@ function QuickSidebar({ items, active, navigate }) {
   useEffect(() => { function resize() { setPosition(p => p ? clamp(p.x, p.y) : p) } window.addEventListener('resize', resize); return () => window.removeEventListener('resize', resize) }, [])
   return <aside ref={rail} className="quick-sidebar" aria-label="빠른 메뉴" style={position ? { left: position.x, top: position.y, transform: 'none' } : undefined}>
     <button type="button" className="rail-handle" aria-label="빠른 메뉴 이동: 방향키 또는 드래그" title="드래그하여 빠른 메뉴 이동" onPointerDown={down} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onKeyDown={key}><span aria-hidden="true">⠿</span></button>
-    <nav>{items.map(([id, label, icon]) => <a href={'#' + id} key={id} title={label} aria-label={label} className={active === id ? 'selected' : ''} aria-current={active === id ? 'location' : undefined} onClick={e => navigate(e, id)}><span aria-hidden="true">{id === 'favorites' ? <Bookmark filled={active === id} /> : id === 'trend' ? <ChartIcon /> : icon}</span></a>)}</nav>
+    <nav>{items.map(([id, label, icon]) => <a href={'#' + id} key={id} title={label} aria-label={label} className={active === id ? 'selected' : ''} aria-current={active === id ? 'location' : undefined} onClick={e => navigate(e, id)}><span aria-hidden="true">{id === 'favorites' ? <Bookmark filled={active === id} /> : id === 'trend' ? <ChartIcon /> : id === 'articles' ? <NewspaperIcon /> : icon}</span></a>)}</nav>
   </aside>
 }
 
