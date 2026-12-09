@@ -1673,8 +1673,12 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
             copula_ending = True
         if len(parts) >= 2 and (parts[-1].tag, parts[-1].form) == ('XSN', '들'):
             parts.pop()  # '의사들'은 '의사' 기사와 같은 대상이다.
+        # '한동훈'이 '한(관형사)+동훈'으로 갈리면 붙어 있는 한 글자 관형사는 성으로 본다.
+        surname = (len(parts) >= 2 and parts[0].tag == 'MM' and len(parts[0].form) == 1 and parts[1].tag == 'NNP'
+                   and parts[1].start == parts[0].start + 1)
         if (parts and parts[0].start == match.start()
-                and (genitive_noun or all(part.tag in {'NNP', 'NNG', 'NNB', 'SL', 'SN', 'XPN', 'XSN'} for part in parts))):
+                and (genitive_noun or all(part.tag in {'NNP', 'NNG', 'NNB', 'SL', 'SN', 'XPN', 'XSN'}
+                                          for part in parts[surname:]))):
             end = parts[-1].start + parts[-1].len
             word = source[match.start():end]
             if len(word) < 2 or (end != match.end() and not copula_ending

@@ -1748,3 +1748,9 @@ def test_proper_noun_ending_like_particle_is_kept():
     stems = {surface: noun for surface, noun, _ in engine.question_nouns('김정은 방러')}
     assert stems['김정은'] == '김정은'
     assert {surface: noun for surface, noun, _ in engine.question_nouns('서울은 추워')}['서울은'] == '서울'
+
+
+def test_surname_split_as_determiner_is_joined():
+    nouns = {surface: noun for surface, noun, _ in engine.question_nouns('한동훈은 뭐 하고 있어')}
+    assert nouns['한동훈은'] == '한동훈'
+    assert '한' not in {noun for _, noun, _ in engine.question_nouns('한 사람')}
