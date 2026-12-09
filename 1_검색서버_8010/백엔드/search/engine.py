@@ -1683,6 +1683,8 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
             if (match[0] == word + '이' and len(parts) == 1 and parts[0].tag == 'NNP'
                     and keeps_final_i(match[0], word)):
                 word = match[0]
+            elif word != match[0] and [(t.form, t.tag) for t in question_tokens(match[0])] == [(match[0], 'NNP')]:
+                word = match[0]  # 문장 속에서 '김정+은'으로 갈려도 낱말 하나로는 고유명사 '김정은'이다.
             named = any(part.tag == 'NNP' for part in parts) or bool(re.search(r'[A-Z]{2,}', word))
             nouns.append((match[0], word, named))
     return tuple(nouns)

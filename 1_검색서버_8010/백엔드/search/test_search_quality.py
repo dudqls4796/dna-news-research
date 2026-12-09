@@ -1742,3 +1742,9 @@ def test_earnings_title_scan_splits_lookahead():
     cue, excluded = values
     assert re.search(cue, '삼성전자 영업이익 급증') and re.search(excluded, '성과급 잔치')
     assert not cue.startswith('^(?!')
+
+
+def test_proper_noun_ending_like_particle_is_kept():
+    stems = {surface: noun for surface, noun, _ in engine.question_nouns('김정은 방러')}
+    assert stems['김정은'] == '김정은'
+    assert {surface: noun for surface, noun, _ in engine.question_nouns('서울은 추워')}['서울은'] == '서울'
