@@ -1659,3 +1659,10 @@ def test_country_initial_is_not_required(monkeypatch):
            'supporting_terms': [], 'subject_names': ['한화오션', '미 해군']}
     result = engine.question_term_partition(raw, {'keywords': [], 'q': '한화오션 미 해군'}, '한화오션 미 해군')
     assert result['required_terms'] == ['한화오션', '해군']
+
+
+def test_oil_price_cue_skips_reason_word():
+    pattern = engine.term_title_pattern('유가')
+    assert not re.search(pattern, '다시 그림을 그릴 이유가 됐죠') and not re.search(pattern, '마음의 여유가 없다')
+    assert not re.search(pattern, '이태원 유가족 기자회견') and not re.search(pattern, '유가증권시장 상장')
+    assert re.search(pattern, '국제유가 급등') and re.search(pattern, '고유가 시대')
