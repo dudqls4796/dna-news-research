@@ -1645,3 +1645,9 @@ def test_lone_season_word_becomes_required(monkeypatch):
     raw = {'keywords': [], 'required_terms': ['이벤트'], 'supporting_terms': ['연말'], 'subject_names': []}
     result = engine.question_term_partition(raw, {'keywords': [], 'q': '연말 이벤트'}, '연말 이벤트')
     assert result['required_terms'] == ['이벤트', '연말']
+
+
+def test_stock_price_aspect_needs_word_start():
+    pattern = engine.TOPIC_ASPECTS['주가']
+    assert not re.search(pattern, '호주가 옳았다') and not re.search(pattern, '자사주가 늘었다')
+    assert re.search(pattern, '쿠팡 주가 하락')

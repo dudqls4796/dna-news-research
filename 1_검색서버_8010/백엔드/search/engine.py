@@ -148,7 +148,7 @@ EARNINGS_ASPECT_CUES = rf'{EARNINGS_CUES}|분기'
 EARNINGS_ADJACENT = (r'성과\s*급|연봉|급여|월급|보너스|'
                      r'수익률.{0,20}(?:인증|자랑)|(?:개인\s*투자자|개미|인증|자랑).{0,20}수익률')
 TOPIC_ASPECTS = {
-    '주가': (r'주가(?!\s*조작)|주식(?!\s*회사)|증시|코스피|코스닥|시총|시가\s*총액|'
+    '주가': (r'(?<![가-힣])주가(?!\s*조작)|주식(?!\s*회사)|증시|코스피|코스닥|시총|시가\s*총액|'
            r'52\s*주(?!년)|신고가|신저가|급등|급락|외국인.{0,8}순\s*매[수도]|목표가'),
     '실적': rf'^(?!.*(?:{EARNINGS_ADJACENT})).*(?:{EARNINGS_ASPECT_CUES})',
     '재판': r'재판|법정|법원|공판|심리|선고|판결|항소|상고',
@@ -3012,7 +3012,7 @@ def timeline_summary_input(events: list[dict]) -> list[dict]:
 
 def is_price_timeline(params: dict) -> bool:
     topic = params['q'] or ' '.join(params['keywords'])
-    measures = (r'주가(?!\s*조작)|주식\s*시세|증시|코스피|코스닥|다우\s*지수|나스닥(?:\s*지수)?|'
+    measures = (r'(?<![가-힣])주가(?!\s*조작)|주식\s*시세|증시|코스피|코스닥|다우\s*지수|나스닥(?:\s*지수)?|'
                 r'주가지수|환율|(?:기준|시장|대출|예금)?\s*금리|국채\s*수익률|'
                 r'시세|금값|유가|집값|물가|가격(?!\s*담합)')
     return bool(re.search(rf'(?<!\w)(?:{measures})(?:{ALIAS_PARTICLE})?(?!\w)', topic, re.IGNORECASE))
@@ -3635,7 +3635,7 @@ def monthly_timeline_title_rules(params: dict) -> tuple[list[str], str]:
                    {'급락', '하락', '약세', '하한가', '신저가', '최저가'}]
         rising = [cue for cue, direction in MONTH_DIRECTION.items() if direction in
                   {'급등', '상승', '반등', '회복', '신고가', '최고가', '강세', '상한가'}]
-        terms['주가'] = r'주가(?!\s*조작)|주식(?!\s*회사)|신고가|신저가|상한가|하한가'
+        terms['주가'] = r'(?<![가-힣])주가(?!\s*조작)|주식(?!\s*회사)|신고가|신저가|상한가|하한가'
         names = [terms[word] for word in params['keywords'] if word != '주가' and word not in directions]
         if len(names) == 1:
             terms['주가'] += rf'|(?:{names[0]})\s*[,，:]?\s*\d+(?:[.,]\d+)?\s*%'
