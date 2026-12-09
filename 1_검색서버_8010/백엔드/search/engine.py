@@ -1460,6 +1460,15 @@ def ground_query_term(word: str, source: str, names=()) -> str | None:
     return restored
 
 
+def adverb_or_predicate(word: str) -> bool:
+    """'솔직히'·'결국' 같은 부사나 '받을' 같은 용언 활용형은 검색 대상어가 아니다."""
+    if not re.fullmatch(r'[가-힣]+', word):
+        return False
+    tags = [token.tag for token in question_tokens(word)]
+    return tags in (['MAG'], ['MAJ']) or (len(tags) > 1 and tags[0].startswith('V')
+                                         and all(tag.startswith('E') for tag in tags[1:]))
+
+
 def merge_query_compounds(required: list[str], source: str) -> list[str]:
     """'대만 해협'처럼 띄어 쓴 등록 합성어는 한 낱말로 합친다."""
     for compound, aliases in QUERY_COMPOUND_ALIASES.items():
@@ -1472,8 +1481,10 @@ def merge_query_compounds(required: list[str], source: str) -> list[str]:
 
 def normalize_required_terms(required: list[str], supporting: list[str], source: str, names=()) -> list[str]:
     """질문에 있는 필수어를 보존하고, 겹치는 구절을 정리한다."""
-    required = merge_query_compounds([grounded for word in required
-                                      if (grounded := ground_query_term(word, source, names))], source)
+    required = [grounded for word in required if (grounded := ground_query_term(word, source, names))]
+    if any(not adverb_or_predicate(word) for word in required):
+        required = [word for word in required if not adverb_or_predicate(word)]
+    required = merge_query_compounds(required, source)
     if any(set(word.split()) - PROCEDURAL_WORDS for word in required):
         required = [' '.join(part for part in word.split() if part not in PROCEDURAL_WORDS) for word in required]
     required = list(dict.fromkeys(filter(None, required)))
@@ -1709,7 +1720,8 @@ def question_spelling_corrections(source: str) -> dict[str, str]:
     registered = (CORE_FILLER | ASK_STOPWORDS | QUESTION_META_TERMS | QUESTION_DEICTICS | set(QUESTION_INTENT_TERMS)
                   | QUESTION_PLACES | set(ENTITY_ALIASES) | set(COMPANY_ALIASES) | REGISTERED_PERSON_NAMES)
     eligible = [word for word in words if re.fullmatch(r'[가-힣]{3,8}', word)
-                and word not in registered and stems.get(word, word) == word]
+                and word not in registered and stems.get(word, word) == word
+                and 'VCP' not in {token.tag for token in question_tokens(word)}]
     if not eligible or len(words) > 8:
         return {}
     try:
@@ -1803,7 +1815,8 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
                   # '늘어난'·'어려운'·'들어'처럼 용언만 남은 말은 대상이 아니다.
                   and (not has_modifier or word in nouns)
                   and not (re.fullmatch(r'[가-힣]+', word)
-                           and question_tokens(word)[:1] and question_tokens(word)[0].tag.startswith('V'))]
+                           and question_tokens(word)[:1] and question_tokens(word)[0].tag.startswith('V'))
+                  and not adverb_or_predicate(word)]
     if len(candidates) > 4:
         # 긴 서술형 질문은 원문 낱말을 모두 필수어로 쓰지 않고 모델의 대상 분류를 따른다.
         return None

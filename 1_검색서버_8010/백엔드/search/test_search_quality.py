@@ -1726,3 +1726,9 @@ def test_source_partition_keeps_model_target_when_trimming():
 
 def test_colloquial_fillers_dropped():
     assert {'요새', '얘기'} <= engine.TOPIC_FILLER
+
+
+def test_adverbs_and_predicates_are_not_terms():
+    assert engine.adverb_or_predicate('솔직히') and engine.adverb_or_predicate('그래서')
+    assert engine.adverb_or_predicate('받을')
+    assert not engine.adverb_or_predicate('국민연금') and not engine.adverb_or_predicate('은퇴')
