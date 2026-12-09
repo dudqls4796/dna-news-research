@@ -1805,7 +1805,14 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
         candidates = [word for word in words if word in broad or word in trend]
         if not candidates and not meta:
             return None
-    required = sorted(candidates, key=lambda word: word not in places)
+    model_required = {canonical_keyword(word) for word in raw.get('required_terms') or [] if isinstance(word, str)}
+    model_support = {part for word in raw.get('supporting_terms') or [] if isinstance(word, str) for part in word.split()}
+    # 개수를 줄일 때는 모델이 대상으로 고른 낱말을 앞에, 보조어로 고른 낱말('나이 든')을 뒤에 둔다.
+    # '나이 든'처럼 수식어 앞에 붙은 낱말은 수식 구의 일부다.
+    modifier_heads = {canonical_keyword(stems.get(left, left)) for left, right in zip(request_words, request_words[1:])
+                      if right in modifiers}
+    required = sorted(candidates, key=lambda word: (word not in places, word not in model_required,
+                                                    word in model_support, word in modifier_heads))
     if broad or (joined and len(required) <= 3):
         # 개요 요청에서도 대상·소속 다음에 나오는 분야를 보존한다.
         required = required[:max(3 if meta and broad else 2, len(places))]
