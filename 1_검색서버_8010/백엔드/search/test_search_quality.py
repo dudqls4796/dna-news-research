@@ -1651,3 +1651,11 @@ def test_stock_price_aspect_needs_word_start():
     pattern = engine.TOPIC_ASPECTS['주가']
     assert not re.search(pattern, '호주가 옳았다') and not re.search(pattern, '자사주가 늘었다')
     assert re.search(pattern, '쿠팡 주가 하락')
+
+
+def test_country_initial_is_not_required(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 5)
+    raw = {'keywords': ['한화오션', '미해군'], 'required_terms': ['한화오션', '미', '해군'],
+           'supporting_terms': [], 'subject_names': ['한화오션', '미 해군']}
+    result = engine.question_term_partition(raw, {'keywords': [], 'q': '한화오션 미 해군'}, '한화오션 미 해군')
+    assert result['required_terms'] == ['한화오션', '해군']

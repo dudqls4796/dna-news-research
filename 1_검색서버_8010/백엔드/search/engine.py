@@ -2041,6 +2041,9 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
     given_names = {part for name in people if ' ' in name and len(name.split()[-1]) >= 2 for part in name.split()[:-1]}
     required = list(dict.fromkeys(word.split()[-1] if word in people and ' ' in word and len(word.split()[-1]) >= 2
                                   else word for word in required if word not in given_names))
+    if len([word for word in required if word not in COUNTRY_INITIALS]) >= 2:
+        # '미 해군'의 '미'처럼 한 글자 나라 약칭은 기사 키워드에 거의 없어 뒤 낱말을 꾸미는 말로 본다.
+        required = [word for word in required if word not in COUNTRY_INITIALS]
     if re.search(rf'(?<!\w)군\s+(?:복무|전역|제대)(?:{ALIAS_PARTICLE})?(?!\w)', normalized_source):
         # 복무 상태를 수식하는 '군'은 독립 대상과 달리 같은 기사에 따로 나올 필요가 없다.
         required = [word for word in required if word != '군']
@@ -4765,6 +4768,7 @@ def timeline_context_label(params: dict) -> str:
                            or national_team_sports(params.get('q', ''), params.get('keywords', ()))) else ''
 
 
+COUNTRY_INITIALS = {'미', '중', '일', '러'}
 CORE_FILLER = TIMELINE_ASPECT_FILLER | WEB_FILLER | {
     '위한', '위해', '열리는', '최적', '최적의', '추천', '사유', '분석', '원인', '이슈',
     '내린다던데', '받았어', '근황',
