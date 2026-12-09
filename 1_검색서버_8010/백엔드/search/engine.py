@@ -2043,7 +2043,10 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         protected_general = {word.casefold() for word in protected}
         if (0 < frequencies[specific] * 10 <= frequencies[general] and frequencies[general] >= 25000
                 and general_key in selected and selected <= {specific_key, general_key}
-                and general_key not in protected_general and specific_key not in context_keys):
+                and general_key not in protected_general and specific_key not in context_keys
+                # '설마'·'혹시' 같은 부사는 드물어도 대상이 아니다.
+                and not (re.fullmatch(r'[가-힣]+', specific)
+                         and [token.tag for token in question_tokens(specific)][:1] == ['MAG'])):
             normalized = [specific]
             supporting.append(general)
             # 지명이 지역 범위를 꾸미는 짧은 검색은 기존 빈도 보정을 유지한다.
