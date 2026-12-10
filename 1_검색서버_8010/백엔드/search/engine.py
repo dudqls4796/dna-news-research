@@ -993,6 +993,20 @@ def keyword_cooccurrence(words: tuple[str, ...], *, limit: int = SPARSE_REQUIRED
         """, (list(words), len(words), limit)).fetchone()[0]
 
 
+@lru_cache(maxsize=512)
+def keyword_cooccurrence_in_range(words: tuple[str, ...], start: str | None, end: str | None, *, limit: int = 3) -> int:
+    """기간 안 기사 중 기사 키워드에 모든 낱말이 함께 있는 기사 수를 limit까지 센다."""
+    with psycopg.connect(**connection_options(Path(os.environ.get("BIGKINDS_ENV_FILE", str(DEFAULT_ENV)))),
+                          autocommit=True, connect_timeout=10,
+                          options="-c default_transaction_read_only=on -c statement_timeout=800") as conn:
+        return conn.execute("""
+            SELECT count(*) FROM (SELECT k.article_id FROM article_keywords k JOIN articles a ON a.id=k.article_id
+                                  WHERE k.keyword = ANY(%s) AND a.published_date >= COALESCE(%s::date, '-infinity')
+                                    AND a.published_date <= COALESCE(%s::date, 'infinity')
+                                  GROUP BY k.article_id HAVING count(DISTINCT k.keyword) = %s LIMIT %s) AS hits
+        """, (list(words), start, end, len(words), limit)).fetchone()[0]
+
+
 def sparse_required_demotions(required: list[str], anchors: set[str], *, floor: int = 3,
                               minimum: int = SPARSE_REQUIRED_MIN) -> set[str]:
     demoted: set[str] = set()
@@ -2325,6 +2339,22 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
                     supporting.extend(optional)
                     required = [word for word in required if word not in optional]
             # ponytail: 판정용 조회라 DB 오류·테스트 대역이면 기존 필수어를 유지한다.
+            except Exception:
+                pass
+    start, end = params.get('date_from'), params.get('date_to')
+    if len(required) == 2 and not comparison and (start or end):
+        # '이번 주 한파 특보'처럼 좁은 기간에서 뒤쪽 문맥어까지 함께 달린 기사가 거의 없으면 순위 계산으로 돌린다.
+        # 뒤쪽 낱말만 내리고, 인명·고유명사는 지킨다. 앞 낱말이 지명이거나 기간 안 기사가 10건도 안 되면
+        # 남는 주제가 너무 넓거나 좁아('지난 주말 광화문 집회' → 광화문 맛집 기사) 그대로 둔다.
+        first, last = sorted(required, key=lambda word: (source.find(word) < 0, source.find(word)))
+        place = first in QUESTION_PLACES or (LOCAL_PLACE_WORD.fullmatch(first) and first not in NON_PLACE_WORDS)
+        if last not in {*people, *query_entities(source)} and not place:
+            try:
+                if (keyword_cooccurrence_in_range(tuple(required), start, end) < 3
+                        and keyword_cooccurrence_in_range((first,), start, end, limit=10) >= 10):
+                    supporting.append(last)
+                    required = [first]
+            # ponytail: 판정용 조회라 DB 오류·시간초과면 기존 필수어를 유지한다.
             except Exception:
                 pass
     # 모델이 활용형('반등했나', '올렸어')을 필수어로 내면 제목과 맞지 않는다. 명사+하다/되다는 명사로 줄이고,

@@ -1657,6 +1657,19 @@ def test_three_terms_with_single_overlap_drop_generic_word(monkeypatch):
     assert '레고랜드' in result['required_terms'] and len(result['required_terms']) == 2
 
 
+def test_dated_two_terms_drop_trailing_context_when_sparse(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 50)
+    counts = {('한파', '특보'): 1, ('한파',): 10}
+    monkeypatch.setattr(engine, 'keyword_cooccurrence_in_range', lambda words, start, end, **_: counts.get(words, 0))
+    raw = {'keywords': ['한파'], 'required_terms': ['한파', '특보'], 'supporting_terms': [], 'subject_names': []}
+    params = {'keywords': [], 'q': '이번 주 한파 특보', 'date_from': '2026-12-07', 'date_to': '2026-12-11'}
+    result = engine.question_term_partition(raw, params, '이번 주 한파 특보')
+    assert result['required_terms'] == ['한파'] and '특보' in result['supporting_terms']
+    counts[('한파', '특보')] = 3
+    engine_result = engine.question_term_partition(raw, params, '이번 주 한파 특보')
+    assert engine_result['required_terms'] == ['한파', '특보']
+
+
 def test_lone_season_word_becomes_required(monkeypatch):
     monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 50)
     raw = {'keywords': [], 'required_terms': ['이벤트'], 'supporting_terms': ['연말'], 'subject_names': []}
