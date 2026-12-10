@@ -556,7 +556,8 @@ def test_cyber_rekka_stays_core_when_model_requires_punishment(convert_with_mode
 def test_numeric_subject_does_not_ground_a_fabricated_date(convert_with_model, topic, fragment):
     result = convert_with_model(topic, q=fragment, keywords=[fragment], required_terms=[fragment],
                                 date_from='2026-11-04', date_to='2026-11-04')
-    assert result['q'] == topic
+    # '2차전지'는 기사 키워드 표기인 '이차전지'로 바꿔 검색한다.
+    assert result['q'] == topic.replace('2차전지', '이차전지')
     assert result['date_from'] is result['date_to'] is None
     assert fragment not in result['required_terms'] and fragment not in result['keywords']
 
@@ -583,9 +584,9 @@ def test_four_day_workweek_recovers_one_required_term_and_spacing_alias(convert_
     ('11월 4일부터 8일까지', '2026-11-04', '2026-11-08'),
 ])
 def test_day_numbers_with_date_context_are_removed(convert_with_model, phrase, start, end):
-    result = convert_with_model(f'{phrase} 2차전지', today=date(2026, 11, 24), keywords=['2차전지'])
-    assert (result['q'], result['date_from'], result['date_to']) == ('2차전지', start, end)
-    assert result['required_terms'] == ['2차전지']
+    result = convert_with_model(f'{phrase} 2차전지', today=date(2026, 11, 24), keywords=['이차전지'])
+    assert (result['q'], result['date_from'], result['date_to']) == ('이차전지', start, end)
+    assert result['required_terms'] == ['이차전지']
 
 
 @pytest.mark.parametrize(('phrase', 'topic', 'required'), [

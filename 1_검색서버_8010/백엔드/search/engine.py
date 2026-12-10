@@ -2325,6 +2325,12 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
             pass
     # '원전 관련주'의 '관련주'·'수혜주'는 기사 키워드에 드물다. 함께 나온 기사가 적으면 보조어로 내리고 '주가'로 순위를 매긴다.
     theme = [word for word in required if word in STOCK_THEME_WORDS]
+    # '이차전지 관련주 급락'에서 앞선 단계가 주제어를 내렸으면, 테마어 앞의 주제어를 되살린다.
+    subject = next((word for word in supporting if theme and word not in STOCK_THEME_WORDS
+                    and 0 <= source.find(word) < source.find(theme[0])), None)
+    if subject:
+        required = [subject, *required]
+        supporting = [word for word in supporting if word != subject]
     if theme and len(required) > len(theme):
         try:
             if keyword_cooccurrence(tuple(required), limit=20) < 20:
@@ -2402,6 +2408,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     ask = QUESTION_COMPOUND_DASH.sub('-', ask)
     # 기사 키워드는 '5·18'·'6·25'·'12·3'을 '5.18'처럼 점으로 쓴다.
     ask = re.sub(r'(?<![\d.])(\d{1,2})\s*[·ㆍ・‧]\s*(\d{1,2})(?![\d.])', r'\1.\2', ask)
+    # 기사 키워드는 '이차전지'(490건)가 '2차전지'(11건)보다 훨씬 많다. 제목은 별칭으로 두 표기 모두 찾는다.
+    ask = re.sub(r'(?<!\d)2\s*차\s*전지', '이차전지', ask)
     ask, publisher = split_question_publisher(ask)
     ask = QUESTION_ARTICLE_SUBSET.sub(' ', ask)
     # '가장 많이 보도된 사건'은 보도량 순위 요청이라 주요 뉴스 요약과 같은 질문으로 본다.
@@ -5025,6 +5033,7 @@ CORE_KEYWORD_ALIASES = {
     '국민의힘': ('국힘',), '국힘': ('국민의힘',), '전당대회': ('전당 대회', '당권 경쟁'),
     '꽃값': ('꽃 값', '꽃가격', '꽃 가격'),
     '사과값': ('사과 값', '사과가격', '사과 가격'),
+    '2차전지': ('이차전지',), '이차전지': ('2차전지',),
     '기름값': ('기름 값',), '전기차': ('전기 차',), '주52시간': ('주 52시간', '주52시간제', '주 52시간제'),
     '대만해협': ('대만 해협',),
     '직접고용': ('직접 고용',),
