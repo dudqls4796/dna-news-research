@@ -928,6 +928,8 @@ def handle_query(query: str, as_json: bool = False, timeline: bool = False, *,
         if values['ask'].strip() and not (values['_resolved'] and (values['kw'].strip() or values['q'].strip())):
             params['ask'] = values['ask']
         options = {'timeline': True} if timeline else {}
+        if 'ask' in params and parsed.get('exact') == ['1']:
+            options['correct'] = False
         if cover_months:
             options['cover_months'] = True
         if 'sort' in values:

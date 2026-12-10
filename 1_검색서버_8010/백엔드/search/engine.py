@@ -1763,8 +1763,16 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
 
 
 def without_question_deictics(source: str) -> str:
-    deictics = {token.start for token in question_tokens(source)
-                if token.tag in {'NP', 'MM'} and token.form in QUESTION_DEICTICS}
+    tokens = question_tokens(source)
+    ends = {word.start(): word.end() for word in TOPIC_WORD.finditer(source)}
+    # 지시어는 띄어 쓴 낱말, 조사가 붙은 '뭐가', 두 글자 이상 명사가 붙은 '그사람'만 뺀다.
+    # '이영빈'처럼 낯선 이름이 '이/MM 영 빈'으로 쪼개진 경우는 이름으로 남긴다.
+    deictics = {token.start for token, after in zip(tokens, (*tokens[1:], None))
+                if token.tag in {'NP', 'MM'} and token.form in QUESTION_DEICTICS
+                and (ends.get(token.start) == token.start + token.len
+                     or (after and after.start == token.start + token.len
+                         and (after.tag.startswith(('J', 'E', 'VCP', 'XS'))
+                              or (after.len >= 2 and after.tag.startswith('NN')))))}
     return ' '.join(TOPIC_WORD.sub(lambda word: ' ' if word.start() in deictics else word[0], source).split())
 
 
@@ -2331,7 +2339,7 @@ def localized_question(source: str, today: date) -> tuple[str, float] | None:
     return None
 
 
-def convert_question(ask: str, today: date | None = None) -> dict:
+def convert_question(ask: str, today: date | None = None, *, correct: bool = True) -> dict:
     if not isinstance(ask, str) or not ask.strip() or len(ask) > 500:
         raise SearchError("질문은 1~500자로 입력하세요.")
     ask = QUESTION_COMPOUND_DASH.sub('-', ask)
@@ -2344,7 +2352,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
         ask = QUESTION_ARTICLE_REQUEST.sub(' ', ask)
     ask = ' '.join(re.sub(r'(?<!\d)(\d{4})\s*년도(?!\w)', r'\1년', ask).split())
     today = today or search_date()
-    result = {**convert_question_topic(ask, today), 'publisher': publisher}
+    topic = convert_question_topic(ask, today) if correct else convert_question_topic(ask, today, correct=False)
+    result = {**topic, 'publisher': publisher}
     # 보유 기간 뒤의 연도('2027년 의대 정원')는 발행일이 아니라 주제의 일부라 순위 보조어로 남긴다.
     future_years = [year for year in dict.fromkeys(re.findall(r'(?<!\d)(\d{4})(?!\d)(?!\s*년?\s*(?:(?:상|하)반기|\d+\s*(?:분기|월)|(?:초|말|중)(?!\w)))', ask))
                     if today.year < int(year) <= today.year + 30]
@@ -2358,7 +2367,7 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     return result
 
 
-def convert_question_topic(ask: str, today: date) -> dict:
+def convert_question_topic(ask: str, today: date, *, correct: bool = True) -> dict:
     """언론사와 분리한 질문을 해석해 같은 주제의 변환 캐시를 공유한다."""
     if not ask:
         raise LLMError('질문의 검색 주제를 추출하지 못했습니다. 수동 검색을 이용하세요.')
@@ -2480,11 +2489,11 @@ def convert_question_topic(ask: str, today: date) -> dict:
         source = re.sub(pattern, full_name, source, flags=re.IGNORECASE)
     api_key = tavily_api_key()
     key = (QUERY_REVISION, today.isoformat(), llm_model(),
-           ask, bool(api_key))
+           ask, bool(api_key), correct)
     cached = _cache_get(_ask_cache, key)
     if cached is not None:
         return {**cached, "cached": True}
-    corrections = question_spelling_corrections(source)
+    corrections = question_spelling_corrections(source) if correct else {}
     if corrections:
         question = TOPIC_WORD.sub(lambda word: corrections.get(word[0], word[0]), question)
         source = TOPIC_WORD.sub(lambda word: corrections.get(word[0], word[0]), source)
@@ -7066,7 +7075,7 @@ def next_week_schedule_absence(ask: str, params: dict) -> dict | None:
 
 def search(params: dict, *, timeline: bool = False, web_alias: dict | None = None, term_partition: dict | None = None,
            include_followups: bool = False, sort: str | None = None, cover_months: bool = False,
-           stats_mode: str = 'full') -> dict:
+           stats_mode: str = 'full', correct: bool = True) -> dict:
     start = perf_counter()
     metadata = {}
     conversion_ms = 0.0
@@ -7085,7 +7094,7 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
         if has_search_terms(without_question_dates(ask)) or has_question_date_filter(ask):
             conversion_start = perf_counter()
             try:
-                conversion = convert_question(ask)
+                conversion = convert_question(ask) if correct else convert_question(ask, correct=False)
                 params.update(keywords=conversion["keywords"], q=conversion["q"],
                               **{k: params.get(k) or conversion.get(k) for k in ('date_from', 'date_to', 'publisher')})
                 params.pop("mode", None)

@@ -282,7 +282,14 @@ export function Trend({ stats, selectedMonth, onSelectMonth, onClear }) {
   </div></section>
 }
 
-function SearchBox({ ask, setAsk, criteria, conditions, setConditions, onSearch, publishers, status, showIntro }) {
+const finalConsonant = text => {
+  const code = (text || '').trim().slice(-1).charCodeAt(0) - 0xac00
+  return code >= 0 && code < 11172 ? code % 28 : -1
+}
+const withRo = text => ({ [-1]: '(으)로', 0: '로', 8: '로' })[finalConsonant(text)] ?? '으로'
+const withGwa = text => ({ [-1]: '와(과)', 0: '와' })[finalConsonant(text)] ?? '과'
+
+function SearchBox({ ask, setAsk, criteria, conditions, setConditions, onSearch, publishers, status, showIntro, correction, statusEmpty }) {
   const [advanced, setAdvanced] = useState(!criteria.ask && Object.keys(emptyConditions).some(key => criteria[key]))
   const queryInput = useRef(null)
   const setField = (key, value) => setConditions(current => ({ ...current, [key]: value }))
@@ -311,7 +318,11 @@ function SearchBox({ ask, setAsk, criteria, conditions, setConditions, onSearch,
       <label>종료일<input type="date" value={conditions.date_to} onChange={e => setField('date_to', e.target.value)} /></label>
       <button type="submit" className="button dark self-end rounded-lg px-[17px] py-3 text-xs font-bold disabled:opacity-40" disabled={!conditions.kw.trim() && !conditions.q.trim()}>조건으로 검색 ↗</button>
     </form>}
-    <p className="notice" role="status" aria-live="polite">{status}</p>
+    {correction && <p className="notice spelling-suggestion" role="status">
+      <b className="suggestion-label">제안</b><b>{correction.to}</b>{withRo(correction.to)} 검색한 결과입니다.{' '}
+      <button type="button" onClick={() => onSearch({ ask: correction.from, exact: '1' })}>{correction.from}</button> 검색결과 보기
+    </p>}
+    <p className={'notice' + (statusEmpty ? ' notice-empty' : '')} role="status" aria-live="polite">{status}</p>
   </section>
 }
 
@@ -965,16 +976,20 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
   const hasResults = result && result.params.mode !== 'empty'
   const hasCoreResults = hasResults && result.events.length > 0
   const menu = hasResults ? nav.filter(([id]) => hasCoreResults || (id !== 'timeline' && id !== 'trend')) : nav.filter(([id]) => id === 'search' || id === 'favorites')
-  const queryLabel = criteria.ask || [result?.params.keywords.join(', '), result?.params.q].filter(Boolean).join(' · ')
+  const corrections = criteria.ask ? Object.entries(result?.conversion?.spelling_corrections || {}) : []
+  const correction = corrections.length > 0 &&
+    { from: criteria.ask, to: corrections.reduce((text, [from, to]) => text.replaceAll(from, to), criteria.ask) }
+  const queryLabel = correction?.to || criteria.ask || [result?.params.keywords.join(', '), result?.params.q].filter(Boolean).join(' · ')
   const coverage = result?.data_coverage
   const absenceNotice = result?.data_absence_message || (result?.data_absence === 'scope_empty'
     ? scopeEmpty + (coverage?.date_from && coverage.date_to ? ` 데이터 보유 기간은 ${coverage.date_from}~${coverage.date_to}입니다.` : '') : '')
   const status = hasSearch && !result && !error ? '뉴스를 검색하고 있습니다. 잠시 기다려 주세요.'
     : error || (result?.ai_error ? `${result.ai_error} 세부 검색에서 조건을 직접 입력할 수 있습니다.` : '')
     || (result?.params.mode === 'empty' && hasSearch ? '조건에 맞는 기사가 없습니다.' : '')
-    || (hasResults && !hasCoreResults ? `‘${queryLabel}’에 맞는 핵심 기사가 없습니다.${splitSearchCandidates(result, criteria.ask).length >= 2 ? ' 아래 단어로 나눠 검색해 보세요.' : ''}` : '')
+    || (hasResults && !hasCoreResults ? `‘${queryLabel}’${withGwa(queryLabel)} 일치하는 기사가 없습니다.${result.related_events?.length ? ' 아래는 비슷한 단어가 들어간 연관 결과입니다.' : ''}${splitSearchCandidates(result, criteria.ask).length >= 2 ? ' 아래 단어로 나눠 검색해 보세요.' : ''}` : '')
     || (hasResults ? `‘${queryLabel}’ 검색 결과입니다. 아래에서 타임라인과 월별 추이, 관련 기사를 확인하세요.` : '')
     || warning || '질문을 입력하면 필수 키워드, 주제, 기간을 추출해 검색합니다.'
+  const statusEmpty = Boolean(hasResults && !hasCoreResults && !error && !result.ai_error)
   const monthView = monthSelection && {
     month: monthSelection.month, count: monthSelection.count, basis: monthSelection.basis, scope: monthSelection.scope,
     data: monthResponse?.data, error: monthResponse?.error,
@@ -995,7 +1010,7 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
         onRename={(folder, name) => folderAction(`favorites/folders/${folder.id}`, { method: 'PATCH', body: { name } }, '폴더 이름을 바꿨습니다.')}
         onDelete={folder => folderAction(`favorites/folders/${folder.id}`, { method: 'DELETE' }, '폴더를 삭제하고 기사를 기본 폴더로 옮겼습니다.')}
         onRemove={row => removeFavorites([row.id], 'id', '북마크를 삭제했습니다.')} /> : <>
-        <SearchBox ask={ask} setAsk={setAsk} criteria={criteria} conditions={conditions} setConditions={setConditions} onSearch={submitSearch} publishers={publishers} status={status} showIntro={showIntro} />
+        <SearchBox ask={ask} setAsk={setAsk} criteria={criteria} conditions={conditions} setConditions={setConditions} onSearch={submitSearch} publishers={publishers} status={status} showIntro={showIntro} correction={correction} statusEmpty={statusEmpty} />
         {hasResults && <>
           <TrendReport key={queryString(criteria)} queryLabel={queryLabel}
             criteria={reportCriteria}

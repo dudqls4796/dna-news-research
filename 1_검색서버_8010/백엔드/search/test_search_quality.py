@@ -1828,3 +1828,11 @@ def test_more_spacing_mistakes(monkeypatch):
 
 def test_split_syllable_fragment_becomes_word():
     assert engine.normalize_required_terms(['지지율', '통령'], ['대통령'], '대 통령 지지율')[:2] == ['지지율', '대통령']
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('이영빈', '이영빈'), ('이영빈 근황', '이영빈 근황'), ('이 사건 알려줘', '사건 알려줘'),
+    ('요즘 뭐가 이슈야?', '요즘 이슈야?'), ('그사람 누구', ''),
+])
+def test_name_starting_with_deictic_syllable_is_kept(text, expected):
+    assert engine.without_question_deictics(text) == expected
