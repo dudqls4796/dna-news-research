@@ -986,10 +986,11 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
   const status = hasSearch && !result && !error ? '뉴스를 검색하고 있습니다. 잠시 기다려 주세요.'
     : error || (result?.ai_error ? `${result.ai_error} 세부 검색에서 조건을 직접 입력할 수 있습니다.` : '')
     || (result?.params.mode === 'empty' && hasSearch ? '조건에 맞는 기사가 없습니다.' : '')
+    || (hasResults && !hasCoreResults && result.incomplete?.includes('core') ?'검색 시간이 초과되어 결과를 모두 가져오지 못했습니다. 잠시 후 다시 검색해 주세요.' : '')
     || (hasResults && !hasCoreResults ? `‘${queryLabel}’${withGwa(queryLabel)} 일치하는 기사가 없습니다.${result.related_events?.length ? ' 아래는 비슷한 단어가 들어간 연관 결과입니다.' : ''}${splitSearchCandidates(result, criteria.ask).length >= 2 ? ' 아래 단어로 나눠 검색해 보세요.' : ''}` : '')
     || (hasResults ? `‘${queryLabel}’ 검색 결과입니다. 아래에서 타임라인과 월별 추이, 관련 기사를 확인하세요.` : '')
     || warning || '질문을 입력하면 필수 키워드, 주제, 기간을 추출해 검색합니다.'
-  const statusEmpty = Boolean(hasResults && !hasCoreResults && !error && !result.ai_error)
+  const statusEmpty = Boolean(hasResults && !hasCoreResults && !error && !result.ai_error && !result.incomplete?.includes('core'))
   const monthView = monthSelection && {
     month: monthSelection.month, count: monthSelection.count, basis: monthSelection.basis, scope: monthSelection.scope,
     data: monthResponse?.data, error: monthResponse?.error,

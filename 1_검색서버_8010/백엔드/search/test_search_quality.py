@@ -87,7 +87,8 @@ def test_question_without_a_subject_requests_a_topic_before_model_call(monkeypat
 
 @pytest.mark.parametrize(('text', 'expected'), [
     ('반도채 수출', {'반도채': '반도체'}),
-    ('엔디비아', {'엔디비아': '엔비디아'}),
+    ('엔디비아', {}),  # 원래 표기로도 기사가 있으면 그대로 검색한다.
+    ('반도채 업황', {'반도채': '반도체'}),
     ('정상어', {}),
     ('셈플명', {}),
 ])

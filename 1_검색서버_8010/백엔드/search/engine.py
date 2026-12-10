@@ -1808,7 +1808,8 @@ def question_spelling_corrections(source: str) -> dict[str, str]:
         return {}
     try:
         counts = keyword_frequencies(eligible, limit=32, timeout_ms=400)
-        variations = {word: nearby_hangul_spellings(word) for word in eligible if counts.get(word, 0) < 32}
+        # 원래 낱말로 찾을 기사가 하나라도 있으면 그대로 검색하고, 없을 때만 비슷한 표기로 바꾼다.
+        variations = {word: nearby_hangul_spellings(word) for word in eligible if not counts.get(word, 0)}
         alternatives = keyword_frequencies(sorted(set().union(*variations.values())), limit=384, timeout_ms=600)
     except (psycopg.Error, OSError):
         return {}

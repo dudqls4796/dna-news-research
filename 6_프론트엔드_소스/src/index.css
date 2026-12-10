@@ -221,4 +221,4 @@
 #search .spelling-suggestion .suggestion-label { margin-right: 8px; }
 #search .spelling-suggestion button { background: none; padding: 0; color: #1a5fb4; font-weight: 700; }
 #search .spelling-suggestion button:hover { text-decoration: underline; }
-#search .notice-empty { background: #fdf2f2; color: #9a2f2f; font-weight: 700; }
+#search .notice-empty { background: #fdf2f2; color: #9a2f2f; font-weight: 700; font-size: 19px; padding: 18px 22px; border: 1px solid #f1c9c9; }
