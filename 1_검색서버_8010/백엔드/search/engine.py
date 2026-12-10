@@ -1493,6 +1493,10 @@ def normalize_required_terms(required: list[str], supporting: list[str], source:
     if any(not adverb_or_predicate(word) for word in required):
         required = [word for word in required if not adverb_or_predicate(word)]
     required = merge_query_compounds(required, source)
+    # '에코프로'와 함께 나온 '에코프'처럼 다른 필수어 속에만 있는 조각은 따로 세우지 않는다.
+    wider = lambda word: [other for other in required if word in other and other != word and ' ' not in other]
+    required = [word for word in required if not wider(word) or word.casefold() in re.sub(
+        '|'.join(map(re.escape, wider(word))), ' ', source, flags=re.IGNORECASE).casefold()]
     if any(set(word.split()) - PROCEDURAL_WORDS for word in required):
         required = [' '.join(part for part in word.split() if part not in PROCEDURAL_WORDS) for word in required]
     required = list(dict.fromkeys(filter(None, required)))

@@ -1767,3 +1767,9 @@ def test_ongoing_season_period():
     assert engine.explicit_question_period('이번 겨울 한파', date(2027, 1, 15)) == ('2026-09-01', '2027-01-15')
     assert engine.explicit_question_period('올여름 휴가', date(2026, 4, 10)) is None
     assert engine.explicit_question_period('작년 겨울 폭설', date(2026, 12, 10)) == ('2025-12-01', '2026-02-28')
+
+
+def test_fragment_of_another_required_term_is_dropped(monkeypatch):
+    monkeypatch.setattr(engine, 'ground_query_term', lambda word, source, names: word)
+    assert engine.normalize_required_terms(['에코프로', '주가', '에코프'], [], '에코프로 주가') == ['에코프로', '주가']
+    assert engine.normalize_required_terms(['반도체', '반도체법'], [], '반도체 수출과 반도체법') == ['반도체', '반도체법']
