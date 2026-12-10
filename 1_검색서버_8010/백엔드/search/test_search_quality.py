@@ -87,13 +87,18 @@ def test_question_without_a_subject_requests_a_topic_before_model_call(monkeypat
 
 @pytest.mark.parametrize(('text', 'expected'), [
     ('반도채 수출', {'반도채': '반도체'}),
-    ('엔디비아', {}),  # 원래 표기로도 기사가 있으면 그대로 검색한다.
+    ('엔디비아', {'엔디비아': '엔비디아'}),  # 검색은 원래 표기로 하고, 기사가 드물면 제안만 한다.
     ('반도채 업황', {'반도채': '반도체'}),
+    ('삼성전지 실적', {'삼성전지': '삼성전자'}),  # 둘 다 흔한 후보는 실제 빈도로 비교한다.
+    ('코스피 지숫', {'지숫': '지수'}),  # 두 글자는 기사가 하나도 없을 때만 제안한다.
+    ('반도체 수출 어떻게 되고 있어?', {}),  # 활용형 '되고'는 '최고'로 제안하지 않는다.
+    ('국민연굼 개혁', {'국민연굼': '국민연금'}),
     ('정상어', {}),
     ('셈플명', {}),
 ])
 def test_spelling_only_changes_to_a_dominant_dictionary_match(monkeypatch, text, expected):
-    counts = {'반도체': 350, '엔디비아': 12, '엔비디아': 380, '정상어': 43,
+    counts = {'반도체': 350, '엔디비아': 12, '엔비디아': 380, '정상어': 43, '삼성전자': 5000, '삼성전기': 534, '코스피': 5000, '지수': 5000,
+              '수출': 5000, '최고': 5000, '국민연금': 5000, '개혁': 5000,
               '샘플명': 38, '섬플명': 36}
     monkeypatch.setattr(engine, 'keyword_frequencies',
                         lambda words, **_: {word: counts[word] for word in words if word in counts})

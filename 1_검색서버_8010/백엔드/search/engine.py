@@ -1796,21 +1796,32 @@ def nearby_hangul_spellings(word: str) -> frozenset[str]:
     return frozenset(variants - {word})
 
 
+def inflected_word(word: str) -> bool:
+    """'되고', '다른', '법한'처럼 용언에 어미가 붙은 활용형인지 본다. '국민연굼'(연구+ㅁ)처럼 명사 뒤 어미는 오타로 본다."""
+    tokens = question_tokens(word)
+    return (any(token.tag in {'VCP', 'MM'} for token in tokens)
+            or any(after.tag.startswith('E') and before.tag.startswith(('V', 'XS'))
+                   for before, after in zip(tokens, tokens[1:])))
+
+
 def question_spelling_corrections(source: str) -> dict[str, str]:
     stems = {surface: noun for surface, noun, _ in question_nouns(source)}
     words = list(dict.fromkeys(TOPIC_WORD.findall(source)))
     registered = (CORE_FILLER | ASK_STOPWORDS | QUESTION_META_TERMS | QUESTION_DEICTICS | set(QUESTION_INTENT_TERMS)
                   | QUESTION_PLACES | set(ENTITY_ALIASES) | set(COMPANY_ALIASES) | REGISTERED_PERSON_NAMES)
-    eligible = [word for word in words if re.fullmatch(r'[가-힣]{3,8}', word)
+    eligible = [word for word in words if re.fullmatch(r'[가-힣]{2,8}', word)
                 and word not in registered and stems.get(word, word) == word
-                and 'VCP' not in {token.tag for token in question_tokens(word)}]
+                and not inflected_word(word)]
     if not eligible or len(words) > 8:
         return {}
     try:
         counts = keyword_frequencies(eligible, limit=32, timeout_ms=400)
-        # 원래 낱말로 찾을 기사가 하나라도 있으면 그대로 검색하고, 없을 때만 비슷한 표기로 바꾼다.
-        variations = {word: nearby_hangul_spellings(word) for word in eligible if not counts.get(word, 0)}
-        alternatives = keyword_frequencies(sorted(set().union(*variations.values())), limit=384, timeout_ms=600)
+        # 검색은 원래 낱말로 하고 제안만 하므로, 기사가 드문 낱말(32건 미만)이면 비슷한 표기를 찾는다.
+        # 두 글자 낱말은 비슷한 표기가 흔해 기사가 하나도 없을 때만 본다(예: '지숫' → '지수').
+        variations = {word: nearby_hangul_spellings(word) for word in eligible
+                      if counts.get(word, 0) < (32 if len(word) > 2 else 1)}
+        # 상한이 낮으면 '삼성전자'와 '삼성전기'처럼 둘 다 흔한 표기가 동점이 되므로 넉넉히 센다.
+        alternatives = keyword_frequencies(sorted(set().union(*variations.values())), limit=5000, timeout_ms=600)
     except (psycopg.Error, OSError):
         return {}
     corrected = {}
