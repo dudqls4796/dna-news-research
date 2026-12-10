@@ -1754,3 +1754,8 @@ def test_surname_split_as_determiner_is_joined():
     nouns = {surface: noun for surface, noun, _ in engine.question_nouns('한동훈은 뭐 하고 있어')}
     assert nouns['한동훈은'] == '한동훈'
     assert '한' not in {noun for _, noun, _ in engine.question_nouns('한 사람')}
+
+
+def test_person_role_question_strips_particle():
+    assert engine.fixed_person_name('진종오는 국회의원') == '진종오'
+    assert engine.fixed_person_name('진종오 국회의원') == '진종오'

@@ -642,6 +642,9 @@ def fixed_person_name(topic: str) -> str | None:
     if (person := PERSON_ROLE_QUERY.fullmatch(topic)) and not lexical_role_terms(topic):
         left, right = person.groups()
         for context, name in ((left, right), (right, left)):
+            tokens = question_tokens(name) if re.fullmatch(r'[가-힣]{3,5}', name) else []
+            if tokens and tokens[-1].tag.startswith('J') and name.endswith(tokens[-1].form):
+                name = name[:-len(tokens[-1].form)]  # '진종오는 국회의원'의 조사는 이름이 아니다.
             # 두 글자 일반명사('배우 사망'의 '사망')는 인명이 아니다. 두 글자 이름은 고유명사로 분석될 때만 받는다.
             if (context.casefold() in PERSON_CONTEXT_WORDS and re.fullmatch(r'[가-힣]{2,4}', name)
                     and not is_non_person_entity(name)
