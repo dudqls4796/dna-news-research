@@ -1850,3 +1850,11 @@ def test_team_suffix_reduces_only_result_words():
     # 줄인 '우승'은 질문의 '우승팀'을 근거로 필수어에 남는다.
     assert engine.normalize_required_terms(['한국시리즈', '우승'], [], '한국시리즈 우승팀은?') == ['한국시리즈', '우승']
     assert engine.ground_query_term('대표', '축구 대표팀') is None
+
+def test_stock_theme_word_is_demoted_when_rare(monkeypatch):
+    # '원전 관련주'는 함께 나온 기사가 적으면 '관련주'를 보조어로 내리고 '주가'로 순위를 매긴다.
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda terms, limit=20: 4)
+    query = {'required_terms': ['원전', '관련주'], 'supporting_terms': []}
+    result = engine.question_term_partition(query, {'keywords': ['원전', '관련주'], 'q': '원전 관련주'}, '원전 관련주')
+    assert result['required_terms'] == ['원전']
+    assert result['supporting_terms'][:2] == ['관련주', '주가']

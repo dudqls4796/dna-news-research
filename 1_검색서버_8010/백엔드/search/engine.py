@@ -1685,6 +1685,7 @@ def keeps_final_i(surface: str, stem: str) -> bool:
 
 
 TEAM_RESULT_WORDS = {'우승', '준우승', '꼴찌', '최하위', '선두'}
+STOCK_THEME_WORDS = {'관련주', '수혜주', '테마주'}
 
 
 def team_term_stem(word: str) -> str:
@@ -2318,6 +2319,15 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
             if keyword_cooccurrence((*required, result_word), limit=20) >= 20:
                 required = [*required, result_word]
                 supporting = [word for word in supporting if word != result_word]
+        except Exception:
+            pass
+    # '원전 관련주'의 '관련주'·'수혜주'는 기사 키워드에 드물다. 함께 나온 기사가 적으면 보조어로 내리고 '주가'로 순위를 매긴다.
+    theme = [word for word in required if word in STOCK_THEME_WORDS]
+    if theme and len(required) > len(theme):
+        try:
+            if keyword_cooccurrence(tuple(required), limit=20) < 20:
+                required = [word for word in required if word not in theme]
+                supporting = [*theme, '주가', *(word for word in supporting if word != '주가')]
         except Exception:
             pass
     if len(required) == 1 and not people and not (raw.get('date_from') or params.get('date_from')):
