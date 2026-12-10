@@ -1786,3 +1786,45 @@ def test_four_syllable_noun_compound_is_split(monkeypatch):
     assert engine.split_question_compounds('TSMC 미국공장') == 'TSMC 미국 공장'
     assert engine.split_question_compounds('전세사기') == '전세사기'
     assert engine.split_question_compounds('기준금리') == '기준금리'
+
+
+def test_broad_question_keeps_field_after_places():
+    raw = {'required_terms': ['미국', '중국', '반도체', '갈등'], 'supporting_terms': []}
+    source = '미국 중국 반도체 갈등'
+    required, supporting = engine.source_question_partition(source, {}, engine.question_nouns(source), raw, [])
+    assert required[:3] == ['미국', '중국', '반도체'] and '갈등' in supporting
+
+
+def test_glued_publisher_name_is_split():
+    assert engine.split_question_publisher('동아일보스포츠뉴스') == ('스포츠뉴스', '동아일보')
+    assert engine.split_question_publisher('중앙일보부동산') == ('부동산', '중앙일보')
+    assert engine.split_question_publisher('동아일보에서 반도체') == ('반도체', '동아일보')
+
+
+def test_model_piece_of_glued_nouns_is_grounded(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, limit=50: 50 if words == ('반도체법',) else 0)
+    assert engine.glued_noun_part('스포츠', '스포츠뉴스')
+    assert engine.glued_noun_part('서울', '서울집값 급등')
+    assert not engine.glued_noun_part('반도체', '반도체법 통과')
+    assert engine.normalize_required_terms(['서울', '집값', '서울집값'], [], '서울집값 급등') == ['서울', '집값']
+
+
+def test_glued_piece_with_prefix_or_number(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, limit=50: 0)
+    assert engine.glued_noun_part('저출산', '저출산대책발표')
+    assert engine.glued_noun_part('코스피', '코스피3000돌파')
+    assert not engine.glued_noun_part('출산대', '저출산대책발표')
+
+
+def test_more_spacing_mistakes(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, limit=50: 0)
+    assert engine.glued_noun_part('금값', '요즘금값왜올라')
+    assert engine.glued_noun_part('손흥민', '손흥민골넣었어')
+    assert engine.glued_noun_part('반도체', 'AI반도체수출')
+    assert not engine.glued_noun_part('넣었', '손흥민골넣었어')
+    assert engine.adverb_or_predicate('에서')
+    assert engine.ground_query_term('코스피', '코 스피 하락') == '코스피'
+
+
+def test_split_syllable_fragment_becomes_word():
+    assert engine.normalize_required_terms(['지지율', '통령'], ['대통령'], '대 통령 지지율')[:2] == ['지지율', '대통령']

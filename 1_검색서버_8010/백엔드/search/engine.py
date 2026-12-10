@@ -443,6 +443,8 @@ QUESTION_PUBLISHER = re.compile(
     rf'(?<!\w)(?:(?P<allowed>{QUESTION_PUBLISHER_NAMES})|{PUBLISHER_WORD})(?:{TITLE_PARTICLE})?(?!\w)',
     re.IGNORECASE,
 )
+GLUED_PUBLISHER = re.compile(
+    rf'(?<!\w)({QUESTION_PUBLISHER_NAMES})(?=[가-힣]{{2,}})(?!(?:{TITLE_PARTICLE})(?!\w))', re.IGNORECASE)
 QUESTION_REPORTING_VERB = re.compile(
     r'(?<!\w)(?:보도(?:하|되)(?:는|던|고|며|면서|면)|보도(?:한|된|하여|했던|됐던|해|돼)|'
     r'다루(?:는|던|고|며|면서|면)|다(?:룬|뤄|뤘던)|쓴|썼던|작성(?:한|된|했던)|실(?:린|렸던))(?!\w)'
@@ -941,6 +943,8 @@ def question_publisher_pattern() -> re.Pattern:
 def split_question_publisher(ask: str) -> tuple[str, str | None]:
     # 제외한 언론사는 선택하지 않는다. 단일 언론사 필터에 여러 언론사 중 하나를 임의로 넣지 않는다.
     ask = QUESTION_EXCLUDED_TOPIC.sub(' ', ask)
+    # '동아일보스포츠뉴스'처럼 언론사명 뒤에 조사가 아닌 낱말을 붙여 쓰면 띄운다.
+    ask = GLUED_PUBLISHER.sub(lambda match: match[1] + ' ', ask)
     publishers = question_publisher_pattern()
     names = {name for match in publishers.finditer(ask) if (name := match.groupdict().get('allowed'))}
     return ' '.join(publishers.sub(' ', ask).split()), next(iter(names)) if len(names) == 1 else None
@@ -1456,7 +1460,9 @@ def ground_query_term(word: str, source: str, names=()) -> str | None:
         if (is_query_particle(match[1], match[2])
                 or any(surface == match[0] and stem == match[1] for surface, stem, _ in question_nouns(source))):
             # 미등록 합성어는 질문에 띄어 쓴 표기를 유지한다.
+            # '부동 산'·'코 스피'처럼 한 글자를 떼어 쓴 실수는 붙인 낱말로 쓴다.
             if (' ' not in word and ' ' in match[1] and canonical == word
+                    and all(len(part) >= 2 for part in match[1].split())
                     and word not in ENTITY_ALIASES and word not in COMPANY_ALIASES
                     and word not in QUERY_COMPOUND_ALIASES):
                 return match[1]
@@ -1465,7 +1471,45 @@ def ground_query_term(word: str, source: str, names=()) -> str | None:
         restored = restored or match[0]
     if restored is None and any(stem == word and surface != stem for surface, stem, _ in question_nouns(source)):
         return word  # '인상된'·'투자한'처럼 동사로 쓴 동작 명사
+    if restored is None and glued_noun_part(word, source):
+        return word
     return restored
+
+
+def frequent_keyword(word: str) -> bool:
+    """기사 키워드로 50번 이상 쓰인 낱말인지 본다(DB를 못 쓰면 아니라고 본다)."""
+    try:
+        return keyword_cooccurrence((word,), limit=50) >= 50
+    except Exception:
+        return False
+
+
+def glued_noun_part(word: str, source: str) -> bool:
+    """'스포츠뉴스'처럼 띄어 쓰지 않은 명사 묶음 속 '스포츠'는 질문에 있는 낱말이다."""
+    if not re.fullmatch(r'[가-힣A-Za-z0-9]{2,}', word):
+        return False
+    for glued in TOPIC_WORD.findall(source):
+        if word not in glued or word == glued or not re.fullmatch(r'[가-힣A-Za-z0-9]{4,30}', glued):
+            continue
+        tokens = question_tokens(glued)
+        # '저출산'의 '저'처럼 명사 앞 접두사, 'AI반도체'의 영문도 명사 묶음의 일부다.
+        nouns = [token for token in tokens if token.tag in {'NNG', 'NNP', 'NNB', 'XPN', 'XSN', 'SN', 'SL'}]
+        # '금값왜올라'·'손흥민골넣었어'처럼 뒤에 붙인 부사·용언·어미는 명사 경계만 확인한다.
+        if not nouns or any(not token.tag.startswith(('NN', 'XPN', 'XSN', 'SN', 'SL', 'J', 'MA', 'V', 'E', 'XS'))
+                            for token in tokens):
+            continue
+        starts, ends = {token.start for token in nouns}, {token.end for token in nouns}
+        offset = glued.find(word)
+        if offset not in starts or offset + len(word) not in ends:
+            continue
+        # 기사 키워드로 자주 쓰인 합성어('반도체법')는 그 자체가 주제라 조각을 따로 세우지 않는다.
+        try:
+            if keyword_cooccurrence((re.sub(rf'(?:{ALIAS_PARTICLE})$', '', glued),), limit=50) >= 50:
+                continue
+        except Exception:
+            continue
+        return True
+    return False
 
 
 def adverb_or_predicate(word: str) -> bool:
@@ -1473,7 +1517,8 @@ def adverb_or_predicate(word: str) -> bool:
     if not re.fullmatch(r'[가-힣]+', word):
         return False
     tags = [token.tag for token in question_tokens(word)]
-    return tags in (['MAG'], ['MAJ']) or (len(tags) > 1 and tags[0].startswith('V')
+    # '서울 에서 집값'처럼 띄어 쓴 조사도 검색 대상어가 아니다.
+    return tags in (['MAG'], ['MAJ']) or (bool(tags) and all(tag.startswith('J') for tag in tags)) or (len(tags) > 1 and tags[0].startswith('V')
                                          and all(tag.startswith('E') for tag in tags[1:]))
 
 
@@ -1495,8 +1540,19 @@ def normalize_required_terms(required: list[str], supporting: list[str], source:
     required = merge_query_compounds(required, source)
     # '에코프로'와 함께 나온 '에코프'처럼 다른 필수어 속에만 있는 조각은 따로 세우지 않는다.
     wider = lambda word: [other for other in required if word in other and other != word and ' ' not in other]
-    required = [word for word in required if not wider(word) or word.casefold() in re.sub(
-        '|'.join(map(re.escape, wider(word))), ' ', source, flags=re.IGNORECASE).casefold()]
+    # 모델이 '대통령'을 보조어로 두고 잘못 띄운 '통령'만 필수어로 남기면 원래 낱말로 바꾼다.
+    compact = re.sub(r'\s+', '', source)
+    for index, word in enumerate(required):
+        if (container := next((other for other in supporting if isinstance(other, str) and ' ' not in other
+                               and word in other and other != word and other in compact and other not in source), None)):
+            required[index] = container
+    required = list(dict.fromkeys(required))
+    # '서울집값'처럼 띄어쓰기를 빠뜨린 묶음은 형태소 경계에 맞는 조각('서울'·'집값')을 남긴다.
+    pieces = {word for word in required if wider(word) and glued_noun_part(word, source)}
+    required = [word for word in required if not any(piece in word and piece != word for piece in pieces)]
+    # '대 통령'처럼 잘못 띄운 질문에서도 '대통령' 속 '통령'은 조각이다.
+    required = [word for word in required if word in pieces or not wider(word) or word.casefold() in re.sub(
+        '|'.join(map(re.escape, wider(word))), ' ', re.sub(r'\s+', '', source), flags=re.IGNORECASE).casefold()]
     if any(set(word.split()) - PROCEDURAL_WORDS for word in required):
         required = [' '.join(part for part in word.split() if part not in PROCEDURAL_WORDS) for word in required]
     required = list(dict.fromkeys(filter(None, required)))
@@ -1802,6 +1858,13 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
     modifiers = {word[0] for word in TOPIC_WORD.finditer(source)
                  if word.end() in adnominal_ends and word[0] != '위한'}
     request_words = TOPIC_WORD.findall(request_free)
+    # '부동 산'처럼 한 글자를 떼어 쓴 말은 모델이 붙여 읽은 낱말로 합친다.
+    model_terms = {word for field in ('keywords', 'required_terms') if isinstance(raw.get(field), list)
+                   for word in raw[field] if isinstance(word, str)}
+    for index in range(len(request_words) - 1, 0, -1):
+        left, right = request_words[index - 1:index + 1]
+        if min(len(left), len(right)) == 1 and (left + right in model_terms or frequent_keyword(left + right)):
+            request_words[index - 1:index + 1] = [left + right]
     noun_surfaces = {surface for surface, noun, _ in source_nouns if len(noun) >= 2}
     # '파업하는 이유'처럼 메타어를 꾸미는 말은 그 자체가 주제다.
     has_modifier = any(left in modifiers and right in noun_surfaces
@@ -1852,7 +1915,10 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
                                                     word in model_support, word in modifier_heads))
     if broad or (joined and len(required) <= 3):
         # 개요 요청에서도 대상·소속 다음에 나오는 분야를 보존한다.
-        required = required[:max(3 if meta and broad else 2, len(places))]
+        # 지명 뒤 분야('미국 중국 반도체 갈등')와 모델이 함께 고른 세 대상('검찰 경찰 수사권')은 남긴다.
+        limit = max(3 if meta and broad else 2, len(places) + (len(required) > len(places)) if places else 0,
+                    min(3, sum(word in model_required for word in required)))
+        required = required[:limit]
     supporting = [word for word in words if word in optional and word not in required and word not in meta]
     return merge_query_compounds(required, source), supporting
 
