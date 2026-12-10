@@ -2217,6 +2217,9 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         people = [name for name in people if name in normalized and name not in QUESTION_PLACES
                   and (name in named or name in named_members or name in TITLE_REQUIRED_PEOPLE)]
     required = [word for word in normalized if word not in QUESTION_DEICTICS | {'결과'}]
+    # 정식명·약칭 쌍('국힘'·'국민의힘')이 둘 다 남으면 기사 키워드에 둘 다 있어야 해서 0건이 된다. 앞의 것만 남긴다.
+    required = [word for index, word in enumerate(required)
+                if not (COMPANY_ALIASES.get(word) in required[:index])]
     # 띄어 쓴 외국 인명은 제목에 성만 쓰는 경우가 많아 두 글자 이상인 성을 필수어로 쓴다.
     given_names = {part for name in people if ' ' in name and len(name.split()[-1]) >= 2 for part in name.split()[:-1]}
     required = list(dict.fromkeys(word.split()[-1] if word in people and ' ' in word and len(word.split()[-1]) >= 2

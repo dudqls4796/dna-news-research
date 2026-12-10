@@ -1874,3 +1874,10 @@ def test_single_core_keyword_survives_sparse_three_terms(monkeypatch):
     query = {'required_terms': ['구리값', '최고치', '경신'], 'supporting_terms': []}
     result = engine.question_term_partition(query, {'keywords': ['구리값'], 'q': '구리값 최고치 경신'}, '구리값 최고치 경신')
     assert '구리값' in result['required_terms']
+
+
+def test_alias_pair_is_not_required_twice():
+    # '국힘 전당대회'가 '국힘'과 '국민의힘'을 함께 필수어로 요구하면 0건이 된다.
+    query = {'required_terms': ['국힘', '전당대회'], 'supporting_terms': []}
+    result = engine.question_term_partition(query, {'keywords': ['국힘'], 'q': '국힘 전당대회'}, '국힘 전당대회')
+    assert not {'국힘', '국민의힘'} <= set(result['required_terms'])
