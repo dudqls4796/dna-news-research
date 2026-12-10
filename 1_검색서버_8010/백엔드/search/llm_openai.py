@@ -95,8 +95,18 @@ def chat_message(messages: list[dict], *, schema: dict, tools: list[dict] | None
     if not _lock.acquire(timeout=remaining_time(deadline)):
         raise TimeoutError()
     try:
-        with urlopen(request, timeout=remaining_time(deadline)) as response:
-            choice = json.loads(response.read(1_000_000))['choices'][0]
+        try:
+            with urlopen(request, timeout=remaining_time(deadline)) as response:
+                choice = json.loads(response.read(1_000_000))['choices'][0]
+        except (HTTPError, URLError) as exc:
+            # OpenAI 일시 오류(5xx·연결 끊김)는 시간이 남아 있으면 한 번 다시 묻는다.
+            transient = exc.code >= 500 if isinstance(exc, HTTPError) else not isinstance(exc.reason, TimeoutError)
+            if not transient or deadline - monotonic() < 4:
+                raise
+            if isinstance(exc, HTTPError):
+                exc.close()
+            with urlopen(request, timeout=remaining_time(deadline)) as response:
+                choice = json.loads(response.read(1_000_000))['choices'][0]
         remaining_time(deadline)
         message = choice['message']
         if (not isinstance(message, dict) or message.get('refusal')

@@ -963,6 +963,7 @@ def major_publishers(publishers: list[dict]) -> list[str]:
 
 
 SPARSE_REQUIRED_MIN = 5
+SEARCH_MIN_BUDGET_S = 8.0
 
 
 @lru_cache(maxsize=512)
@@ -7280,7 +7281,9 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
                         duplicates_start = perf_counter()
                         early_incomplete = []
                         if 'conversion' in metadata and stats_mode == 'deferred' and not timeline:
-                            search_params = {**search_params, '_search_deadline': start + 14.7}
+                            # 모델 응답이 10초 넘게 걸리면 DB 단계가 시간을 못 받아 0건이 된다. 검색 단계에 최소 8초는 남긴다.
+                            search_params = {**search_params,
+                                             '_search_deadline': max(start + 14.7, perf_counter() + SEARCH_MIN_BUDGET_S)}
                         scoped = search_stage(
                             conn, search_params, early_incomplete, 'duplicates',
                             lambda: with_article_duplicates(conn, search_params, unbounded=include_followups,

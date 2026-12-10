@@ -703,11 +703,13 @@ def test_question_model_failure_is_reported_and_not_cached(client, monkeypatch, 
         response = client.get(path, params={'ask': '대표 갈등'})
         assert response.status_code == 503
         assert '질문을 해석하지 못했습니다' in response.json()['error']
-    assert request.call_count == 2
+    # 연결 실패는 요청마다 한 번 다시 묻는다.
+    tries = 2 if isinstance(failure, URLError) else 1
+    assert request.call_count == 2 * tries
     assert not engine._ask_cache
     with pytest.raises(engine.QuestionConversionError):
         engine.search({'ask': '대표 갈등'})
-    assert request.call_count == 3
+    assert request.call_count == 3 * tries
 
 
 def test_empty_question_still_returns_empty_search(client):
