@@ -1473,6 +1473,10 @@ def ground_query_term(word: str, source: str, names=()) -> str | None:
         return word  # '인상된'·'투자한'처럼 동사로 쓴 동작 명사
     if restored is None and glued_noun_part(word, source):
         return word
+    # '우승팀'을 기사 키워드 '우승'으로 줄인 경우 질문의 '우승팀'이 근거다.
+    if (restored is None and word in TEAM_RESULT_WORDS
+            and re.search(rf'(?<![가-힣]){re.escape(word)}팀', source)):
+        return word
     return restored
 
 
@@ -1680,11 +1684,21 @@ def keeps_final_i(surface: str, stem: str) -> bool:
     return bool(counts.get(surface)) and counts[surface] >= counts.get(stem, 0)
 
 
+TEAM_RESULT_WORDS = {'우승', '준우승', '꼴찌', '최하위', '선두'}
+
+
+def team_term_stem(word: str) -> str:
+    """기사 키워드는 '우승팀'보다 '우승'으로 쓰인다. '대표팀'·'상대팀'처럼 다른 낱말은 그대로 둔다."""
+    return word[:-1] if word.endswith('팀') and word[:-1] in TEAM_RESULT_WORDS else word
+
+
 @lru_cache(maxsize=1024)
 def inflected_term_stem(word: str) -> str | None:
     """활용 어미가 붙은 낱말을 명사로 줄인다. 명사로 줄일 수 없는 동사 활용형은 None."""
     if not re.fullmatch(r'[가-힣]+', word):
         return word
+    if word.endswith('팀'):
+        return team_term_stem(word)
     tokens = _question_analyzer().tokenize(word)
     # 종결·연결 어미로 끝날 때만 활용형이다('전세사기'의 명사형 '-기'는 낱말의 일부).
     if not tokens or tokens[-1].tag not in {'EF', 'EC'}:
@@ -2296,6 +2310,16 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         if kept:
             supporting.extend(word for word in required if stemmed.get(word, word) is None)
             required = kept
+    supporting = [word for word in dict.fromkeys(team_term_stem(word) for word in supporting) if word not in required]
+    # '한국시리즈 우승팀'은 우승 기사를 찾는 질문이다. 함께 나온 기사가 충분하면 필수어로 올린다.
+    result_word = next((word for word in supporting if word in TEAM_RESULT_WORDS and f'{word}팀' in source), None)
+    if result_word and required and len(required) < 3:
+        try:
+            if keyword_cooccurrence((*required, result_word), limit=20) >= 20:
+                required = [*required, result_word]
+                supporting = [word for word in supporting if word != result_word]
+        except Exception:
+            pass
     if len(required) == 1 and not people and not (raw.get('date_from') or params.get('date_from')):
         # '작년 겨울'처럼 기간으로 바뀐 계절은 제외한다. '연말 이벤트'처럼 시기 말과 대상 한 낱말뿐이면 시기가 주제를 좁히는 유일한 말이다.
         # 시기를 보조어로만 두면 1년 내내의 '이벤트' 기사가 섞인다. 함께 나온 기사가 충분할 때만 필수어로 올린다.

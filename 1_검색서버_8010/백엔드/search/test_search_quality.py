@@ -1842,3 +1842,11 @@ def test_split_syllable_fragment_becomes_word():
 ])
 def test_name_starting_with_deictic_syllable_is_kept(text, expected):
     assert engine.without_question_deictics(text) == expected
+
+
+def test_team_suffix_reduces_only_result_words():
+    # 기사에는 '우승팀'보다 '우승'이 쓰인다. '대표팀'·'상대팀'은 그대로 둔다.
+    assert [engine.team_term_stem(w) for w in ('우승팀', '준우승팀', '대표팀', '상대팀')] == ['우승', '준우승', '대표팀', '상대팀']
+    # 줄인 '우승'은 질문의 '우승팀'을 근거로 필수어에 남는다.
+    assert engine.normalize_required_terms(['한국시리즈', '우승'], [], '한국시리즈 우승팀은?') == ['한국시리즈', '우승']
+    assert engine.ground_query_term('대표', '축구 대표팀') is None
