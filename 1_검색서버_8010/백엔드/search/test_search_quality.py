@@ -1858,3 +1858,10 @@ def test_stock_theme_word_is_demoted_when_rare(monkeypatch):
     result = engine.question_term_partition(query, {'keywords': ['원전', '관련주'], 'q': '원전 관련주'}, '원전 관련주')
     assert result['required_terms'] == ['원전']
     assert result['supporting_terms'][:2] == ['관련주', '주가']
+
+
+def test_date_event_names_use_article_dot_form():
+    # 기사 키워드는 '6·25'를 '6.25'로 쓴다. 목록에 있는 사건 이름만 되살리고 '2.5' 같은 숫자는 그대로 둔다.
+    assert engine.date_event_names('6.25 전쟁 유해 발굴') == ['6.25']
+    assert engine.date_event_names('기준금리 2.5 동결') == []
+    assert engine.date_event_names('3.1절 기념사') == []

@@ -1686,6 +1686,8 @@ def keeps_final_i(surface: str, stem: str) -> bool:
 
 TEAM_RESULT_WORDS = {'우승', '준우승', '꼴찌', '최하위', '선두'}
 STOCK_THEME_WORDS = {'관련주', '수혜주', '테마주'}
+# 날짜로 부르는 사건 이름. '기준금리 2.5'처럼 숫자로 쓰인 경우와 구별하려고 목록으로 둔다.
+DATE_EVENT_NAMES = {'3.1', '4.3', '4.19', '5.16', '5.18', '6.10', '6.15', '6.25', '10.26', '12.12', '12.3'}
 
 
 def team_term_stem(word: str) -> str:
@@ -2339,6 +2341,15 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
                 required = [*required, season]
         except Exception:
             pass
+    # '6.25 전쟁'·'12.3 계엄'처럼 날짜로 부르는 사건 이름을 모델이 빠뜨리면, 기사 키워드에 흔할 때 필수어로 되살린다.
+    for event_name in re.findall(r'(?<![\d.])\d{1,2}\.\d{1,2}(?=\s|$)', source):
+        if event_name in DATE_EVENT_NAMES and event_name not in required and len(required) < 4:
+            try:
+                if keyword_frequencies([event_name], limit=20, timeout_ms=300).get(event_name, 0) >= 20:
+                    required = [event_name, *required]
+            # ponytail: 판정용 조회라 DB 오류·테스트 대역이면 모델 결과를 유지한다.
+            except Exception:
+                pass
     required_keys = {word.casefold() for word in required}
     required_keys.update(part.casefold() for word in required for alias in QUERY_COMPOUND_ALIASES.get(word, ())
                          for part in alias.split())
@@ -2389,6 +2400,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     if not isinstance(ask, str) or not ask.strip() or len(ask) > 500:
         raise SearchError("질문은 1~500자로 입력하세요.")
     ask = QUESTION_COMPOUND_DASH.sub('-', ask)
+    # 기사 키워드는 '5·18'·'6·25'·'12·3'을 '5.18'처럼 점으로 쓴다.
+    ask = re.sub(r'(?<![\d.])(\d{1,2})\s*[·ㆍ・‧]\s*(\d{1,2})(?![\d.])', r'\1.\2', ask)
     ask, publisher = split_question_publisher(ask)
     ask = QUESTION_ARTICLE_SUBSET.sub(' ', ask)
     # '가장 많이 보도된 사건'은 보도량 순위 요청이라 주요 뉴스 요약과 같은 질문으로 본다.
@@ -2412,11 +2425,15 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     return result
 
 
+def date_event_names(text: str) -> list[str]:
+    return [name for name in re.findall(r'(?<![\d.])\d{1,2}\.\d{1,2}(?=\s|$)', text) if name in DATE_EVENT_NAMES]
+
+
 def convert_question_topic(ask: str, today: date) -> dict:
     """언론사와 분리한 질문을 해석해 같은 주제의 변환 캐시를 공유한다."""
     if not ask:
         raise LLMError('질문의 검색 주제를 추출하지 못했습니다. 수동 검색을 이용하세요.')
-    if is_subjectless_future_question(ask, today):
+    if is_subjectless_future_question(ask, today) and not date_event_names(ask):
         raise SearchError(QUESTION_SUBJECT_MESSAGE)
     original_words = set(TOPIC_WORD.findall(ask.casefold()))
     cleaned, reporting_verbs = QUESTION_REPORTING_VERB.subn(' ', ask)
