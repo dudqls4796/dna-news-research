@@ -1865,3 +1865,12 @@ def test_date_event_names_use_article_dot_form():
     assert engine.date_event_names('6.25 전쟁 유해 발굴') == ['6.25']
     assert engine.date_event_names('기준금리 2.5 동결') == []
     assert engine.date_event_names('3.1절 기념사') == []
+
+
+def test_single_core_keyword_survives_sparse_three_terms(monkeypatch):
+    # '구리값 최고치 경신'에서 세 낱말이 함께 나온 기사가 없어도 모델이 꼽은 핵심 주제 '구리값'은 남긴다.
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda terms, limit=None: 0 if len(terms) == 3 else 50)
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **kw: {w: 100 for w in words})
+    query = {'required_terms': ['구리값', '최고치', '경신'], 'supporting_terms': []}
+    result = engine.question_term_partition(query, {'keywords': ['구리값'], 'q': '구리값 최고치 경신'}, '구리값 최고치 경신')
+    assert '구리값' in result['required_terms']

@@ -2260,6 +2260,9 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
                    *(() if people else POLITICAL_CONTEXT_WORDS.intersection(required)),
                    *(word for _, word, named in source_nouns if named and word not in QUESTION_PLACES
                      and (word in NON_PLACE_WORDS or not LOCAL_PLACE_WORD.fullmatch(word)))}
+        # 모델이 핵심 주제를 하나만 꼽았으면 그 주제는 지킨다. '구리값 최고치 경신'이 '최고치 경신'만 남으면 안 된다.
+        if len(core := params.get('keywords') or []) == 1 and core[0] in required:
+            anchors.add(core[0])
         if len(required) == 3:
             # 세 낱말이 기사 키워드에 한 번도 함께 나오지 않으면 문맥어 하나를 순위 계산으로 돌린다.
             demoted = sparse_required_demotions(required, anchors, floor=2, minimum=1)
