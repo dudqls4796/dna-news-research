@@ -286,10 +286,9 @@ const finalConsonant = text => {
   const code = (text || '').trim().slice(-1).charCodeAt(0) - 0xac00
   return code >= 0 && code < 11172 ? code % 28 : -1
 }
-const withRo = text => ({ [-1]: '(으)로', 0: '로', 8: '로' })[finalConsonant(text)] ?? '으로'
 const withGwa = text => ({ [-1]: '와(과)', 0: '와' })[finalConsonant(text)] ?? '과'
 
-function SearchBox({ ask, setAsk, criteria, conditions, setConditions, onSearch, publishers, status, showIntro, correction, statusEmpty }) {
+function SearchBox({ ask, setAsk, criteria, conditions, setConditions, onSearch, publishers, status, showIntro, suggestion, statusEmpty }) {
   const [advanced, setAdvanced] = useState(!criteria.ask && Object.keys(emptyConditions).some(key => criteria[key]))
   const queryInput = useRef(null)
   const setField = (key, value) => setConditions(current => ({ ...current, [key]: value }))
@@ -318,11 +317,10 @@ function SearchBox({ ask, setAsk, criteria, conditions, setConditions, onSearch,
       <label>종료일<input type="date" value={conditions.date_to} onChange={e => setField('date_to', e.target.value)} /></label>
       <button type="submit" className="button dark self-end rounded-lg px-[17px] py-3 text-xs font-bold disabled:opacity-40" disabled={!conditions.kw.trim() && !conditions.q.trim()}>조건으로 검색 ↗</button>
     </form>}
-    {correction && <p className="notice spelling-suggestion" role="status">
-      <b className="suggestion-label">제안</b><b>{correction.to}</b>{withRo(correction.to)} 검색한 결과입니다.{' '}
-      <button type="button" onClick={() => onSearch({ ask: correction.from, exact: '1' })}>{correction.from}</button> 검색결과 보기
-    </p>}
     <p className={'notice' + (statusEmpty ? ' notice-empty' : '')} role="status" aria-live="polite">{status}</p>
+    {suggestion && <p className="spelling-suggestion">
+      <button type="button" onClick={() => onSearch({ ask: suggestion })}>{suggestion} 검색결과 보기</button>
+    </p>}
   </section>
 }
 
@@ -976,10 +974,9 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
   const hasResults = result && result.params.mode !== 'empty'
   const hasCoreResults = hasResults && result.events.length > 0
   const menu = hasResults ? nav.filter(([id]) => hasCoreResults || (id !== 'timeline' && id !== 'trend')) : nav.filter(([id]) => id === 'search' || id === 'favorites')
-  const corrections = criteria.ask ? Object.entries(result?.conversion?.spelling_corrections || {}) : []
-  const correction = corrections.length > 0 &&
-    { from: criteria.ask, to: corrections.reduce((text, [from, to]) => text.replaceAll(from, to), criteria.ask) }
-  const queryLabel = correction?.to || criteria.ask || [result?.params.keywords.join(', '), result?.params.q].filter(Boolean).join(' · ')
+  const suggestions = criteria.ask ? Object.entries(result?.conversion?.spelling_suggestions || {}) : []
+  const suggestion = suggestions.length > 0 && suggestions.reduce((text, [from, to]) => text.replaceAll(from, to), criteria.ask)
+  const queryLabel = criteria.ask || [result?.params.keywords.join(', '), result?.params.q].filter(Boolean).join(' · ')
   const coverage = result?.data_coverage
   const absenceNotice = result?.data_absence_message || (result?.data_absence === 'scope_empty'
     ? scopeEmpty + (coverage?.date_from && coverage.date_to ? ` 데이터 보유 기간은 ${coverage.date_from}~${coverage.date_to}입니다.` : '') : '')
@@ -1011,7 +1008,7 @@ function Workspace({ publishers, warning, authorization, user, showIntro, onSign
         onRename={(folder, name) => folderAction(`favorites/folders/${folder.id}`, { method: 'PATCH', body: { name } }, '폴더 이름을 바꿨습니다.')}
         onDelete={folder => folderAction(`favorites/folders/${folder.id}`, { method: 'DELETE' }, '폴더를 삭제하고 기사를 기본 폴더로 옮겼습니다.')}
         onRemove={row => removeFavorites([row.id], 'id', '북마크를 삭제했습니다.')} /> : <>
-        <SearchBox ask={ask} setAsk={setAsk} criteria={criteria} conditions={conditions} setConditions={setConditions} onSearch={submitSearch} publishers={publishers} status={status} showIntro={showIntro} correction={correction} statusEmpty={statusEmpty} />
+        <SearchBox ask={ask} setAsk={setAsk} criteria={criteria} conditions={conditions} setConditions={setConditions} onSearch={submitSearch} publishers={publishers} status={status} showIntro={showIntro} suggestion={suggestion} statusEmpty={statusEmpty} />
         {hasResults && <>
           <TrendReport key={queryString(criteria)} queryLabel={queryLabel}
             criteria={reportCriteria}
