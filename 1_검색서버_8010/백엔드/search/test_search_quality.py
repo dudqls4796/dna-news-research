@@ -1646,6 +1646,17 @@ def test_sparse_demotion_prefers_generic_word(monkeypatch):
     assert engine.sparse_required_demotions(['AI', '디지털교과서', '철회'], {'AI'}, floor=2, minimum=1) == {'철회'}
 
 
+def test_three_terms_with_single_overlap_drop_generic_word(monkeypatch):
+    overlap = {('춘천', '레고랜드', '사태'): 1, ('춘천', '레고랜드'): 50, ('레고랜드', '사태'): 37, ('춘천', '사태'): 500}
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: overlap.get(words, 0))
+    monkeypatch.setattr(engine, 'keyword_frequencies',
+                        lambda words, timeout_ms=0: {'춘천': 4096, '레고랜드': 227, '사태': 5000})
+    raw = {'keywords': ['춘천', '레고랜드', '사태'], 'required_terms': ['춘천', '레고랜드', '사태'],
+           'supporting_terms': [], 'subject_names': []}
+    result = engine.question_term_partition(raw, {'keywords': [], 'q': '춘천 레고랜드 사태'}, '춘천 레고랜드 사태')
+    assert '레고랜드' in result['required_terms'] and len(result['required_terms']) == 2
+
+
 def test_lone_season_word_becomes_required(monkeypatch):
     monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 50)
     raw = {'keywords': [], 'required_terms': ['이벤트'], 'supporting_terms': ['연말'], 'subject_names': []}

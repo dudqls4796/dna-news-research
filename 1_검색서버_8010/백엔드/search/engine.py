@@ -2283,8 +2283,9 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         if len(core := params.get('keywords') or []) == 1 and core[0] in required:
             anchors.add(core[0])
         if len(required) == 3:
-            # 세 낱말이 기사 키워드에 한 번도 함께 나오지 않으면 문맥어 하나를 순위 계산으로 돌린다.
-            demoted = sparse_required_demotions(required, anchors, floor=2, minimum=1)
+            # 세 낱말이 기사 키워드에 함께 나온 기사가 1건 이하이면 문맥어 하나를 순위 계산으로 돌린다.
+            # '춘천 레고랜드 사태'처럼 1건만 겹치면 그 1건이 무관한 기사여도 결과가 거기서 끝난다.
+            demoted = sparse_required_demotions(required, anchors, floor=2, minimum=2)
             # 'A 이후 B'의 A는 시점 표시라 세 낱말이 함께 나온 기사가 드물면 A를 순위 계산으로 돌린다.
             marker = re.search(r'(\S+)\s+이후(?!\w)', source)
             marker = marker and next((word for word in required if word in marker.group(1)), None)
