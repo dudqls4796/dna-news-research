@@ -422,6 +422,17 @@ PRICE_MOVEMENT_QUESTION = re.compile(r'(?<!\w)주가(?:는|가)?\s+어떻게\s+�
 QUERY_ALIAS_PATTERN = re.compile(
     rf'(?<![가-힣A-Za-z0-9])({"|".join(prompts.QUERY_ALIASES)})(?:{ALIAS_PARTICLE})?(?![가-힣A-Za-z0-9])'
 )
+# 기사 키워드는 한글 표기라 영문 회사명('samsung electronics')은 한글 이름으로 바꿔 찾는다. 긴 이름부터 맞춘다.
+ENGLISH_COMPANY_NAMES = {
+    'samsung electronics': '삼성전자', 'sk hynix': 'SK하이닉스', 'hyundai motor': '현대차',
+    'lg energy solution': 'LG에너지솔루션', 'samsung': '삼성', 'hyundai': '현대', 'kia': '기아',
+    'naver': '네이버', 'kakao': '카카오', 'coupang': '쿠팡', 'apple': '애플', 'nvidia': '엔비디아',
+    'tesla': '테슬라', 'google': '구글', 'microsoft': '마이크로소프트', 'amazon': '아마존', 'netflix': '넷플릭스',
+    'intel': '인텔',
+}
+ENGLISH_COMPANY_PATTERN = re.compile(
+    r'(?<![A-Za-z0-9])(?:' + '|'.join(name.replace(' ', r'\s+') for name in sorted(ENGLISH_COMPANY_NAMES, key=len, reverse=True))
+    + r')(?![A-Za-z0-9])', re.IGNORECASE)
 TOPIC_FILLER = KEYWORD_STOPWORDS | frozenset({
     '기사', '뉴스', '요즘', '요새', '얘기', '좀', '왜', '뭐', '누가', '언제', '어떻게', '이렇게',
     '얼마나', '관련해서', '나온', '나와', '나왔어', '늘었어', '됐어', '알려줘', '찾아줘', '어때', '어때요',
@@ -672,6 +683,10 @@ def query_entities(topic: str) -> list[str]:
 
 def standardize_question(text: str) -> str:
     text = QUERY_ALIAS_PATTERN.sub(lambda match: prompts.QUERY_ALIASES[match[1]], text)
+    if re.search('[가-힣]', text):
+        # 영어로만 쓴 질문('KIA Tigers')은 기존 현지화 경로가 통째로 번역한다.
+        text = ENGLISH_COMPANY_PATTERN.sub(
+            lambda match: ENGLISH_COMPANY_NAMES[' '.join(match[0].casefold().split())], text)
     text = SAMSUNG_STOCK_ALIAS.sub('삼성전자', text)
     text = PRICE_MOVEMENT_QUESTION.sub('주가', text)
     if re.search(r'주가|주식|증시|가격|코스피|코스닥', text):
@@ -2363,6 +2378,10 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
             # ponytail: 판정용 조회라 DB 오류·테스트 대역이면 모델 결과를 유지한다.
             except Exception:
                 pass
+    # '성과급 얼마'의 '얼마'는 묻는 말이라 기사 키워드로 요구하지 않는다(제목의 '얼마?'는 순위에만 쓴다).
+    if '얼마' in required and len(required) > 1:
+        required = [word for word in required if word != '얼마']
+        supporting = [*supporting, '얼마']
     # '집단휴진'처럼 기사 키워드에 없는 한글 합성어는 키워드로 흔한 뒷말('휴진')로 찾는다. 앞말은 순위 계산에 남긴다.
     glued = [word for word in required if re.fullmatch(r'[가-힣]{4,}', word) and word not in people]
     if glued:

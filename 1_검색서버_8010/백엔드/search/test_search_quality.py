@@ -1891,3 +1891,16 @@ def test_unknown_compound_falls_back_to_frequent_tail(monkeypatch):
     query = {'required_terms': ['의협', '집단휴진'], 'supporting_terms': []}
     result = engine.question_term_partition(query, {'keywords': ['의협'], 'q': '의협 집단휴진'}, '의협 집단휴진')
     assert result['required_terms'] == ['의협', '휴진'] and '집단' in result['supporting_terms']
+
+
+def test_english_company_names_use_korean_keywords():
+    assert engine.standardize_question('samsung electronics 실적') == '삼성전자 실적'
+    assert engine.standardize_question('SK Hynix 주가') == 'SK하이닉스 주가'
+    assert engine.standardize_question('Kiara 가수') == 'Kiara 가수'
+
+
+def test_amount_question_word_is_not_required():
+    query = {'required_terms': ['SK하이닉스', '성과급', '얼마'], 'supporting_terms': []}
+    result = engine.question_term_partition(query, {'keywords': ['SK하이닉스'], 'q': 'SK하이닉스 성과급 얼마'},
+                                            'SK하이닉스 성과급 얼마')
+    assert '얼마' not in result['required_terms']
