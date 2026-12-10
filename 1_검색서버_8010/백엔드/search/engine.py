@@ -1574,7 +1574,7 @@ def split_question_compounds(source: str) -> str:
             prefix, suffix = word[:end], word[end:]
             if canonical_keyword(prefix) in subjects and normalize_query_term(suffix) in aspects:
                 return f'{prefix} {suffix}'
-        if not re.fullmatch(r'[가-힣]{5,30}', word):
+        if not re.fullmatch(r'[가-힣]{4,30}', word):
             return word
         parts = question_tokens(word)
         nouns = [token for token in parts if token.tag in {'NNG', 'NNP'}]

@@ -1779,3 +1779,10 @@ def test_treaty_and_tax_aliases():
     assert engine.standardize_question('파리 기후협약 탈퇴') == '파리협정 탈퇴'
     assert engine.standardize_question('EU 탄소국경세') == 'EU 탄소국경조정제도'
     assert 'CBAM' in engine.CORE_KEYWORD_ALIASES['탄소국경조정제도']
+
+
+def test_four_syllable_noun_compound_is_split(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, limit=50: 50 if words == ('기준금리',) else 0)
+    assert engine.split_question_compounds('TSMC 미국공장') == 'TSMC 미국 공장'
+    assert engine.split_question_compounds('전세사기') == '전세사기'
+    assert engine.split_question_compounds('기준금리') == '기준금리'
