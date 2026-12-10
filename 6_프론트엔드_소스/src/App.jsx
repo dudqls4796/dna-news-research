@@ -319,6 +319,7 @@ function SearchBox({ ask, setAsk, criteria, conditions, setConditions, onSearch,
     </form>}
     <p className={'notice' + (statusEmpty ? ' notice-empty' : '')} role="status" aria-live="polite">{status}</p>
     {suggestion && <p className="spelling-suggestion">
+      혹시 <b>{suggestion}</b>{finalConsonant(suggestion) > 0 ? '을' : '를'} 찾으시나요?{' '}
       <button type="button" onClick={() => onSearch({ ask: suggestion })}>{suggestion} 검색결과 보기</button>
     </p>}
   </section>

@@ -217,7 +217,7 @@
 
 .related-toggle-icon{display:inline-grid;place-items:center;width:24px;height:24px;margin-left:4px;border:1px solid #ddd;border-radius:6px;color:#555;font-size:16px;font-weight:500;line-height:1;vertical-align:middle}
 
-#search .spelling-suggestion { margin: 10px 0 0 4px; }
+#search .spelling-suggestion { margin: 10px 0 0 4px; font-size: 15px; color: #333; }
 #search .spelling-suggestion button { background: none; padding: 0; color: #1a5fb4; font-size: 15px; font-weight: 700; }
 #search .spelling-suggestion button:hover { text-decoration: underline; }
 #search .notice-empty { background: #fdf2f2; color: #9a2f2f; font-weight: 700; font-size: 19px; padding: 18px 22px; border: 1px solid #f1c9c9; }
