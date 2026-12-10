@@ -214,8 +214,13 @@ export function Trend({ stats, selectedMonth, onSelectMonth, onClear }) {
   const [selectedYear, setSelectedYear] = useState('전체')
   const [scrollEnds, setScrollEnds] = useState({ start: true, end: true })
   const years = [...new Set(monthly.map(({ month }) => month.slice(0, 4)))]
-  const activeYear = years.includes(selectedYear) ? selectedYear : '전체'
-  const visibleMonths = activeYear === '전체' ? monthly : monthly.filter(({ month }) => month.startsWith(activeYear))
+  const [period, setPeriod] = useState({ from: '', to: '' })
+  const activeYear = years.includes(selectedYear) || selectedYear === '기간 설정' ? selectedYear : '전체'
+  const periodFrom = period.from || monthly[0]?.month || ''
+  const periodTo = period.to || monthly.at(-1)?.month || ''
+  const visibleMonths = activeYear === '전체' ? monthly
+    : activeYear === '기간 설정' ? monthly.filter(({ month }) => month >= periodFrom && month <= periodTo)
+    : monthly.filter(({ month }) => month.startsWith(activeYear))
   const updateScrollEnds = useCallback(() => {
     const chart = chartRef.current
     if (chart) setScrollEnds({ start: chart.scrollLeft <= 1, end: chart.scrollLeft + chart.clientWidth >= chart.scrollWidth - 1 })
@@ -228,8 +233,8 @@ export function Trend({ stats, selectedMonth, onSelectMonth, onClear }) {
     const observer = new ResizeObserver(updateScrollEnds)
     observer.observe(chart)
     return () => observer.disconnect()
-  }, [monthly, activeYear, updateScrollEnds])
-  useEffect(() => { setSelectedYear('전체') }, [monthly])
+  }, [monthly, activeYear, periodFrom, periodTo, updateScrollEnds])
+  useEffect(() => { setSelectedYear('전체'); setPeriod({ from: '', to: '' }) }, [monthly])
   const peak = Math.max(1, ...visibleMonths.map(month => month.count))
   const total = visibleMonths.reduce((sum, month) => sum + month.count, 0)
   const range = visibleMonths.length ? `${visibleMonths[0].month.replace('-', '.')} — ${visibleMonths.at(-1).month.replace('-', '.')}` : ''
@@ -238,8 +243,19 @@ export function Trend({ stats, selectedMonth, onSelectMonth, onClear }) {
       {(stats.basis_label || stats.basis) && <p>{stats.basis_label || (stats.basis === 'related' ? '연관 결과 기준' : stats.basis)}</p>}</div>{range && <span className={tag}>{range}</span>}</div>
     <div className="chart-card bg-white">
       <div className="chart-title flex flex-wrap items-center justify-between gap-2"><div><span>ARTICLE TREND</span><b>월별 보도량</b></div>
-        <select aria-label="연도" value={activeYear} onChange={event => setSelectedYear(event.target.value)}
-          className="rounded-md border border-[#ddd] bg-white px-2.5 py-1 text-xs text-[#555]">{['전체', ...years].map(year => <option key={year} value={year}>{year}</option>)}</select></div>
+        <div className="flex flex-wrap items-center gap-2">
+          {activeYear === '기간 설정' && <>
+            <input type="month" aria-label="시작 월" value={periodFrom} min={monthly[0]?.month} max={periodTo}
+              onChange={event => event.target.value && setPeriod(p => ({ ...p, from: event.target.value }))}
+              className="rounded-md border border-[#ddd] bg-white px-2 py-1 text-xs text-[#555]" />
+            <span className="text-xs text-[#999]">—</span>
+            <input type="month" aria-label="끝 월" value={periodTo} min={periodFrom} max={monthly.at(-1)?.month}
+              onChange={event => event.target.value && setPeriod(p => ({ ...p, to: event.target.value }))}
+              className="rounded-md border border-[#ddd] bg-white px-2 py-1 text-xs text-[#555]" />
+          </>}
+          <select aria-label="연도" value={activeYear} onChange={event => setSelectedYear(event.target.value)}
+            className="rounded-md border border-[#ddd] bg-white px-2.5 py-1 text-xs text-[#555]">{['전체', ...years, '기간 설정'].map(year => <option key={year} value={year}>{year}</option>)}</select>
+        </div></div>
       {monthly.length === 0 ? <p className={`${muted} mt-4`}>집계할 기사가 없습니다.</p> : <>
         <p className="chart-instruction">막대를 선택하면 아래 관련 기사에 해당 월의 기사가 표시됩니다. <small className="trend-count-note">{sameReportCountNote}</small></p>
         <div className="mt-4 flex min-w-0 items-center gap-2">
