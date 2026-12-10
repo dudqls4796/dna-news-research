@@ -1773,3 +1773,9 @@ def test_fragment_of_another_required_term_is_dropped(monkeypatch):
     monkeypatch.setattr(engine, 'ground_query_term', lambda word, source, names: word)
     assert engine.normalize_required_terms(['에코프로', '주가', '에코프'], [], '에코프로 주가') == ['에코프로', '주가']
     assert engine.normalize_required_terms(['반도체', '반도체법'], [], '반도체 수출과 반도체법') == ['반도체', '반도체법']
+
+
+def test_treaty_and_tax_aliases():
+    assert engine.standardize_question('파리 기후협약 탈퇴') == '파리협정 탈퇴'
+    assert engine.standardize_question('EU 탄소국경세') == 'EU 탄소국경조정제도'
+    assert 'CBAM' in engine.CORE_KEYWORD_ALIASES['탄소국경조정제도']
