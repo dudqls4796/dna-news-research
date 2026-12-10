@@ -2384,14 +2384,19 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         supporting = [*supporting, '얼마']
     # '집단휴진'처럼 기사 키워드에 없는 한글 합성어는 키워드로 흔한 뒷말('휴진')로 찾는다. 앞말은 순위 계산에 남긴다.
     glued = [word for word in required if re.fullmatch(r'[가-힣]{4,}', word) and word not in people]
-    if glued:
+    # 'MG새마을금고'처럼 영문 머리가 붙은 이름은 기사 키워드에 드물면 한글 이름('새마을금고')으로 찾는다.
+    prefixed = {word: [hangul] for word in required
+                if (hangul := (re.fullmatch(r'[A-Za-z]{1,3}([가-힣]{2,})', word) or [None, None])[1])}
+    if glued or prefixed:
         try:
             tails = {word: [word[cut:] for cut in range(2, len(word) - 1)] for word in glued}
-            counts = keyword_frequencies([*glued, *(tail for options in tails.values() for tail in options)],
+            counts = keyword_frequencies([*glued, *prefixed, *(tail for options in [*tails.values(), *prefixed.values()]
+                                                               for tail in options)],
                                          limit=20, timeout_ms=300)
-            for word, options in tails.items():
+            rare = {word: 0 for word in glued} | {word: 19 for word in prefixed}
+            for word, options in [*tails.items(), *prefixed.items()]:
                 tail = next((tail for tail in options if counts.get(tail, 0) >= 20), None)
-                if counts.get(word, 0) == 0 and tail and tail not in required:
+                if counts.get(word, 0) <= rare[word] and tail and tail not in required:
                     required = [tail if item == word else item for item in required]
                     supporting = [word[:-len(tail)], *supporting]
         # ponytail: 판정용 조회라 DB 오류·테스트 대역이면 모델 결과를 유지한다.

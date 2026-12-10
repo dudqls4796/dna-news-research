@@ -1904,3 +1904,15 @@ def test_amount_question_word_is_not_required():
     result = engine.question_term_partition(query, {'keywords': ['SK하이닉스'], 'q': 'SK하이닉스 성과급 얼마'},
                                             'SK하이닉스 성과급 얼마')
     assert '얼마' not in result['required_terms']
+
+
+def test_rare_english_prefixed_name_falls_back_to_korean_name(monkeypatch):
+    counts = {'MG새마을금고': 9, '새마을금고': 20, 'KB국민은행': 20, '국민은행': 20, '뱅크런': 20}
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **kw: {w: counts.get(w, 0) for w in words})
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda terms, limit=None: 20)
+    query = {'required_terms': ['MG새마을금고', '뱅크런'], 'supporting_terms': []}
+    result = engine.question_term_partition(query, {'keywords': ['MG새마을금고'], 'q': 'MG새마을금고 뱅크런'}, 'MG새마을금고 뱅크런')
+    assert result['required_terms'] == ['새마을금고', '뱅크런'] and 'MG' in result['supporting_terms']
+    query = {'required_terms': ['KB국민은행', '대출'], 'supporting_terms': []}
+    result = engine.question_term_partition(query, {'keywords': ['KB국민은행'], 'q': 'KB국민은행 대출'}, 'KB국민은행 대출')
+    assert 'KB국민은행' in result['required_terms']
