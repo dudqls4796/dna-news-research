@@ -1184,7 +1184,7 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
                     return start.isoformat(), end.isoformat()
             except ValueError:
                 pass
-    compact = re.sub(r'\s+', '', ask)
+    compact = re.sub(r'\s+', '', ask).replace('언제까지', '')  # '언제까지'는 묻는 말이지 기간 끝이 아니다.
     if re.search(r'부터|까지|이후|이전|[~～]', compact):
         return None
     start = end = None
@@ -1258,6 +1258,8 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
         # '2025년 여름', '작년 여름', '올 가을'은 그 해의 계절 세 달로 본다.
         year = int(match[1]) if match[1] else today.year - {'작년': 1, '지난해': 1, '재작년': 2}.get(match[2], 0)
         first_month = {'봄': 3, '여름': 6, '가을': 9, '겨울': 12}[match[3]]
+        if first_month == 12 and today.month <= 2 and match[2] in ('올해', '올', '금년', '이번'):
+            year -= 1  # 1~2월의 '이번 겨울'은 지난 12월에 시작한 겨울이다.
         end_year, end_month = year + (first_month == 12), (first_month + 1) % 12 + 1
         if match[2] == '지난' and date(end_year, end_month, 1) > today:
             # '지난 여름'은 이미 끝난 가장 최근의 그 계절이다.
@@ -1266,6 +1268,9 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
         if 1 <= year and end_year <= date.max.year and date(end_year, end_month, 1) <= today:
             start = date(year, first_month, 1)
             end = date(end_year, end_month, monthrange(end_year, end_month)[1])
+        elif 1 <= year and date(year, first_month, 1) <= today:
+            # 이미 시작한 계절은 석 달 앞 전망 기사부터 오늘까지로 본다. 걸지 않으면 지난해 같은 계절 기사가 섞인다.
+            start, end = (date(year, first_month, 1) - timedelta(days=90)).replace(day=1), today
     elif match := CALENDAR_YEAR.search(ask):
         if re.match(r'\s*\d{1,2}\s*(?:월|일)(?![가-힣])', ask[match.end():]):
             return None

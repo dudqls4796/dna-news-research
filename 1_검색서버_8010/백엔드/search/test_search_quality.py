@@ -1594,7 +1594,7 @@ def test_undated_most_reported_category_is_recent_digest(monkeypatch):
     ('올 가을 독감 유행', ('2026-09-01', '2026-11-30')),
     ('작년 여름 폭염 피해', ('2025-06-01', '2025-08-31')),
     ('2025년 겨울 한파', ('2025-12-01', '2026-02-28')),
-    ('올 겨울 난방비 인상', None),
+    ('올 겨울 난방비 인상', ('2026-09-01', '2026-12-09')),
 ])
 def test_relative_year_season_is_three_month_period(question, period):
     assert engine.explicit_question_period(question, date(2026, 12, 9)) == period
@@ -1759,3 +1759,11 @@ def test_surname_split_as_determiner_is_joined():
 def test_person_role_question_strips_particle():
     assert engine.fixed_person_name('진종오는 국회의원') == '진종오'
     assert engine.fixed_person_name('진종오 국회의원') == '진종오'
+
+
+def test_ongoing_season_period():
+    from datetime import date
+    assert engine.explicit_question_period('이번 겨울 한파 언제까지', date(2026, 12, 10)) == ('2026-09-01', '2026-12-10')
+    assert engine.explicit_question_period('이번 겨울 한파', date(2027, 1, 15)) == ('2026-09-01', '2027-01-15')
+    assert engine.explicit_question_period('올여름 휴가', date(2026, 4, 10)) is None
+    assert engine.explicit_question_period('작년 겨울 폭설', date(2026, 12, 10)) == ('2025-12-01', '2026-02-28')
