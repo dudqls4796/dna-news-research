@@ -2363,6 +2363,21 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
             # ponytail: 판정용 조회라 DB 오류·테스트 대역이면 모델 결과를 유지한다.
             except Exception:
                 pass
+    # '집단휴진'처럼 기사 키워드에 없는 한글 합성어는 키워드로 흔한 뒷말('휴진')로 찾는다. 앞말은 순위 계산에 남긴다.
+    glued = [word for word in required if re.fullmatch(r'[가-힣]{4,}', word) and word not in people]
+    if glued:
+        try:
+            tails = {word: [word[cut:] for cut in range(2, len(word) - 1)] for word in glued}
+            counts = keyword_frequencies([*glued, *(tail for options in tails.values() for tail in options)],
+                                         limit=20, timeout_ms=300)
+            for word, options in tails.items():
+                tail = next((tail for tail in options if counts.get(tail, 0) >= 20), None)
+                if counts.get(word, 0) == 0 and tail and tail not in required:
+                    required = [tail if item == word else item for item in required]
+                    supporting = [word[:-len(tail)], *supporting]
+        # ponytail: 판정용 조회라 DB 오류·테스트 대역이면 모델 결과를 유지한다.
+        except Exception:
+            pass
     required_keys = {word.casefold() for word in required}
     required_keys.update(part.casefold() for word in required for alias in QUERY_COMPOUND_ALIASES.get(word, ())
                          for part in alias.split())

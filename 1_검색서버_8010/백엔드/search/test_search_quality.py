@@ -1881,3 +1881,13 @@ def test_alias_pair_is_not_required_twice():
     query = {'required_terms': ['국힘', '전당대회'], 'supporting_terms': []}
     result = engine.question_term_partition(query, {'keywords': ['국힘'], 'q': '국힘 전당대회'}, '국힘 전당대회')
     assert not {'국힘', '국민의힘'} <= set(result['required_terms'])
+
+
+def test_unknown_compound_falls_back_to_frequent_tail(monkeypatch):
+    # '집단휴진'은 기사 키워드에 없고 '휴진'은 있다. 뒷말로 찾고 앞말은 보조어로 둔다.
+    counts = {'휴진': 21, '의협': 829}
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **kw: {w: counts.get(w, 0) for w in words})
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda terms, limit=None: 6)
+    query = {'required_terms': ['의협', '집단휴진'], 'supporting_terms': []}
+    result = engine.question_term_partition(query, {'keywords': ['의협'], 'q': '의협 집단휴진'}, '의협 집단휴진')
+    assert result['required_terms'] == ['의협', '휴진'] and '집단' in result['supporting_terms']
