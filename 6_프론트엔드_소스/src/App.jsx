@@ -379,6 +379,8 @@ function Pagination({ page, count, onChange }) {
       className={`min-w-9 px-2 py-1 text-[15px] ${index === page ? 'font-extrabold text-[#1f9d55]' : 'text-[#666] hover:text-[#171717]'}`}
       onClick={() => onChange(index)}>{index + 1}</button>)}
     {count > 10 && <button type="button" className={arrow} disabled={first + 10 >= count} onClick={() => onChange(first + 10)} aria-label="다음 페이지 묶음">›</button>}
+    {first + 10 < count && <button type="button" className="ml-2 min-w-9 rounded-md border border-[#ddd] px-2 py-1 text-[15px] text-[#666] hover:text-[#171717]"
+      onClick={() => onChange(count - 1)} aria-label={`마지막 페이지 ${count}`} title="마지막 페이지">{count}</button>}
   </nav>
 }
 
