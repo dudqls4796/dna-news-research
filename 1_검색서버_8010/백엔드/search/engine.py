@@ -1832,7 +1832,17 @@ def without_question_deictics(source: str) -> str:
     return ' '.join(TOPIC_WORD.sub(lambda word: ' ' if word.start() in deictics else word[0], source).split())
 
 
+GREETING_ONLY = re.compile(r'(?:\s*(?:안녕(?:하세요|하십니까)?|반가워요?|반갑습니다|고마워요?|감사합니다'
+                           r'|도와\s*(?:줘|주세요|줄래)|헬로|하이)[\s?？.!~]*)+')
+CJK_TEXT = re.compile(r'[぀-ヿ㐀-鿿]{2,}')
+
+
 def has_question_subject(source: str, *, analyze: bool = True) -> bool:
+    # 인사말만 있으면 주제가 없다. 일본어·중국어 질문은 모델이 한국어 검색어로 옮긴다.
+    if GREETING_ONLY.fullmatch(source):
+        return False
+    if CJK_TEXT.search(source):
+        return True
     request_free = QUESTION_REQUEST.sub(' ', source)
     stems = {surface: noun for surface, noun, _ in question_nouns(request_free)} if analyze else {}
     generic = ASK_STOPWORDS | QUESTION_META_TERMS | QUESTION_DEICTICS | {'일', '문제'}
@@ -2478,10 +2488,14 @@ def localized_question(source: str, today: date) -> tuple[str, float] | None:
         grounded = [ground_query_term(word, topic) for word in words if isinstance(word, str)]
         if len(grounded) != len(words) or any(word is None for word in grounded):
             return None
-        forms = [core_keyword_forms(canonical_keyword(word)) for word in grounded
-                 if not any(re.fullmatch(baseball_full_name_pattern(club), word, re.IGNORECASE) for club in clubs)]
-        counts = keyword_frequencies(sorted({form for variants in forms for form in variants}))
-        if all(any(counts.get(form) for form in variants) for variants in forms):
+        checked = [word for word in grounded
+                   if not any(re.fullmatch(baseball_full_name_pattern(club), word, re.IGNORECASE) for club in clubs)]
+        forms = {word: core_keyword_forms(canonical_keyword(word)) for word in {*checked, *(
+            part for word in checked for part in word.split())}}
+        counts = keyword_frequencies(sorted({form for variants in forms.values() for form in variants}))
+        found = lambda word: any(counts.get(form) for form in forms[word])
+        # '한국 대통령'처럼 띄어 쓴 번역어는 낱말마다 기사 키워드에 있으면 된다.
+        if all(found(word) or (' ' in word and all(map(found, word.split()))) for word in checked):
             return topic, elapsed
     except (LLMError, psycopg.Error, OSError):
         return None
@@ -2606,7 +2620,7 @@ def convert_question_topic(ask: str, today: date) -> dict:
         return {**result, "required_terms": role_terms, "supporting_terms": [], "person_names": [],
                 "term_source": "legacy", "llm_ms": 0, "cached": False, "web_query": None,
                 "web_reason": "직함 약칭과 등록 관점어"}
-    if ENGLISH_QUERY.fullmatch(source):
+    if ENGLISH_QUERY.fullmatch(source) or (CJK_TEXT.search(source) and not re.search(r'[가-힣]', source)):
         alias_key = (QUERY_REVISION, today.isoformat(), llm_model(), 'localized', ask)
         if (cached := _cache_get(_ask_cache, alias_key)) is not None:
             return {**cached, 'cached': True}

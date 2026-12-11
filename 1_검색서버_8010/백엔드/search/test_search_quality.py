@@ -1647,6 +1647,12 @@ def test_sparse_demotion_prefers_generic_word(monkeypatch):
     assert engine.sparse_required_demotions(['AI', '디지털교과서', '철회'], {'AI'}, floor=2, minimum=1) == {'철회'}
 
 
+def test_greetings_have_no_subject_and_cjk_questions_do():
+    assert not engine.has_question_subject('안녕하세요') and not engine.has_question_subject('도와줘')
+    assert engine.has_question_subject('안녕하세요 삼성전자 주가')
+    assert engine.has_question_subject('韓国 大統領') and engine.has_question_subject('三星电子 股价')
+
+
 def test_keyword_inflected_like_predicate_stays_required(monkeypatch):
     monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: {w: 2000 for w in words if w == '사면'})
     assert not engine.adverb_or_predicate('사면')

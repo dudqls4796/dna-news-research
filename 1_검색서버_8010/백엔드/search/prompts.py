@@ -16,7 +16,7 @@ QUERY_ALIASES = {
 _ALIAS_EXAMPLES = ', '.join(f'{old} → {new}' for old, new in QUERY_ALIASES.items())
 
 LOCALIZE_QUERY = COMMON + (
-    '한국어 뉴스 DB에서 검색할 수 있도록 영문 질의를 한국어로 옮긴다. '
+    '한국어 뉴스 DB에서 검색할 수 있도록 영어·일본어·중국어 질의를 한국어로 옮긴다. '
     '구단·기업·기관명은 한국어 언론의 정식 표기로, 사건이나 관점은 한국어 보도에서 쓰는 표현으로 적는다. '
     'registered_baseball_names는 표기 참고용이다. 원문이 그 구단을 가리키면 목록의 정확한 이름을 사용한다. '
     '대상만 있으면 q와 keywords에는 그 대상의 표기만 넣고 설명을 붙이지 않는다. '
