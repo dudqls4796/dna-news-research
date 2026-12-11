@@ -1451,6 +1451,10 @@ def test_few_recent_days_and_announced_modifier_are_normalized():
     assert engine.ANNOUNCED_MODIFIER.sub('나온', '발표회 일정') == '발표회 일정'
 
 
+def test_spaced_special_self_governing_province_is_joined():
+    assert engine.SPACED_SPECIAL_PROVINCE.sub(r'\1특별자치도', '강원도 특별자치도 출범') == '강원특별자치도 출범'
+
+
 def test_registered_alias_is_not_predicate():
     assert not engine.adverb_or_predicate('감')
     assert engine.inflected_term_stem('감') == '감'

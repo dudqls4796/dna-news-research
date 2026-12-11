@@ -958,6 +958,7 @@ def question_publisher_pattern() -> re.Pattern:
     return QUESTION_PUBLISHER
 
 
+SPACED_SPECIAL_PROVINCE = re.compile(r'(?<!\w)(강원|전북|제주)(?:도)?\s+특별자치도')
 FEW_RECENT_DAYS = re.compile(r'(?<!\w)(?:(?:요|최근|요새|지난)\s*며칠(?:\s*(?:동안|사이|간))?|며칠\s*전)(?!\w)')
 # '열흘 전 지진'은 최근 열흘, '사흘 동안 폭설'·'10년 만의 한파'의 기간 표현은 검색어가 아니다.
 NATIVE_DAYS_AGO = re.compile(rf'(?<!\w)({"|".join(NATIVE_DAY_COUNTS)})\s*전(?!\w)')
@@ -2571,6 +2572,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     # '작년 대비 올해 집값'의 '작년 대비'는 비교 기준이라 검색 기간·필수어가 아니다. '다가오는'은 시점 표시다.
     ask = PERIOD_BASELINE.sub(lambda match: match[1] or ' ', ask).strip() or ask
     # '요 며칠'은 최근 일주일이다. '발표된 정책'은 '발표된'이 필수어로 남아 0건이 되므로 같은 뜻의 '나온'으로 바꾼다.
+    # '강원도 특별자치도'는 기사 키워드 '강원특별자치도'다.
+    ask = SPACED_SPECIAL_PROVINCE.sub(r'\1특별자치도', ask)
     ask = FEW_RECENT_DAYS.sub('최근 일주일', ask)
     ask = NATIVE_DAYS_AGO.sub(r'최근 \1', ask)
     ask = DURATION_PHRASE.sub(' ', ask).strip() or ask
