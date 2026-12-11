@@ -1421,6 +1421,12 @@ def test_spaced_company_joins_when_joined_keyword_dominates(monkeypatch):
     assert engine.ground_query_term('네이버웹툰', '네이버 웹툰 상장') == '네이버 웹툰'
 
 
+def test_spaced_registered_company_is_joined_in_source_partition():
+    raw = {'keywords': ['한국투자증권'], 'required_terms': ['한국투자증권'], 'supporting_terms': []}
+    partition = engine.source_question_partition('한국 투자증권', {}, engine.question_nouns('한국 투자증권'), raw, [])
+    assert partition is None or partition[0] == ['한국투자증권']
+
+
 def test_model_term_ending_in_in_is_not_adnominal_modifier():
     raw = {'keywords': ['스테이블코인', '규제'], 'required_terms': ['스테이블코인', '규제'], 'supporting_terms': []}
     partition = engine.source_question_partition('스테이블코인 규제', {}, engine.question_nouns('스테이블코인 규제'), raw, [])

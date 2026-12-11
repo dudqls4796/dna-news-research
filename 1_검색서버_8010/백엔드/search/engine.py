@@ -1969,7 +1969,11 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
     # '부동 산'처럼 한 글자를 떼어 쓴 말은 모델이 붙여 읽은 낱말로 합친다.
     for index in range(len(request_words) - 1, 0, -1):
         left, right = request_words[index - 1:index + 1]
-        if min(len(left), len(right)) == 1 and (left + right in model_terms or frequent_keyword(left + right)):
+        whole = left + right
+        # '한국 투자증권'처럼 등록 상호를 띄어 쓴 말도 모델이 붙여 읽었으면 합친다.
+        if ((min(len(left), len(right)) == 1 and (whole in model_terms or frequent_keyword(whole)))
+                or (whole in model_terms and (whole in ENTITY_ALIASES or whole in COMPANY_ALIASES
+                                              or joined_name_dominates(whole, [left, right])))):
             request_words[index - 1:index + 1] = [left + right]
     noun_surfaces = {surface for surface, noun, _ in source_nouns if len(noun) >= 2}
     # '파업하는 이유'처럼 메타어를 꾸미는 말은 그 자체가 주제다.
