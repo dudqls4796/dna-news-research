@@ -1455,6 +1455,11 @@ def test_spaced_special_self_governing_province_is_joined():
     assert engine.SPACED_SPECIAL_PROVINCE.sub(r'\1특별자치도', '강원도 특별자치도 출범') == '강원특별자치도 출범'
 
 
+def test_short_this_year_early_is_normalized():
+    assert engine.THIS_YEAR_EARLY.sub('올해 초', '올 초 독감 올초 유행') == '올해 초 독감 올해 초 유행'
+    assert engine.THIS_YEAR_EARLY.sub('올해 초', '올초기 대응') == '올초기 대응'
+
+
 def test_registered_alias_is_not_predicate():
     assert not engine.adverb_or_predicate('감')
     assert engine.inflected_term_stem('감') == '감'
