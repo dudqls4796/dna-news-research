@@ -1947,12 +1947,14 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
     request_free = TREND_WORD.sub(lambda match: match[1] if trend else match[0], request_free)
     adnominal_ends = {token.start + token.len for token in question_tokens(source) if token.tag == 'ETM'}
     # ‘솔로를 위한 크리스마스’처럼 대상을 꾸미는 표현은 기존 보조어 판정을 따른다.
-    modifiers = {word[0] for word in TOPIC_WORD.finditer(source)
-                 if word.end() in adnominal_ends and word[0] != '위한'}
-    request_words = TOPIC_WORD.findall(request_free)
-    # '부동 산'처럼 한 글자를 떼어 쓴 말은 모델이 붙여 읽은 낱말로 합친다.
     model_terms = {word for field in ('keywords', 'required_terms') if isinstance(raw.get(field), list)
                    for word in raw[field] if isinstance(word, str)}
+    # '스테이블코인'처럼 끝이 관형형(-인)으로 분석돼도 모델이 검색어로 고른 낱말은 수식어가 아니다.
+    modifiers = {word[0] for word in TOPIC_WORD.finditer(source)
+                 if word.end() in adnominal_ends and word[0] != '위한'
+                 and not (word[0].endswith('인') and word[0] in model_terms)}
+    request_words = TOPIC_WORD.findall(request_free)
+    # '부동 산'처럼 한 글자를 떼어 쓴 말은 모델이 붙여 읽은 낱말로 합친다.
     for index in range(len(request_words) - 1, 0, -1):
         left, right = request_words[index - 1:index + 1]
         if min(len(left), len(right)) == 1 and (left + right in model_terms or frequent_keyword(left + right)):

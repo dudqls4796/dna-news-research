@@ -1414,6 +1414,12 @@ def test_question_drops_excluded_topic(ask, expected):
     assert ' '.join(engine.QUESTION_EXCLUDED_TOPIC.sub(' ', ask).split()) == expected
 
 
+def test_model_term_ending_in_in_is_not_adnominal_modifier():
+    raw = {'keywords': ['스테이블코인', '규제'], 'required_terms': ['스테이블코인', '규제'], 'supporting_terms': []}
+    partition = engine.source_question_partition('스테이블코인 규제', {}, engine.question_nouns('스테이블코인 규제'), raw, [])
+    assert partition is None or '스테이블코인' in partition[0]
+
+
 def test_bare_donga_means_donga_ilbo():
     assert engine.split_question_publisher('동아 부동산 기사') == ('부동산 기사', '동아일보')
     assert engine.split_question_publisher('동아시아 정세')[1] is None
