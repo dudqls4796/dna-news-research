@@ -2377,6 +2377,21 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
             demoted = sparse_required_demotions(required, anchors)
             supporting.extend(word for word in required if word in demoted)
             required = [word for word in required if word not in demoted]
+        start, end = params.get('date_from'), params.get('date_to')
+        if (start or end) and len(required) >= 3:
+            # 기간 안에 모든 필수어가 함께 나온 기사가 없으면 0건이다('지난주 부동산 대책 대출 규제').
+            # 한국어 질문은 주제가 앞, 관점어('계획'·'규제')가 뒤라 고정 대상이 아닌 낱말 중 원문 뒤쪽부터 보조어로 돌린다.
+            try:
+                while len(required) > 2 and keyword_cooccurrence_in_range(tuple(required), start, end, limit=1) == 0:
+                    options = [word for word in required if word not in anchors]
+                    if not options:
+                        break
+                    drop = max(options, key=lambda word: source.find(word))
+                    supporting.append(drop)
+                    required = [word for word in required if word != drop]
+            # ponytail: 판정용 조회라 DB 오류·시간초과면 남은 필수어를 그대로 쓴다.
+            except Exception:
+                pass
     if len(required) == 2 and not comparison:
         # 모델이 보조어로 둔 낯선 표현('부린이')이 원문 복원으로 필수어가 됐는데 함께 나온 기사가 없으면 되돌린다.
         entities = {*people, *query_entities(source)}
