@@ -1499,7 +1499,7 @@ def ground_query_term(word: str, source: str, names=()) -> str | None:
             if (' ' not in word and ' ' in match[1] and canonical == word
                     and all(len(part) >= 2 for part in match[1].split())
                     and word not in ENTITY_ALIASES and word not in COMPANY_ALIASES
-                    and word not in QUERY_COMPOUND_ALIASES):
+                    and word not in QUERY_COMPOUND_ALIASES and not joined_name_dominates(word, match[1].split())):
                 return match[1]
             return word
         # 모델이나 이전 검색 조건이 잘라낸 이름은 질문에 실제로 있는 표기로 복원한다.
@@ -1513,6 +1513,18 @@ def ground_query_term(word: str, source: str, names=()) -> str | None:
             and re.search(rf'(?<![가-힣]){re.escape(word)}팀', source)):
         return word
     return restored
+
+
+def joined_name_dominates(word: str, parts: list[str]) -> bool:
+    """'현대 모비스'처럼 띄어 쓴 말이 붙인 낱말(현대모비스)로 더 자주 쓰이면 붙인 낱말로 본다.
+
+    '네이버 웹툰'은 '웹툰'이 더 흔하므로 띄어 쓴 대로 둔다.
+    """
+    try:
+        counts = keyword_frequencies([word, *parts], limit=5000, timeout_ms=3000)
+    except Exception:
+        return False
+    return counts.get(word, 0) >= 50 and counts.get(word, 0) > min(counts.get(part, 0) for part in parts)
 
 
 def frequent_keyword(word: str) -> bool:

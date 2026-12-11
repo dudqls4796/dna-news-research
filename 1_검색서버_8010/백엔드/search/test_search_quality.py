@@ -1414,6 +1414,13 @@ def test_question_drops_excluded_topic(ask, expected):
     assert ' '.join(engine.QUESTION_EXCLUDED_TOPIC.sub(' ', ask).split()) == expected
 
 
+def test_spaced_company_joins_when_joined_keyword_dominates(monkeypatch):
+    counts = {'현대모비스': 1364, '현대': 5000, '모비스': 57, '네이버웹툰': 214, '네이버': 5000, '웹툰': 1889}
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: {w: counts.get(w, 0) for w in words})
+    assert engine.ground_query_term('현대모비스', '현대 모비스 농구') == '현대모비스'
+    assert engine.ground_query_term('네이버웹툰', '네이버 웹툰 상장') == '네이버 웹툰'
+
+
 def test_model_term_ending_in_in_is_not_adnominal_modifier():
     raw = {'keywords': ['스테이블코인', '규제'], 'required_terms': ['스테이블코인', '규제'], 'supporting_terms': []}
     partition = engine.source_question_partition('스테이블코인 규제', {}, engine.question_nouns('스테이블코인 규제'), raw, [])
