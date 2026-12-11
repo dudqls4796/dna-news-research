@@ -395,7 +395,8 @@ OVERVIEW_EVENT_QUESTION = re.compile(
     r'(?:\s+(?:있었|일어났|벌어졌)(?:어(?:요)?|나(?:요)?|는지|습니까))?(?!\w)'
 )
 COMPARISON_LINK = re.compile(r'(?<!\w)(?:vs\.?|versus|대)(?!\w)', re.IGNORECASE)
-COMPARISON_REQUEST = re.compile(r'(?<!\w)비교(?:해\s*(?:줘|주세요)|하면|하기)?[\s?？.!]*$')
+# '서울 부산 집값 차이'의 끝 '차이'도 비교 요청이다. 비교 항목(집값)이 '차이'에 밀려 빠지면 안 된다.
+COMPARISON_REQUEST = re.compile(r'(?<!\w)(?:비교(?:해\s*(?:줘|주세요)|하면|하기)?|차이(?:점)?(?:는|가)?)[\s?？.!]*$')
 COMPARISON_MODIFIERS = {'비교', '대결', '경쟁', '차이', '우위'}
 EVENT_END_QUESTION = re.compile(r'(?<!\w)언제\s+(?:끝나|끝날|끝났|종료|종결)[가-힣]*[\s?？.!]*$')
 QUESTION_BROAD_TERMS = frozenset({'갈등', '분쟁', '대책', '비용', '수요', '아파트', '해외', '국내'})

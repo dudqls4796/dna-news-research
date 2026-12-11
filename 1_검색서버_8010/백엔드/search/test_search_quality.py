@@ -48,6 +48,7 @@ def test_period_overview_keeps_specific_topics(topic):
     ('삼성 vs SK하이닉스 HBM 경쟁', ['삼성', 'SK하이닉스', 'HBM']),
     ('삼성 대 SK 하이닉스 HBM 대결', ['삼성', 'SK하이닉스', 'HBM']),
     ('아이폰 갤럭시 배터리 수명 비교해 줘', ['아이폰', '갤럭시', '배터리']),
+    ('서울 부산 집값 차이', ['서울', '부산', '집값']),
 ])
 def test_comparisons_keep_two_subjects_and_one_scope(source, required):
     params = {'q': source, 'keywords': ['삼성'] if '삼성' in source else ['아이폰']}
