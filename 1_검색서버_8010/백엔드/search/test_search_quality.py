@@ -1436,6 +1436,13 @@ def test_period_baseline_is_not_search_period(ask, expected):
     assert ' '.join(stripped.split()) == expected
 
 
+def test_few_recent_days_and_announced_modifier_are_normalized():
+    assert engine.FEW_RECENT_DAYS.sub('최근 일주일', '요 며칠 미세먼지') == '최근 일주일 미세먼지'
+    assert engine.FEW_RECENT_DAYS.sub('최근 일주일', '며칠 전 사고') == '며칠 전 사고'
+    assert engine.ANNOUNCED_MODIFIER.sub('나온', '어제 발표된 정책') == '어제 나온 정책'
+    assert engine.ANNOUNCED_MODIFIER.sub('나온', '발표회 일정') == '발표회 일정'
+
+
 def test_spaced_registered_company_is_joined_in_source_partition():
     raw = {'keywords': ['한국투자증권'], 'required_terms': ['한국투자증권'], 'supporting_terms': []}
     partition = engine.source_question_partition('한국 투자증권', {}, engine.question_nouns('한국 투자증권'), raw, [])
