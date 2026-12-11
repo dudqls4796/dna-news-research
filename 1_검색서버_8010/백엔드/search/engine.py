@@ -961,6 +961,8 @@ def question_publisher_pattern() -> re.Pattern:
 def split_question_publisher(ask: str) -> tuple[str, str | None]:
     # 제외한 언론사는 선택하지 않는다. 단일 언론사 필터에 여러 언론사 중 하나를 임의로 넣지 않는다.
     ask = QUESTION_EXCLUDED_TOPIC.sub(' ', ask)
+    # '동아 부동산 기사'처럼 띄어 쓴 '동아'는 동아일보다. '동아제약'·'동아시아'처럼 붙여 쓴 말은 그대로 둔다.
+    ask = re.sub(r'(?<!\w)동아(?=(?:가|는|의|에서|에)?(?!\w))', '동아일보', ask)
     # '동아일보스포츠뉴스'처럼 언론사명 뒤에 조사가 아닌 낱말을 붙여 쓰면 띄운다.
     ask = GLUED_PUBLISHER.sub(lambda match: match[1] + ' ', ask)
     publishers = question_publisher_pattern()
