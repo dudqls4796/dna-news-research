@@ -1429,6 +1429,7 @@ def test_spaced_company_joins_when_joined_keyword_dominates(monkeypatch):
     ('올해와 작년 물가 비교', '올해 물가 비교'),
     ('다가오는 설 연휴', '설 연휴'),
     ('작년 이맘때 환율', '작년 이맘때 환율'),
+    ('전주보다 광주 집값', '전주보다 광주 집값'),  # 전주는 도시 이름이기도 하다.
 ])
 def test_period_baseline_is_not_search_period(ask, expected):
     stripped = engine.PERIOD_BASELINE.sub(lambda match: match[1] or ' ', ask)
