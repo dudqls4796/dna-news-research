@@ -958,6 +958,11 @@ def question_publisher_pattern() -> re.Pattern:
     return QUESTION_PUBLISHER
 
 
+PERIOD_BASELINE = re.compile(
+    r'(?<!\w)(?:(?:작년|지난해|전년도?|전월|전주|지난주|지난달)(?:\s*(?:동기|동월|같은\s*기간|이맘때))?\s*(?:대비|보다|에\s*비해)'
+    r'|다가오는|(올해|이번\s*달)(?:와|과|랑)\s*(?:작년|지난해|지난달))(?!\w)')
+
+
 def split_question_publisher(ask: str) -> tuple[str, str | None]:
     # 제외한 언론사는 선택하지 않는다. 단일 언론사 필터에 여러 언론사 중 하나를 임의로 넣지 않는다.
     ask = QUESTION_EXCLUDED_TOPIC.sub(' ', ask)
@@ -2554,6 +2559,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     ask = re.sub(r'(?<![\d.])(\d{1,2})\s*[·ㆍ・‧]\s*(\d{1,2})(?![\d.])', r'\1.\2', ask)
     # 기사 키워드는 '이차전지'(490건)가 '2차전지'(11건)보다 훨씬 많다. 제목은 별칭으로 두 표기 모두 찾는다.
     ask = re.sub(r'(?<!\d)2\s*차\s*전지', '이차전지', ask)
+    # '작년 대비 올해 집값'의 '작년 대비'는 비교 기준이라 검색 기간·필수어가 아니다. '다가오는'은 시점 표시다.
+    ask = PERIOD_BASELINE.sub(lambda match: match[1] or ' ', ask).strip() or ask
     ask, publisher = split_question_publisher(ask)
     ask = QUESTION_ARTICLE_SUBSET.sub(' ', ask)
     # '가장 많이 보도된 사건'은 보도량 순위 요청이라 주요 뉴스 요약과 같은 질문으로 본다.

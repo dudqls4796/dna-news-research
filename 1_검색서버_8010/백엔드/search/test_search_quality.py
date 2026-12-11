@@ -1421,6 +1421,20 @@ def test_spaced_company_joins_when_joined_keyword_dominates(monkeypatch):
     assert engine.ground_query_term('네이버웹툰', '네이버 웹툰 상장') == '네이버 웹툰'
 
 
+@pytest.mark.parametrize(('ask', 'expected'), [
+    ('작년 대비 올해 집값', '올해 집값'),
+    ('작년보다 올해 관광객', '올해 관광객'),
+    ('전년 동기 대비 영업이익', '영업이익'),
+    ('작년 같은 기간 대비 매출', '매출'),
+    ('올해와 작년 물가 비교', '올해 물가 비교'),
+    ('다가오는 설 연휴', '설 연휴'),
+    ('작년 이맘때 환율', '작년 이맘때 환율'),
+])
+def test_period_baseline_is_not_search_period(ask, expected):
+    stripped = engine.PERIOD_BASELINE.sub(lambda match: match[1] or ' ', ask)
+    assert ' '.join(stripped.split()) == expected
+
+
 def test_spaced_registered_company_is_joined_in_source_partition():
     raw = {'keywords': ['한국투자증권'], 'required_terms': ['한국투자증권'], 'supporting_terms': []}
     partition = engine.source_question_partition('한국 투자증권', {}, engine.question_nouns('한국 투자증권'), raw, [])
