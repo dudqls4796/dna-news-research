@@ -1833,8 +1833,10 @@ def without_question_deictics(source: str) -> str:
 
 
 GREETING_ONLY = re.compile(r'(?:\s*(?:안녕(?:하세요|하십니까)?|반가워요?|반갑습니다|고마워요?|감사합니다'
-                           r'|도와\s*(?:줘|주세요|줄래)|헬로|하이)[\s?？.!~]*)+')
+                           r'|도와\s*(?:줘|주세요|줄래)|헬로|하이|hello|hi|hey|thanks|thank\s+you|help)[\s?？.!~]*)+',
+                           re.IGNORECASE)
 CJK_TEXT = re.compile(r'[぀-ヿ㐀-鿿]{2,}')
+MIXED_ENGLISH_WORD = re.compile(r'(?<![A-Za-z])[a-z]{4,}(?![A-Za-z0-9])')
 
 
 def has_question_subject(source: str, *, analyze: bool = True) -> bool:
@@ -2620,7 +2622,9 @@ def convert_question_topic(ask: str, today: date) -> dict:
         return {**result, "required_terms": role_terms, "supporting_terms": [], "person_names": [],
                 "term_source": "legacy", "llm_ms": 0, "cached": False, "web_query": None,
                 "web_reason": "직함 약칭과 등록 관점어"}
-    if ENGLISH_QUERY.fullmatch(source) or (CJK_TEXT.search(source) and not re.search(r'[가-힣]', source)):
+    # 한글 없는 일본어·중국어와 '이재명 tariff'처럼 한글에 영어 소문자 낱말이 섞인 질문도 한국어로 옮긴다.
+    if (ENGLISH_QUERY.fullmatch(source) or (CJK_TEXT.search(source) and not re.search(r'[가-힣]', source))
+            or (re.search(r'[가-힣]', source) and MIXED_ENGLISH_WORD.search(source))):
         alias_key = (QUERY_REVISION, today.isoformat(), llm_model(), 'localized', ask)
         if (cached := _cache_get(_ask_cache, alias_key)) is not None:
             return {**cached, 'cached': True}

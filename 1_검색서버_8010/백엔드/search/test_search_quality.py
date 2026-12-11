@@ -1651,6 +1651,8 @@ def test_greetings_have_no_subject_and_cjk_questions_do():
     assert not engine.has_question_subject('안녕하세요') and not engine.has_question_subject('도와줘')
     assert engine.has_question_subject('안녕하세요 삼성전자 주가')
     assert engine.has_question_subject('韓国 大統領') and engine.has_question_subject('三星电子 股价')
+    assert not engine.has_question_subject('hello') and not engine.has_question_subject('Thank you!')
+    assert engine.MIXED_ENGLISH_WORD.search('이재명 tariff') and not engine.MIXED_ENGLISH_WORD.search('삼성 HBM')
 
 
 def test_keyword_inflected_like_predicate_stays_required(monkeypatch):
