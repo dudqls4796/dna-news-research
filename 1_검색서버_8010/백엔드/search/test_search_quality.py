@@ -1407,7 +1407,9 @@ def test_foreign_question_uses_translated_model_terms():
     assert not {'What', 'happened', 'the'} & set(result['required_terms'])
 
 
-@pytest.mark.parametrize(('ask', 'expected'), [('축구 빼고 야구 소식', '야구 소식'), ('삼성 말고 LG 스마트폰', 'LG 스마트폰')])
+@pytest.mark.parametrize(('ask', 'expected'), [('축구 빼고 야구 소식', '야구 소식'), ('삼성 말고 LG 스마트폰', 'LG 스마트폰'),
+                                               ('민주당이 아닌 국민의힘 입장', '국민의힘 입장'), ('코로나 이외 감염병', '감염병'),
+                                               ('정치 뉴스 말고 경제 뉴스', '경제 뉴스'), ('국내외 증시', '국내외 증시')])
 def test_question_drops_excluded_topic(ask, expected):
     assert ' '.join(engine.QUESTION_EXCLUDED_TOPIC.sub(' ', ask).split()) == expected
 
