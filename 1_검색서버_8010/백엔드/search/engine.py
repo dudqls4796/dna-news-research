@@ -1553,8 +1553,16 @@ def adverb_or_predicate(word: str) -> bool:
         return False
     tags = [token.tag for token in question_tokens(word)]
     # '서울 에서 집값'처럼 띄어 쓴 조사도 검색 대상어가 아니다.
-    return tags in (['MAG'], ['MAJ']) or (bool(tags) and all(tag.startswith('J') for tag in tags)) or (len(tags) > 1 and tags[0].startswith('V')
-                                         and all(tag.startswith('E') for tag in tags[1:]))
+    if tags in (['MAG'], ['MAJ']) or (bool(tags) and all(tag.startswith('J') for tag in tags)):
+        return True
+    if not (len(tags) > 1 and tags[0].startswith('V') and all(tag.startswith('E') for tag in tags[1:])):
+        return False
+    # '조국 사면'의 '사면'처럼 활용형으로 분석돼도 기사 키워드로 쓰이는 낱말은 대상어다.
+    try:
+        # ponytail: '받을'(113)·'가면'(218)도 키워드에 있어 500건 이상만 대상어로 본다.
+        return keyword_frequencies([word], limit=500, timeout_ms=400).get(word, 0) < 500
+    except Exception:
+        return True
 
 
 def merge_query_compounds(required: list[str], source: str) -> list[str]:
