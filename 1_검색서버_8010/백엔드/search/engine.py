@@ -961,7 +961,17 @@ def question_publisher_pattern() -> re.Pattern:
 THIS_YEAR_EARLY = re.compile(r'(?<!\w)올\s*초(?!\w)')  # '올 초'·'올초' = '올해 초'
 THIS_YEAR_SO_FAR = re.compile(r'(?<!\w)올\s*들어(?!\w)')  # '올 들어' = '올해 들어'
 THIS_MONTH_SHORT = re.compile(r'(?<!\w)이달(?=\s|$)')  # '이달 초' = '이번 달 초'('이달의'는 제외)
-MONTHS_SPAN = re.compile(r'(?<!지난\s)(?<!최근\s)(?<![\w])(\d+)\s*개월\s*(?:간|동안|새)(?!\w)')  # '3개월간' = '최근 3개월'
+# '3개월간'·'1년 새'·'반년간' = '최근 3개월'·'최근 1년'·'최근 6개월'
+MONTHS_SPAN = re.compile(r'(?<!지난\s)(?<!최근\s)(?<![\w])(\d{1,2}\s*(?:개월|년)|반년)\s*(?:간|동안|새)(?!\w)')
+YESTERDAY_TODAY = re.compile(r'(?<!\w)어제\s*오늘(?!\w)')  # '어제오늘' = '최근 2일'
+# '어젯밤'·'오늘 아침'의 때를 나타내는 말은 날짜만 남긴다('아침'이 필수어로 남아 0건이 된다).
+PART_OF_DAY = re.compile(r'(?<!\w)(?:(어제|오늘)\s*(?:아침|밤|저녁|오후|오전|새벽)|어젯\s*밤)(?!\w)')
+
+
+def normalize_period_words(ask: str) -> str:
+    ask = MONTHS_SPAN.sub(lambda m: '최근 6개월' if m[1] == '반년' else f'최근 {m[1]}', ask)
+    ask = YESTERDAY_TODAY.sub('최근 2일', ask)
+    return PART_OF_DAY.sub(lambda m: m[1] or '어제', ask)
 SPACED_SPECIAL_PROVINCE = re.compile(r'(?<!\w)(강원|전북|제주)(?:도)?\s+특별자치도')
 FEW_RECENT_DAYS = re.compile(r'(?<!\w)(?:(?:요|최근|요새|지난)\s*며칠(?:\s*(?:동안|사이|간))?|며칠\s*전)(?!\w)')
 # '열흘 전 지진'은 최근 열흘, '사흘 동안 폭설'·'10년 만의 한파'의 기간 표현은 검색어가 아니다.
@@ -2581,7 +2591,7 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     ask = THIS_YEAR_EARLY.sub('올해 초', ask)
     ask = THIS_YEAR_SO_FAR.sub('올해 들어', ask)
     ask = THIS_MONTH_SHORT.sub('이번 달', ask)
-    ask = MONTHS_SPAN.sub(r'최근 \1개월', ask)
+    ask = normalize_period_words(ask)
     ask = FEW_RECENT_DAYS.sub('최근 일주일', ask)
     ask = NATIVE_DAYS_AGO.sub(r'최근 \1', ask)
     ask = DURATION_PHRASE.sub(' ', ask).strip() or ask

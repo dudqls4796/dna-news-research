@@ -1464,8 +1464,12 @@ def test_short_period_words_are_normalized():
     assert engine.THIS_YEAR_SO_FAR.sub('올해 들어', '올 들어 수출') == '올해 들어 수출'
     assert engine.THIS_MONTH_SHORT.sub('이번 달', '이달 초 폭설') == '이번 달 초 폭설'
     assert engine.THIS_MONTH_SHORT.sub('이번 달', '이달의 소녀') == '이달의 소녀'
-    assert engine.MONTHS_SPAN.sub(r'최근 \1개월', '3개월간 금리') == '최근 3개월 금리'
-    assert engine.MONTHS_SPAN.sub(r'최근 \1개월', '지난 3개월간 금리') == '지난 3개월간 금리'
+    assert engine.normalize_period_words('3개월간 금리') == '최근 3개월 금리'
+    assert engine.normalize_period_words('지난 3개월간 금리') == '지난 3개월간 금리'
+    assert engine.normalize_period_words('1년 새 집값 반년간 전세') == '최근 1년 집값 최근 6개월 전세'
+    assert engine.normalize_period_words('2025년 새 정부') == '2025년 새 정부'
+    assert engine.normalize_period_words('어제오늘 증시') == '최근 2일 증시'
+    assert engine.normalize_period_words('어젯밤 화재 오늘 아침 사고') == '어제 화재 오늘 사고'
 
 
 def test_registered_alias_is_not_predicate():
