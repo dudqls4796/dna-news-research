@@ -1578,7 +1578,8 @@ def glued_noun_part(word: str, source: str) -> bool:
 
 def adverb_or_predicate(word: str) -> bool:
     """'솔직히'·'결국' 같은 부사나 '받을' 같은 용언 활용형은 검색 대상어가 아니다."""
-    if not re.fullmatch(r'[가-힣]+', word):
+    # '감'(가+ㅁ)처럼 활용형으로 분석되는 등록 별칭어는 대상어다.
+    if not re.fullmatch(r'[가-힣]+', word) or word in CORE_KEYWORD_ALIASES:
         return False
     tags = [token.tag for token in question_tokens(word)]
     # '서울 에서 집값'처럼 띄어 쓴 조사도 검색 대상어가 아니다.
@@ -1766,7 +1767,7 @@ def team_term_stem(word: str) -> str:
 @lru_cache(maxsize=1024)
 def inflected_term_stem(word: str) -> str | None:
     """활용 어미가 붙은 낱말을 명사로 줄인다. 명사로 줄일 수 없는 동사 활용형은 None."""
-    if not re.fullmatch(r'[가-힣]+', word):
+    if not re.fullmatch(r'[가-힣]+', word) or word in CORE_KEYWORD_ALIASES:
         return word
     if word.endswith('팀'):
         return team_term_stem(word)
@@ -5211,6 +5212,7 @@ CORE_KEYWORD_ALIASES = {
     '공연': ('해외공연', '해외 공연', '국내공연', '국내 공연'),
     # 기사 키워드는 '챗GPT'(2383건)가 'ChatGPT'(177건)보다 훨씬 많다.
     'ChatGPT': ('챗GPT', '챗지피티'), '챗GPT': ('ChatGPT', '챗지피티'),
+    '감': ('단감', '곶감', '홍시'),  # 기사 키워드에 과일 '감' 단독 표기는 없다.
     'PFAS': ('과불화화합물',), '과불화화합물': ('PFAS',), '원숭이두창': ('엠폭스',), '엠폭스': ('원숭이두창',),
 }
 COMPANY_ALIASES = {

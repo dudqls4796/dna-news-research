@@ -1451,6 +1451,11 @@ def test_few_recent_days_and_announced_modifier_are_normalized():
     assert engine.ANNOUNCED_MODIFIER.sub('나온', '발표회 일정') == '발표회 일정'
 
 
+def test_registered_alias_is_not_predicate():
+    assert not engine.adverb_or_predicate('감')
+    assert engine.inflected_term_stem('감') == '감'
+
+
 def test_spaced_registered_company_is_joined_in_source_partition():
     raw = {'keywords': ['한국투자증권'], 'required_terms': ['한국투자증권'], 'supporting_terms': []}
     partition = engine.source_question_partition('한국 투자증권', {}, engine.question_nouns('한국 투자증권'), raw, [])
