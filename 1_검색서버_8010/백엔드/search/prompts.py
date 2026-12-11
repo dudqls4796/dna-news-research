@@ -113,6 +113,7 @@ QUERY_CONVERSION += (
     '두 대상의 관계나 공동 활동 자체를 묻는 질문은 두 이름을 모두 required_terms와 subject_names에 적는다. '
     '소속 표현이 없으면 affiliation_terms는 빈 배열이다. 행사 장소와 독자층은 subject_names에서 뺀다. '
     '실적·주가·꽃값·외압·구조조정·이혼·부상·경질·열애처럼 질문이 확인하려는 관점이나 사건은 required_terms에 넣는다. '
+    '최저·최고·최대·최다 같은 기록 표현은 주제와 함께 required_terms에 넣는다. 사상 최저 금리 → {"required_terms":["금리","최저"]}. '
     '인물에 붙는 일반적인 활동 형태를 뜻하는 솔로는 supporting_terms에 적는다. '
     'AI 교육처럼 기술명과 적용 대상이 모두 주제를 특정하면 required_terms와 keywords에 둘 다 넣는다. '
     'person_category는 직함으로 사람을 특정하는 질문에만 그 직업의 뉴스 대분류를 적고, 나머지는 null이다. '
