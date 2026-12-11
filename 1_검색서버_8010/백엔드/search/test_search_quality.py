@@ -1444,6 +1444,9 @@ def test_few_recent_days_and_announced_modifier_are_normalized():
     assert engine.DURATION_PHRASE.sub(' ', '사흘 동안 폭설').split() == ['폭설']
     assert engine.DURATION_PHRASE.sub(' ', '만에 하나 사고') == '만에 하나 사고'
     assert engine.DURATION_PHRASE.sub(' ', '지난 나흘 동안 증시') == '지난 나흘 동안 증시'
+    for ask, rest in [('반년 만에 반등', ['반등']), ('오랜만에 흑자', ['흑자']),
+                      ('보름 넘게 이어진 장마', ['이어진', '장마']), ('하루 만에 철회', ['철회'])]:
+        assert engine.DURATION_PHRASE.sub(' ', ask).split() == rest
     assert engine.ANNOUNCED_MODIFIER.sub('나온', '어제 발표된 정책') == '어제 나온 정책'
     assert engine.ANNOUNCED_MODIFIER.sub('나온', '발표회 일정') == '발표회 일정'
 
