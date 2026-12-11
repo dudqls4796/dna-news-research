@@ -2367,6 +2367,11 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
                 demoted = set(optional[:len(required) - 3])
                 supporting.extend(word for word in required if word in demoted)
                 required = [word for word in required if word not in demoted]
+            else:
+                # '올해 수능 난이도와 정시 경쟁률'처럼 기간이 붙은 긴 문장도 함께 나온 기사가 드물면 문맥어를 줄인다.
+                demoted = sparse_required_demotions(required, anchors)
+                supporting.extend(word for word in required if word in demoted)
+                required = [word for word in required if word not in demoted]
         else:
             # 기간 없는 긴 질문은 기사 키워드에 함께 나오는 기사가 드물 때만, 빼면 가장 많이 겹치는 문맥어부터 줄인다.
             demoted = sparse_required_demotions(required, anchors)
