@@ -438,7 +438,7 @@ ENGLISH_COMPANY_PATTERN = re.compile(
     + r')(?![A-Za-z0-9])', re.IGNORECASE)
 TOPIC_FILLER = KEYWORD_STOPWORDS | frozenset({
     '기사', '뉴스', '요즘', '요새', '얘기', '좀', '왜', '뭐', '누가', '언제', '어떻게', '이렇게',
-    '얼마나', '며칠', '쉬어', '쉬나', '관련해서', '나온', '나와', '나왔어', '늘었어', '됐어', '알려줘', '찾아줘', '어때', '어때요',
+    '얼마나', '며칠', '쉬어', '쉬나', '들어', '관련해서', '나온', '나와', '나왔어', '늘었어', '됐어', '알려줘', '찾아줘', '어때', '어때요',
 })
 TIMELINE_ASPECT_FILLER = TOPIC_FILLER | NEWS_WORDS | {
     '근황', '최신', '보도', '관련된', '대한', '대해', '동향', '추이', '흐름', '주제', '정리', '알려주세요',
@@ -959,6 +959,9 @@ def question_publisher_pattern() -> re.Pattern:
 
 
 THIS_YEAR_EARLY = re.compile(r'(?<!\w)올\s*초(?!\w)')  # '올 초'·'올초' = '올해 초'
+THIS_YEAR_SO_FAR = re.compile(r'(?<!\w)올\s*들어(?!\w)')  # '올 들어' = '올해 들어'
+THIS_MONTH_SHORT = re.compile(r'(?<!\w)이달(?=\s|$)')  # '이달 초' = '이번 달 초'('이달의'는 제외)
+MONTHS_SPAN = re.compile(r'(?<!지난\s)(?<!최근\s)(?<![\w])(\d+)\s*개월\s*(?:간|동안|새)(?!\w)')  # '3개월간' = '최근 3개월'
 SPACED_SPECIAL_PROVINCE = re.compile(r'(?<!\w)(강원|전북|제주)(?:도)?\s+특별자치도')
 FEW_RECENT_DAYS = re.compile(r'(?<!\w)(?:(?:요|최근|요새|지난)\s*며칠(?:\s*(?:동안|사이|간))?|며칠\s*전)(?!\w)')
 # '열흘 전 지진'은 최근 열흘, '사흘 동안 폭설'·'10년 만의 한파'의 기간 표현은 검색어가 아니다.
@@ -2576,6 +2579,9 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     # '강원도 특별자치도'는 기사 키워드 '강원특별자치도'다.
     ask = SPACED_SPECIAL_PROVINCE.sub(r'\1특별자치도', ask)
     ask = THIS_YEAR_EARLY.sub('올해 초', ask)
+    ask = THIS_YEAR_SO_FAR.sub('올해 들어', ask)
+    ask = THIS_MONTH_SHORT.sub('이번 달', ask)
+    ask = MONTHS_SPAN.sub(r'최근 \1개월', ask)
     ask = FEW_RECENT_DAYS.sub('최근 일주일', ask)
     ask = NATIVE_DAYS_AGO.sub(r'최근 \1', ask)
     ask = DURATION_PHRASE.sub(' ', ask).strip() or ask

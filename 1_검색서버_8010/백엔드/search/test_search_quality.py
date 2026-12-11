@@ -1460,6 +1460,14 @@ def test_short_this_year_early_is_normalized():
     assert engine.THIS_YEAR_EARLY.sub('올해 초', '올초기 대응') == '올초기 대응'
 
 
+def test_short_period_words_are_normalized():
+    assert engine.THIS_YEAR_SO_FAR.sub('올해 들어', '올 들어 수출') == '올해 들어 수출'
+    assert engine.THIS_MONTH_SHORT.sub('이번 달', '이달 초 폭설') == '이번 달 초 폭설'
+    assert engine.THIS_MONTH_SHORT.sub('이번 달', '이달의 소녀') == '이달의 소녀'
+    assert engine.MONTHS_SPAN.sub(r'최근 \1개월', '3개월간 금리') == '최근 3개월 금리'
+    assert engine.MONTHS_SPAN.sub(r'최근 \1개월', '지난 3개월간 금리') == '지난 3개월간 금리'
+
+
 def test_registered_alias_is_not_predicate():
     assert not engine.adverb_or_predicate('감')
     assert engine.inflected_term_stem('감') == '감'
