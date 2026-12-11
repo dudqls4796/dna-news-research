@@ -1438,7 +1438,12 @@ def test_period_baseline_is_not_search_period(ask, expected):
 
 def test_few_recent_days_and_announced_modifier_are_normalized():
     assert engine.FEW_RECENT_DAYS.sub('최근 일주일', '요 며칠 미세먼지') == '최근 일주일 미세먼지'
-    assert engine.FEW_RECENT_DAYS.sub('최근 일주일', '며칠 전 사고') == '며칠 전 사고'
+    assert engine.FEW_RECENT_DAYS.sub('최근 일주일', '며칠 전 화재') == '최근 일주일 화재'
+    assert engine.NATIVE_DAYS_AGO.sub(r'최근 \1', '열흘 전 지진') == '최근 열흘 지진'
+    assert engine.DURATION_PHRASE.sub(' ', '10년 만의 한파').split() == ['한파']
+    assert engine.DURATION_PHRASE.sub(' ', '사흘 동안 폭설').split() == ['폭설']
+    assert engine.DURATION_PHRASE.sub(' ', '만에 하나 사고') == '만에 하나 사고'
+    assert engine.DURATION_PHRASE.sub(' ', '지난 나흘 동안 증시') == '지난 나흘 동안 증시'
     assert engine.ANNOUNCED_MODIFIER.sub('나온', '어제 발표된 정책') == '어제 나온 정책'
     assert engine.ANNOUNCED_MODIFIER.sub('나온', '발표회 일정') == '발표회 일정'
 

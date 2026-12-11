@@ -958,7 +958,12 @@ def question_publisher_pattern() -> re.Pattern:
     return QUESTION_PUBLISHER
 
 
-FEW_RECENT_DAYS = re.compile(r'(?<!\w)(?:요|최근|요새|지난)\s*며칠(?:\s*(?:동안|사이|간))?(?!\w)')
+FEW_RECENT_DAYS = re.compile(r'(?<!\w)(?:(?:요|최근|요새|지난)\s*며칠(?:\s*(?:동안|사이|간))?|며칠\s*전)(?!\w)')
+# '열흘 전 지진'은 최근 열흘, '사흘 동안 폭설'·'10년 만의 한파'의 기간 표현은 검색어가 아니다.
+NATIVE_DAYS_AGO = re.compile(rf'(?<!\w)({"|".join(NATIVE_DAY_COUNTS)})\s*전(?!\w)')
+DURATION_PHRASE = re.compile(
+    rf'(?<!\w)(?<!최근 )(?<!지난 )(?<!최근)(?<!지난)(?:(?:{"|".join(NATIVE_DAY_COUNTS)})\s*(?:동안|간|새|째)'
+    r'|(?:\d+|일|한|두|세|네|몇)\s*(?:년|달|개월)\s*만(?:에|의|이다)?)(?!\w)')
 ANNOUNCED_MODIFIER = re.compile(r'(?<!\w)발표(?:된|한)(?!\w)')
 PERIOD_BASELINE = re.compile(
     r'(?<!\w)(?:(?:작년|지난해|전년도?|전월|지난주|지난달)(?:\s*(?:동기|동월|같은\s*기간|이맘때))?\s*(?:대비|보다|에\s*비해)'
@@ -2565,6 +2570,8 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     ask = PERIOD_BASELINE.sub(lambda match: match[1] or ' ', ask).strip() or ask
     # '요 며칠'은 최근 일주일이다. '발표된 정책'은 '발표된'이 필수어로 남아 0건이 되므로 같은 뜻의 '나온'으로 바꾼다.
     ask = FEW_RECENT_DAYS.sub('최근 일주일', ask)
+    ask = NATIVE_DAYS_AGO.sub(r'최근 \1', ask)
+    ask = DURATION_PHRASE.sub(' ', ask).strip() or ask
     ask = ANNOUNCED_MODIFIER.sub('나온', ask)
     ask, publisher = split_question_publisher(ask)
     ask = QUESTION_ARTICLE_SUBSET.sub(' ', ask)
