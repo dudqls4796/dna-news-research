@@ -2066,3 +2066,9 @@ def test_rare_english_prefixed_name_falls_back_to_korean_name(monkeypatch):
     query = {'required_terms': ['KB국민은행', '대출'], 'supporting_terms': []}
     result = engine.question_term_partition(query, {'keywords': ['KB국민은행'], 'q': 'KB국민은행 대출'}, 'KB국민은행 대출')
     assert 'KB국민은행' in result['required_terms']
+
+
+def test_hot_news_request_is_top_news_digest():
+    assert engine.QUESTION_BIGGEST_NEWS.sub('주요', '요즘 핫한 뉴스') == '요즘 주요 뉴스'
+    assert engine.QUESTION_BIGGEST_NEWS.sub('주요', '화제인 이슈') == '주요 이슈'
+    assert engine.QUESTION_BIGGEST_NEWS.sub('주요', '핫한 여름 축제') == '핫한 여름 축제'

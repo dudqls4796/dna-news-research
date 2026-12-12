@@ -465,7 +465,8 @@ QUESTION_REPORTING_VERB = re.compile(
 )
 QUESTION_ARTICLE_REQUEST = re.compile(rf'(?<!\w)기사(?:{TITLE_PARTICLE})?(?=[\s?？!.,。]*$)')
 # '가장 큰 사건사고'처럼 뉴스 일반명사를 꾸미는 최상급도 주요 뉴스 요약 요청이다.
-QUESTION_BIGGEST_NEWS = re.compile(r'(?<!\w)(?:가장|제일)\s*(?:큰|중요한|화제(?:가\s*된|였던)|주목(?:받은|된))'
+QUESTION_BIGGEST_NEWS = re.compile(r'(?<!\w)(?:(?:가장|제일)\s*(?:큰|중요한|화제(?:가\s*된|였던)|주목(?:받은|된))|'
+                                   r'핫한|뜨거운|화제(?:인|의|가\s*된|된))'
                                    r'(?=\s*(?:사건사고|사건|뉴스|이슈|사고)(?!\w))')
 QUESTION_MOST_REPORTED = re.compile(
     r'(?<!\w)(?:가장|제일)\s*많이\s*(?:보도(?:된|한|됐던)|다(?:룬|뤄진)|나온|언급된|기사화된)(?!\w)')
