@@ -1472,6 +1472,13 @@ def test_short_period_words_are_normalized():
     assert engine.normalize_period_words('어젯밤 화재 오늘 아침 사고') == '어제 화재 오늘 사고'
 
 
+def test_snow_weather_word_maps_to_heavy_snow():
+    assert engine.SNOWFALL.sub('폭설', '눈 언제 와') == '폭설 언제 와'
+    assert engine.SNOWFALL.sub('폭설', '눈이 내려') == '폭설 내려'
+    assert engine.SNOWFALL.sub('폭설', '눈 건강') == '눈 건강'
+    assert engine.SNOWFALL.sub('폭설', '첫눈 오는 날') == '첫눈 오는 날'
+
+
 def test_registered_alias_is_not_predicate():
     assert not engine.adverb_or_predicate('감')
     assert engine.inflected_term_stem('감') == '감'
