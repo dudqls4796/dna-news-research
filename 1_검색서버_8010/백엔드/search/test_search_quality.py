@@ -1494,6 +1494,7 @@ def test_snow_weather_word_maps_to_heavy_snow():
     assert gtx('GTX B노선 착공') == 'GTX-B 착공'
     assert gtx('gtx-c 노선') == 'GTX-C'
     assert gtx('GTX 요금') == 'GTX 요금'
+    assert engine.HIDDEN_CAMERA.sub('몰카', '몰래 카메라 설치') == '몰카 설치'
 
 
 def test_registered_alias_is_not_predicate():
