@@ -977,6 +977,8 @@ def normalize_period_words(ask: str) -> str:
 # '눈 언제 와'·'눈이 내려'의 '눈'은 날씨. 기사 키워드 '눈'은 7건뿐이고 신체 '눈' 제목이 섞여 '폭설'로 찾는다.
 SNOWFALL = re.compile(r'(?<![\w])눈(?:이)?(?=\s*(?:언제\s*)?(?:와|오|올|온|내리|내려|내릴|소식|예보|많이|펑펑))')
 # '바람 세게 분대'의 '바람'은 날씨. '바람'은 '감축 바람' 같은 비유가 많아 '강풍'으로 찾는다.
+# 소문자로 쓴 'm&a'·'r&d'가 'm'·'a'로 쪼개지지 않게 'M&A'·'R&D'로 맞춘다.
+AMP_ACRONYM = re.compile(r'(?<![A-Za-z])[a-z]{1,3}&[a-z]{1,3}(?![A-Za-z])')
 # '얼마나 더웠어'·'왜 이렇게 추워'처럼 날씨를 서술어로만 물으면 '폭염'·'한파'로 검색한다.
 HOT_COLD = re.compile(r'(?<![\w])(?:(덥|더웠|더워|더울)|(춥|추웠|추워|추울))(?:어|다|지|나|냐|네|요|을까|던|대|데)*(?=\s*[?？!.]*\s*$)')
 STRONG_WIND = re.compile(r'(?<![\w])바람(?:이)?(?=\s*(?:세게|강하게|심하게|거세게|많이)\s*(?:불|분))')
@@ -2600,6 +2602,7 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     ask = THIS_YEAR_SO_FAR.sub('올해 들어', ask)
     ask = THIS_MONTH_SHORT.sub('이번 달', ask)
     ask = normalize_period_words(ask)
+    ask = AMP_ACRONYM.sub(lambda m: m[0].upper(), ask)
     ask = SNOWFALL.sub('폭설', ask)
     ask = STRONG_WIND.sub('강풍', ask)
     ask = HOT_COLD.sub(lambda m: '폭염' if m[1] else '한파', ask)

@@ -1485,6 +1485,10 @@ def test_snow_weather_word_maps_to_heavy_snow():
     assert hot_cold('이번 겨울 춥대') == '이번 겨울 한파'
     assert hot_cold('더운 나라 여행') == '더운 나라 여행'
     assert hot_cold('추위 대비') == '추위 대비'
+    amp = lambda ask: engine.AMP_ACRONYM.sub(lambda m: m[0].upper(), ask)
+    assert amp('m&a 대형') == 'M&A 대형'
+    assert amp('r&d 투자') == 'R&D 투자'
+    assert amp('AT&T') == 'AT&T'
 
 
 def test_registered_alias_is_not_predicate():
