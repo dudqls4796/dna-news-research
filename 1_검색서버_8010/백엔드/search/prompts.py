@@ -15,7 +15,8 @@ QUERY_ALIASES = {
     'CHIPS 법': '칩스법', '엔비': '엔비디아', '윤 대통령': '윤석열 대통령', '윤대통령': '윤석열 대통령',
     '두바이 쫀득쿠키': '두쫀쿠', '두바이쫀득쿠키': '두쫀쿠',
     # 영문 인명은 기사 키워드의 한글 표기로 찾는다.
-    'Elon Musk': '머스크', 'Sam Altman': '올트먼',
+    'Elon Musk': '머스크', 'Sam Altman': '올트먼', 'Tim Cook': '팀 쿡',
+    'Shigeru Ishiba': '이시바', 'Faker': '페이커',
     '임대차 3법': '임대차3법',
 }
 _ALIAS_EXAMPLES = ', '.join(f'{old} → {new}' for old, new in QUERY_ALIASES.items())

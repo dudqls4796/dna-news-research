@@ -2080,3 +2080,4 @@ def test_e_prefix_loanword_is_not_deictic():
 def test_english_person_names_use_korean_keywords():
     assert engine.standardize_question('Elon Musk DOGE') == '머스크 DOGE'
     assert engine.standardize_question('OpenAI Sam Altman') == '오픈AI 올트먼'
+    assert engine.standardize_question('Faker') == '페이커'
