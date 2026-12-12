@@ -986,6 +986,10 @@ AMP_ACRONYM = re.compile(r'(?<![A-Za-z])[a-z]{1,3}&[a-z]{1,3}(?![A-Za-z])')
 GTX_LINE = re.compile(r'(?<![A-Za-z])GTX\s*-?\s*([A-Fa-f])(?:\s*노선)?(?![A-Za-z])', re.I)
 # 기사 키워드는 '몰래카메라'가 아니라 '몰카'로 적힌다.
 HIDDEN_CAMERA = re.compile(r'몰래\s*카메라')
+# '달걀 값'처럼 띄어 쓴 '값'은 '가격'과 같게 본다(한 글자 '값'은 기사 키워드에 없다).
+SPACED_PRICE = re.compile(r'(?<=[가-힣]{2})\s+값(?=$|\s|[은이도을?？])')
+# '금 값'·'쌀 값'은 기사 키워드 '금값'·'쌀값'으로 붙인다.
+SHORT_SPACED_PRICE = re.compile(r'(?<![가-힣])([가-힣])\s+값(?=$|\s|[은이도을?？])')
 # '얼마나 더웠어'·'왜 이렇게 추워'처럼 날씨를 서술어로만 물으면 '폭염'·'한파'로 검색한다.
 HOT_COLD = re.compile(r'(?<![\w])(?:(덥|더웠|더워|더울)|(춥|추웠|추워|추울))(?:어|다|지|나|냐|네|요|을까|던|대|데)*(?=\s*[?？!.]*\s*$)')
 STRONG_WIND = re.compile(r'(?<![\w])바람(?:이)?(?=\s*(?:세게|강하게|심하게|거세게|많이)\s*(?:불|분))')
@@ -2614,6 +2618,7 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     ask = AMP_ACRONYM.sub(lambda m: m[0].upper(), ask)
     ask = GTX_LINE.sub(lambda m: 'GTX-' + m[1].upper(), ask)
     ask = HIDDEN_CAMERA.sub('몰카', ask)
+    ask = SPACED_PRICE.sub(' 가격', SHORT_SPACED_PRICE.sub(r'\1값', ask))
     ask = SNOWFALL.sub('폭설', ask)
     ask = STRONG_WIND.sub('강풍', ask)
     ask = HOT_COLD.sub(lambda m: '폭염' if m[1] else '한파', ask)
