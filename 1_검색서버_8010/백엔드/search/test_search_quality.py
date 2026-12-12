@@ -1479,6 +1479,11 @@ def test_snow_weather_word_maps_to_heavy_snow():
     assert engine.SNOWFALL.sub('폭설', '첫눈 오는 날') == '첫눈 오는 날'
     assert engine.STRONG_WIND.sub('강풍', '바람 세게 분대') == '강풍 세게 분대'
     assert engine.STRONG_WIND.sub('강풍', '한류 바람 분다') == '한류 바람 분다'
+    hot_cold = lambda ask: engine.HOT_COLD.sub(lambda m: '폭염' if m[1] else '한파', ask)
+    assert hot_cold('올해 여름 얼마나 더웠어') == '올해 여름 얼마나 폭염'
+    assert hot_cold('왜 이렇게 추워?') == '왜 이렇게 한파?'
+    assert hot_cold('더운 나라 여행') == '더운 나라 여행'
+    assert hot_cold('추위 대비') == '추위 대비'
 
 
 def test_registered_alias_is_not_predicate():
