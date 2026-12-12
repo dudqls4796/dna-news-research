@@ -573,11 +573,14 @@ def is_non_person_entity(name: str) -> bool:
     return canonical in COMPANY_ALIASES or not web_word_forms(canonical).isdisjoint(NON_PERSON_ENTITIES)
 
 
+# '신고가'·'최고가'의 '가'는 조사가 아니라 낱말의 일부다.
+PRICE_GA_WORDS = {'신고가', '최고가', '최저가', '신저가', '상한가', '하한가', '분양가', '공시가', '매매가'}
+
+
 def is_query_particle(stem: str, suffix: str | None) -> bool:
     compact = ''.join(stem.split())
     if suffix not in ('이', '가') or not re.fullmatch(r'[가-힣]{2,}', compact) or compact in TITLE_REQUIRED_PEOPLE:
-        return True
-    # 두 음절 어간은 등록된 일반 관점어에 한해 받고, 받침과 맞는 조사만 허용한다.
+        return True    # 두 음절 어간은 등록된 일반 관점어에 한해 받고, 받침과 맞는 조사만 허용한다.
     has_final = (ord(compact[-1]) - ord('가')) % 28 != 0
     return (len(compact) > 2 or compact in QUERY_STATUS_WORDS or compact in TOPIC_ASPECTS
             or compact in SHORT_QUERY_ASPECTS) and has_final == (suffix == '이')
@@ -1844,7 +1847,8 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
             if copula is not None and all(token.tag.startswith('E') for token in parts[copula + 1:]):
                 parts = parts[:copula]
                 copula_ending = True
-        while parts and parts[-1].tag.startswith('J') and not genitive_noun:
+        while (parts and parts[-1].tag.startswith('J') and not genitive_noun
+               and match[0] not in PRICE_GA_WORDS):
             parts.pop()
         if parts and parts[0].tag in ('NP', 'NNB'):
             continue
