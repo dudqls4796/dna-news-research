@@ -1490,6 +1490,10 @@ def test_snow_weather_word_maps_to_heavy_snow():
     assert amp('m&a 대형') == 'M&A 대형'
     assert amp('r&d 투자') == 'R&D 투자'
     assert amp('AT&T') == 'AT&T'
+    gtx = lambda ask: engine.GTX_LINE.sub(lambda m: 'GTX-' + m[1].upper(), ask)
+    assert gtx('GTX B노선 착공') == 'GTX-B 착공'
+    assert gtx('gtx-c 노선') == 'GTX-C'
+    assert gtx('GTX 요금') == 'GTX 요금'
 
 
 def test_registered_alias_is_not_predicate():

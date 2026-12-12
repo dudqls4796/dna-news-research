@@ -979,6 +979,8 @@ SNOWFALL = re.compile(r'(?<![\w])눈(?:이)?(?=\s*(?:언제\s*)?(?:와|오|올|�
 # '바람 세게 분대'의 '바람'은 날씨. '바람'은 '감축 바람' 같은 비유가 많아 '강풍'으로 찾는다.
 # 소문자로 쓴 'm&a'·'r&d'가 'm'·'a'로 쪼개지지 않게 'M&A'·'R&D'로 맞춘다.
 AMP_ACRONYM = re.compile(r'(?<![A-Za-z])[a-z]{1,3}&[a-z]{1,3}(?![A-Za-z])')
+# 'GTX B노선'·'gtx-c 노선'은 기사 키워드 표기 'GTX-B'·'GTX-C'로 맞춘다.
+GTX_LINE = re.compile(r'(?<![A-Za-z])GTX\s*-?\s*([A-Fa-f])(?:\s*노선)?(?![A-Za-z])', re.I)
 # '얼마나 더웠어'·'왜 이렇게 추워'처럼 날씨를 서술어로만 물으면 '폭염'·'한파'로 검색한다.
 HOT_COLD = re.compile(r'(?<![\w])(?:(덥|더웠|더워|더울)|(춥|추웠|추워|추울))(?:어|다|지|나|냐|네|요|을까|던|대|데)*(?=\s*[?？!.]*\s*$)')
 STRONG_WIND = re.compile(r'(?<![\w])바람(?:이)?(?=\s*(?:세게|강하게|심하게|거세게|많이)\s*(?:불|분))')
@@ -2604,6 +2606,7 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     ask = THIS_MONTH_SHORT.sub('이번 달', ask)
     ask = normalize_period_words(ask)
     ask = AMP_ACRONYM.sub(lambda m: m[0].upper(), ask)
+    ask = GTX_LINE.sub(lambda m: 'GTX-' + m[1].upper(), ask)
     ask = SNOWFALL.sub('폭설', ask)
     ask = STRONG_WIND.sub('강풍', ask)
     ask = HOT_COLD.sub(lambda m: '폭염' if m[1] else '한파', ask)
@@ -5289,6 +5292,7 @@ CORE_KEYWORD_ALIASES = {
     'SM엔터테인먼트': ('SM', 'SM엔터', '에스엠'), 'JYP엔터테인먼트': ('JYP', 'JYP엔터'),
     'YG엔터테인먼트': ('YG', 'YG엔터', '와이지엔터테인먼트'), '네이버웹툰': ('웹툰엔터테인먼트',),
     'SK이노베이션': ('SK 이노베이션',),
+    'UAM': ('도심항공교통', '도심항공'), '도심항공교통': ('UAM', '도심항공'), '도심항공': ('UAM', '도심항공교통'),
     'SMR': ('소형모듈원전', '소형모듈원자로', '소형원전'), '소형원전': ('SMR', '소형모듈원전', '소형모듈원자로', '소형 원전'),
     '소형모듈원전': ('SMR', '소형모듈원자로', '소형원전'), '소형모듈원자로': ('SMR', '소형모듈원전', '소형원전'),
     'KB금융': ('KB금융지주', 'KB 금융'), '신한금융': ('신한금융지주', '신한 금융'),
