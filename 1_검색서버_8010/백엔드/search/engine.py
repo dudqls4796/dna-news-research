@@ -1886,6 +1886,10 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
     return tuple(nouns)
 
 
+# '이커머스'·'이스포츠'의 '이'는 지시어가 아니라 영어 e-를 옮긴 말이다.
+DEICTIC_LOOKALIKE = re.compile(r'이(?:커머스|스포츠|메일|북)')
+
+
 def without_question_deictics(source: str) -> str:
     tokens = question_tokens(source)
     ends = {word.start(): word.end() for word in TOPIC_WORD.finditer(source)}
@@ -1893,6 +1897,7 @@ def without_question_deictics(source: str) -> str:
     # '이영빈'처럼 낯선 이름이 '이/MM 영 빈'으로 쪼개진 경우는 이름으로 남긴다.
     deictics = {token.start for token, after in zip(tokens, (*tokens[1:], None))
                 if token.tag in {'NP', 'MM'} and token.form in QUESTION_DEICTICS
+                and not DEICTIC_LOOKALIKE.match(source, token.start)
                 and (ends.get(token.start) == token.start + token.len
                      or (after and after.start == token.start + token.len
                          and (after.tag.startswith(('J', 'E', 'VCP', 'XS'))

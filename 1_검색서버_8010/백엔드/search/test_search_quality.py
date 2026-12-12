@@ -2072,3 +2072,7 @@ def test_hot_news_request_is_top_news_digest():
     assert engine.QUESTION_BIGGEST_NEWS.sub('주요', '요즘 핫한 뉴스') == '요즘 주요 뉴스'
     assert engine.QUESTION_BIGGEST_NEWS.sub('주요', '화제인 이슈') == '주요 이슈'
     assert engine.QUESTION_BIGGEST_NEWS.sub('주요', '핫한 여름 축제') == '핫한 여름 축제'
+
+def test_e_prefix_loanword_is_not_deictic():
+    assert engine.without_question_deictics('이커머스 뉴스') == '이커머스 뉴스'
+    assert engine.without_question_deictics('이스포츠 대회') == '이스포츠 대회'
