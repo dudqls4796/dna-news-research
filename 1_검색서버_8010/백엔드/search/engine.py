@@ -490,7 +490,7 @@ SAME_PERIOD_YEAR = re.compile(
 CALENDAR_YEAR_MONTH = re.compile(rf'(?<!\w)(\d{{4}})\s*년\s*(\d{{1,2}})\s*월{CALENDAR_PERIOD_END}')
 CALENDAR_YEAR_SEASON = re.compile(rf'(?<![\w\d])(?:(\d{{4}})\s*년|(올해|올|금년|작년|지난해|재작년|지난|이번))\s*(봄|여름|가을|겨울)(?:철)?{DATE_PARTICLE}')
 CALENDAR_SUBPERIOD = re.compile(
-    rf'(?<!\w)(?:(올해|금년|작년|재작년|지난해|내년|후년|\d{{4}}\s*년)\s*)?'
+    rf'(?<!\w)(?:(올해|금년|작년|재작년|지난해|내년|후년|\d{{4}}(?:\s*년)?)\s*)?'
     rf'(상반기|하반기|[1-4]\s*분기){DATE_PARTICLE}')
 HOLIDAY_CONTEXT = re.compile(rf'(?<!\w)(설|설날|추석)\s+연휴(?:{ALIAS_PARTICLE})?(?!\w)')
 CALENDAR_DAY = r'(?:(\d{4})\s*년\s*)?(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일'
@@ -1289,8 +1289,8 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
     elif match := CALENDAR_SUBPERIOD.search(ask):
         year_word, part = match.groups()
         year = today.year + {'작년': -1, '지난해': -1, '재작년': -2, '내년': 1, '후년': 2}.get(year_word, 0)
-        if year_word and year_word.endswith('년') and year_word[0].isdigit():
-            year = int(year_word[:-1])
+        if year_word and year_word[0].isdigit():  # '2025년 하반기'·'2025 하반기'
+            year = int(year_word[:4])
         if not 1 <= year <= date.max.year:
             return None
         if part in ('상반기', '하반기'):
