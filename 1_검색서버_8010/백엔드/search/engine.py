@@ -1934,7 +1934,8 @@ def question_spelling_corrections(source: str) -> dict[str, str]:
                   | QUESTION_PLACES | set(ENTITY_ALIASES) | set(COMPANY_ALIASES) | REGISTERED_PERSON_NAMES)
     eligible = [word for word in words if re.fullmatch(r'[가-힣]{2,8}', word)
                 and word not in registered and stems.get(word, word) == word
-                and not inflected_word(word)]
+                # 네 글자 이상은 '삼성전쟈'(전+지+어)처럼 활용형으로 잘못 갈라져도 오타 후보로 본다.
+                and (len(word) >= 4 or not inflected_word(word))]
     if not eligible or len(words) > 8:
         return {}
     try:
