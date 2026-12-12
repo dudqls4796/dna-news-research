@@ -431,7 +431,7 @@ ENGLISH_COMPANY_NAMES = {
     'lg energy solution': 'LG에너지솔루션', 'samsung': '삼성', 'hyundai': '현대', 'kia': '기아',
     'naver': '네이버', 'kakao': '카카오', 'coupang': '쿠팡', 'apple': '애플', 'nvidia': '엔비디아',
     'tesla': '테슬라', 'google': '구글', 'microsoft': '마이크로소프트', 'amazon': '아마존', 'netflix': '넷플릭스',
-    'intel': '인텔',
+    'intel': '인텔', 'openai': '오픈AI',
 }
 ENGLISH_COMPANY_PATTERN = re.compile(
     r'(?<![A-Za-z0-9])(?:' + '|'.join(name.replace(' ', r'\s+') for name in sorted(ENGLISH_COMPANY_NAMES, key=len, reverse=True))

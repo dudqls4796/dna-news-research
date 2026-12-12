@@ -2076,3 +2076,7 @@ def test_hot_news_request_is_top_news_digest():
 def test_e_prefix_loanword_is_not_deictic():
     assert engine.without_question_deictics('이커머스 뉴스') == '이커머스 뉴스'
     assert engine.without_question_deictics('이스포츠 대회') == '이스포츠 대회'
+
+def test_english_person_names_use_korean_keywords():
+    assert engine.standardize_question('Elon Musk DOGE') == '머스크 DOGE'
+    assert engine.standardize_question('OpenAI Sam Altman') == '오픈AI 올트먼'
