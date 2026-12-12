@@ -1477,6 +1477,8 @@ def test_snow_weather_word_maps_to_heavy_snow():
     assert engine.SNOWFALL.sub('폭설', '눈이 내려') == '폭설 내려'
     assert engine.SNOWFALL.sub('폭설', '눈 건강') == '눈 건강'
     assert engine.SNOWFALL.sub('폭설', '첫눈 오는 날') == '첫눈 오는 날'
+    assert engine.STRONG_WIND.sub('강풍', '바람 세게 분대') == '강풍 세게 분대'
+    assert engine.STRONG_WIND.sub('강풍', '한류 바람 분다') == '한류 바람 분다'
 
 
 def test_registered_alias_is_not_predicate():

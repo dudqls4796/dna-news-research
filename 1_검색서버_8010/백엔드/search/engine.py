@@ -976,6 +976,8 @@ def normalize_period_words(ask: str) -> str:
 
 # '눈 언제 와'·'눈이 내려'의 '눈'은 날씨. 기사 키워드 '눈'은 7건뿐이고 신체 '눈' 제목이 섞여 '폭설'로 찾는다.
 SNOWFALL = re.compile(r'(?<![\w])눈(?:이)?(?=\s*(?:언제\s*)?(?:와|오|올|온|내리|내려|내릴|소식|예보|많이|펑펑))')
+# '바람 세게 분대'의 '바람'은 날씨. '바람'은 '감축 바람' 같은 비유가 많아 '강풍'으로 찾는다.
+STRONG_WIND = re.compile(r'(?<![\w])바람(?:이)?(?=\s*(?:세게|강하게|심하게|거세게|많이)\s*(?:불|분))')
 SPACED_SPECIAL_PROVINCE = re.compile(r'(?<!\w)(강원|전북|제주)(?:도)?\s+특별자치도')
 FEW_RECENT_DAYS = re.compile(r'(?<!\w)(?:(?:요|최근|요새|지난)\s*며칠(?:\s*(?:동안|사이|간))?|며칠\s*전)(?!\w)')
 # '열흘 전 지진'은 최근 열흘, '사흘 동안 폭설'·'10년 만의 한파'의 기간 표현은 검색어가 아니다.
@@ -2597,6 +2599,7 @@ def convert_question(ask: str, today: date | None = None) -> dict:
     ask = THIS_MONTH_SHORT.sub('이번 달', ask)
     ask = normalize_period_words(ask)
     ask = SNOWFALL.sub('폭설', ask)
+    ask = STRONG_WIND.sub('강풍', ask)
     ask = FEW_RECENT_DAYS.sub('최근 일주일', ask)
     ask = NATIVE_DAYS_AGO.sub(r'최근 \1', ask)
     ask = DURATION_PHRASE.sub(' ', ask).strip() or ask
