@@ -1878,6 +1878,14 @@ def split_question_compounds(source: str) -> str:
                          if word[start:edges[i]] in known), index + 1)
             chunks.append(word[start:edges[stop]])
             index = stop
+        if len(chunks) == 2 and not (known | aspects).intersection(chunks) and min(map(len, chunks)) >= 2:
+            # '택배파업'·'카톡먹통'처럼 통째로는 기사 키워드에 없고 두 명사가 모두 흔한 키워드면 띄운다.
+            try:
+                counts = keyword_frequencies([*chunks, word], limit=5000, timeout_ms=3000)
+                if counts.get(word, 0) < 15 and all(counts.get(chunk, 0) >= 100 for chunk in chunks):
+                    known = known | set(chunks)
+            except Exception:
+                pass
         if (len(chunks) < 2 or min(map(len, chunks)) < 2
                 or (len(chunks) == 2 and not (known | aspects).intersection(chunks))
                 or (not known.intersection(chunks) and has_competing_noun(word))):

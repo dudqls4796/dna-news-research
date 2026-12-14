@@ -2193,3 +2193,10 @@ def test_unspaced_question_keeps_common_compound_and_splits_predicate(monkeypatc
                         lambda words, **_: {word: 1344 if word == '한국시리즈' else 20 for word in words})
     assert engine.split_question_compounds('한국시리즈우승') == '한국시리즈 우승'
     assert engine.split_question_compounds('기름값오름') == '기름값 오름'
+
+def test_unspaced_two_common_nouns_are_split_when_whole_word_is_rare(monkeypatch):
+    counts = {'택배': 1887, '파업': 5000, '구조': 900, '조정': 900, '구조조정': 735}
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 0)
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: {w: counts.get(w, 0) for w in words})
+    assert engine.split_question_compounds('택배파업') == '택배 파업'
+    assert engine.split_question_compounds('구조조정') == '구조조정'
