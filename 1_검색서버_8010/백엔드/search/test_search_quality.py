@@ -2194,6 +2194,11 @@ def test_unspaced_question_keeps_common_compound_and_splits_predicate(monkeypatc
     assert engine.split_question_compounds('한국시리즈우승') == '한국시리즈 우승'
     assert engine.split_question_compounds('기름값오름') == '기름값 오름'
 
+def test_company_name_ending_like_predicate_is_not_split(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 1089 if words == ('삼성바이오로직스',) else 0)
+    assert engine.split_question_compounds('삼성바이오로직스') == '삼성바이오로직스'
+
+
 def test_unspaced_two_common_nouns_are_split_when_whole_word_is_rare(monkeypatch):
     counts = {'택배': 1887, '파업': 5000, '구조': 900, '조정': 900, '구조조정': 735}
     monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 0)

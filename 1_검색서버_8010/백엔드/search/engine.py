@@ -1863,6 +1863,12 @@ def split_question_compounds(source: str) -> str:
         # '기름값오름'처럼 명사 뒤에 서술어를 붙여 쓰면 명사와 서술어를 띄운다.
         if (nouns and parts[:len(nouns)] == tuple(nouns) and len(parts) > len(nouns)
                 and parts[len(nouns)].tag in {'VV', 'VA'} and nouns[-1].end - nouns[0].start >= 2):
+            # '삼성바이오로직스'(…로직+스)처럼 기사 키워드로 쓰이는 이름은 서술어로 잘못 나뉘어도 그대로 둔다.
+            try:
+                if keyword_cooccurrence((word,), limit=50) >= 15:
+                    return word
+            except Exception:
+                pass
             return f'{word[:nouns[-1].end]} {word[nouns[-1].end:]}'
         if (len(nouns) < 2 or parts[:len(nouns)] != tuple(nouns)
                 or any(not token.tag.startswith('J') for token in parts[len(nouns):])):
