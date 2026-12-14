@@ -2166,3 +2166,8 @@ def test_two_terms_without_any_overlap_demote_later_viewpoint(monkeypatch):
     partition = engine.question_term_partition(raw, params, source)
     assert partition['required_terms'] == ['자사고']
     assert '존치' in partition['supporting_terms']
+
+def test_newspaper_section_names_map_to_categories():
+    assert engine.news_digest_category('경제면 주요기사') == '경제'
+    assert engine.news_digest_category('국제면 헤드라인') == '국제'
+    assert engine.news_digest_category('냉면 맛집') is None

@@ -1321,7 +1321,10 @@ def news_digest_category(topic: str) -> str | None:
     topic = QUESTION_REQUEST.sub(' ', OVERVIEW_EVENT_QUESTION.sub(' ', topic))
     topic, has_modifier = OVERVIEW_MODIFIER.subn(' ', topic)
     words = set(re.findall(r'IT[·_]과학|생활·문화|[가-힣]+|[A-Za-z0-9]+', topic))
-    generic = ASK_STOPWORDS | TOPIC_FILLER | SEASON_CONTEXT_WORDS | {'주요', '최신', '헤드라인', '보여줘', '정리해줘'}
+    generic = ASK_STOPWORDS | TOPIC_FILLER | SEASON_CONTEXT_WORDS | {'주요', '최신', '헤드라인', '보여줘', '정리해줘', '주요기사', '주요뉴스'}
+    # '사회면'·'경제면'처럼 지면 이름으로 물으면 해당 분야로 본다.
+    words = {word[:-1] if word.endswith('면') and MAJOR_CATEGORY_ALIASES.get(word[:-1], word[:-1]) in MAJOR_CATEGORIES
+             else word for word in words}
     substantive = {word for word in words if web_word_forms(word).isdisjoint(generic)}
     # 크기·중요도를 나타내는 말은 뉴스 전체의 개요를 요청할 때만 검색어에서 뺀다.
     if has_modifier:
@@ -2803,7 +2806,7 @@ def convert_question_topic(ask: str, today: date) -> dict:
     period = explicit_question_period(ask, today)
     # 기간 없이 '주요 정치 뉴스'처럼 묻는 요약 요청은 최근 30일을 기간으로 본다.
     recent = (not period and all(re.match(r'요즘|최근', cue[0]) for cue in QUESTION_DATE_CUE.finditer(ask))
-              and re.search(r'(?<!\w)주요(?!\w)', source)
+              and re.search(r'(?<!\w)주요(?!\w)|(?<![가-힣])(?:경제|정치|사회|지역|국제|세계|문화|스포츠|생활|과학)면(?!\w)|헤드라인', source)
               and news_digest_category(source) is not None)
     if recent:
         period = ((today - timedelta(days=29)).isoformat(), today.isoformat())
