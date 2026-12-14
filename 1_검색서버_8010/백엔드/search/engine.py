@@ -1884,7 +1884,19 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
                 word = match[0]  # 문장 속에서 '김정+은'으로 갈려도 낱말 하나로는 고유명사 '김정은'이다.
             named = any(part.tag == 'NNP' for part in parts) or bool(re.search(r'[A-Z]{2,}', word))
             nouns.append((match[0], word, named))
+        elif (parts and parts[-1].tag == 'NNG' and parts[-1].start + parts[-1].len == match.end()
+              and re.fullmatch(r'[가-힣]{4,15}', match[0]) and frequent_keyword(match[0])):
+            # '노란봉투법'이 '노랗+ㄴ 봉투 법'으로 갈려도 기사 키워드로 흔한 낱말은 명사 하나다.
+            nouns.append((match[0], match[0], False))
     return tuple(nouns)
+
+
+@lru_cache(maxsize=512)
+def frequent_keyword(word: str) -> bool:
+    try:
+        return keyword_cooccurrence((word,), limit=20) >= 20
+    except Exception:
+        return False
 
 
 # '이커머스'·'이스포츠'의 '이'는 지시어가 아니라 영어 e-를 옮긴 말이다.
@@ -2064,8 +2076,8 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
                   and word not in meta and word not in optional
                   # '늘어난'·'어려운'·'들어'처럼 용언만 남은 말은 대상이 아니다.
                   and (not has_modifier or word in nouns)
-                  and not (re.fullmatch(r'[가-힣]+', word)
-                           and question_tokens(word)[:1] and question_tokens(word)[0].tag.startswith('V'))
+                  and (word in nouns or not (re.fullmatch(r'[가-힣]+', word) and question_tokens(word)[:1]
+                                             and question_tokens(word)[0].tag.startswith('V')))
                   and not adverb_or_predicate(word)]
     if len(candidates) > 4:
         # 긴 서술형 질문은 원문 낱말을 모두 필수어로 쓰지 않고 모델의 대상 분류를 따른다.

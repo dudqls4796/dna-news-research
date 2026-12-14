@@ -2088,3 +2088,11 @@ def test_bare_four_digit_year_before_half_or_quarter():
                       ('2025년 3분기 실적', ('2025-07-01', '2025-09-30')),
                       ('25년 하반기 수출', ('2025-07-01', '2025-12-31'))):
         assert engine.explicit_question_period(ask, date(2026, 12, 13))[:2] == span
+
+def test_frequent_keyword_split_by_analyzer_stays_noun(monkeypatch):
+    monkeypatch.setattr(engine, 'frequent_keyword', lambda word: word == '노란봉투법')
+    assert ('노란봉투법', '노란봉투법', False) in engine.question_nouns('노란봉투법 노사 갈등')
+
+def test_four_and_half_day_week_uses_article_keyword():
+    assert engine.standardize_question('주4.5일제 도입 기업') == '주4.5일 도입 기업'
+    assert engine.standardize_question('주 4.5일제') == '주4.5일'
