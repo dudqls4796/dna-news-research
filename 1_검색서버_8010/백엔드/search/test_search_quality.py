@@ -2128,3 +2128,10 @@ def test_hangul_spelled_acronyms_use_latin_keywords(monkeypatch):
     assert engine.replace_hangul_acronyms('이티에프에 투자') == 'ETF에 투자'
     assert engine.replace_hangul_acronyms('에이아이 교과서') == 'AI 교과서'
     assert engine.replace_hangul_acronyms('이유가 뭐야') == '이유가 뭐야'
+
+
+def test_spaced_latin_group_company_name_is_glued(monkeypatch):
+    monkeypatch.setattr(engine, 'glued_company_name', lambda prefix, word: prefix + word in {'GS리테일', 'OCI홀딩스'})
+    assert engine.glue_company_names('GS 리테일 실적') == 'GS리테일 실적'
+    assert engine.glue_company_names('OCI 홀딩스') == 'OCI홀딩스'
+    assert engine.glue_company_names('AI 반도체') == 'AI 반도체'

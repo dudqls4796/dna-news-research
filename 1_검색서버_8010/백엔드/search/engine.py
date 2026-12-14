@@ -715,9 +715,26 @@ def replace_hangul_acronyms(text: str) -> str:
     return re.sub(r'(?<![A-Za-z0-9])[가-힣]{2,}', replace, text)
 
 
+@lru_cache(maxsize=512)
+def glued_company_name(prefix: str, word: str) -> bool:
+    """'GS 리테일'처럼 띄어 쓴 영문 그룹명+한글 사명이 기사 키워드로는 붙은 한 낱말인지 본다."""
+    try:
+        glued = keyword_frequencies([prefix + word], limit=5000, timeout_ms=2000).get(prefix + word, 0)
+        # 'AI 반도체'처럼 따로 쓰인 기사가 붙은 낱말보다 많으면 두 낱말로 둔다.
+        return glued >= 20 and keyword_cooccurrence((prefix, word), limit=glued + 1) <= glued
+    except Exception:
+        return False
+
+
+def glue_company_names(text: str) -> str:
+    return re.sub(r'(?<![\w&])([A-Z]{2,4})\s+([가-힣]{2,8})(?![가-힣])',
+                  lambda m: m[1] + m[2] if glued_company_name(m[1], m[2]) else m[0], text)
+
+
 def standardize_question(text: str) -> str:
     text = QUERY_ALIAS_PATTERN.sub(lambda match: prompts.QUERY_ALIASES[match[1]], text)
     text = replace_hangul_acronyms(text)
+    text = glue_company_names(text)
     if re.search('[가-힣]', text):
         # 영어로만 쓴 질문('KIA Tigers')은 기존 현지화 경로가 통째로 번역한다.
         text = ENGLISH_COMPANY_PATTERN.sub(
