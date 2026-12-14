@@ -2112,3 +2112,7 @@ def test_relative_quarter_period():
     assert engine.explicit_question_period('지난분기 실적', date(2026, 2, 1)) == ('2025-10-01', '2025-12-31')
     assert engine.explicit_question_period('이번 분기 실적', today) == ('2026-10-01', '2026-12-14')
     assert engine.PERIOD_BASELINE.search('지난 분기 대비 매출')
+
+def test_spelled_out_company_and_typo_aliases():
+    assert engine.standardize_question('엘지 에너지 솔루션 실적') == 'LG에너지솔루션 실적'
+    assert engine.standardize_question('쳇GPT 활용') == '챗GPT 활용'
