@@ -757,7 +757,7 @@ def glue_spaced_keywords(text: str) -> str:
     return ' '.join(glued)
 
 
-LOWER_ACRONYM = re.compile(r'(?<![A-Za-z0-9])[a-z]{2,4}(?![A-Za-z0-9])')
+LOWER_ACRONYM = re.compile(r'(?<![A-Za-z0-9])(?=[a-z0-9]{2,6}(?![A-Za-z0-9]))[a-z]{1,4}\d{0,3}(?![A-Za-z0-9])')
 
 
 def uppercase_acronyms(text: str) -> str:

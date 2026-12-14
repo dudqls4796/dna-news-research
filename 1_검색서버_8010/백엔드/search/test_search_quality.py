@@ -2148,3 +2148,10 @@ def test_lowercase_acronym_uses_uppercase_keyword(monkeypatch):
     assert engine.uppercase_acronyms('sm 엔터 인수') == 'SM 엔터 인수'
     assert engine.uppercase_acronyms('kt 해킹') == 'KT 해킹'
     assert engine.uppercase_acronyms('the 보이즈') == 'the 보이즈'
+
+
+def test_service_nickname_aliases_and_digit_acronyms(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: {word: 47 for word in words if word == 'S26'})
+    assert engine.uppercase_acronyms('갤럭시 s26 출시일') == '갤럭시 S26 출시일'
+    assert engine.QUERY_ALIAS_PATTERN.sub(lambda m: engine.prompts.QUERY_ALIASES[m[1]], '넷플 신작 디플 무빙2') == '넷플릭스 신작 디즈니플러스 무빙2'
+    assert engine.QUERY_ALIAS_PATTERN.sub(lambda m: engine.prompts.QUERY_ALIASES[m[1]], '디플레이션 우려') == '디플레이션 우려'
