@@ -323,6 +323,12 @@ def test_one_letter_topic_with_title_alias_stays_required(convert_with_model, qu
     result = convert_with_model(question, keywords=keywords, required_terms=keywords, supporting_terms=[])
     assert topic in result['required_terms']
 
+def test_real_estate_measure_date_name_stays_required(convert_with_model, monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: dict.fromkeys(words, 50))
+    result = convert_with_model('주택 공급 대책 9.7', keywords=['주택', '공급', '대책'],
+                                required_terms=['주택', '공급', '대책'], supporting_terms=[])
+    assert '9.7' in result['required_terms']
+
 def test_this_year_season_word_is_not_required_after_period(convert_with_model):
     result = convert_with_model('올봄 산불', keywords=['올봄', '산불'], required_terms=['올봄', '산불'], supporting_terms=[])
     assert result['required_terms'] == ['산불']
