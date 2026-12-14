@@ -2085,5 +2085,6 @@ def test_english_person_names_use_korean_keywords():
 def test_bare_four_digit_year_before_half_or_quarter():
     from datetime import date
     for ask, span in (('2025 하반기 반도체', ('2025-07-01', '2025-12-31')),
-                      ('2025년 3분기 실적', ('2025-07-01', '2025-09-30'))):
+                      ('2025년 3분기 실적', ('2025-07-01', '2025-09-30')),
+                      ('25년 하반기 수출', ('2025-07-01', '2025-12-31'))):
         assert engine.explicit_question_period(ask, date(2026, 12, 13))[:2] == span
