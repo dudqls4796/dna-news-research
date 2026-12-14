@@ -2569,7 +2569,8 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
             kept = next(word for word in required if word != later)
             # 남는 낱말이 기사 키워드에 드물면('er 뺑뺑이'의 er) 그것만으로는 엉뚱한 기사가 나온다.
             try:
-                common = keyword_frequencies([kept], limit=20, timeout_ms=1000).get(kept, 0) >= 20
+                common = (not re.fullmatch(r'[a-z]+', kept)
+                          and keyword_frequencies([kept], limit=20, timeout_ms=1000).get(kept, 0) >= 5)
             except Exception:
                 common = False
             optional = [later] if later not in entities and common else []
