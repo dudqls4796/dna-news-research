@@ -2186,3 +2186,10 @@ def test_onomatopoeia_like_service_name_is_term():
 def test_compound_used_as_article_keyword_is_not_split(monkeypatch):
     monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 19 if words == ('긴급재난지원금',) else 0)
     assert engine.split_question_compounds('긴급재난지원금') == '긴급재난지원금'
+
+def test_unspaced_question_keeps_common_compound_and_splits_predicate(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 0)
+    monkeypatch.setattr(engine, 'keyword_frequencies',
+                        lambda words, **_: {word: 1344 if word == '한국시리즈' else 20 for word in words})
+    assert engine.split_question_compounds('한국시리즈우승') == '한국시리즈 우승'
+    assert engine.split_question_compounds('기름값오름') == '기름값 오름'

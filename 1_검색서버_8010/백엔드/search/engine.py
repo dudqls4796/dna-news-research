@@ -1847,6 +1847,10 @@ def split_question_compounds(source: str) -> str:
             return word
         parts = question_tokens(word)
         nouns = [token for token in parts if token.tag in {'NNG', 'NNP'}]
+        # '기름값오름'처럼 명사 뒤에 서술어를 붙여 쓰면 명사와 서술어를 띄운다.
+        if (nouns and parts[:len(nouns)] == tuple(nouns) and len(parts) > len(nouns)
+                and parts[len(nouns)].tag in {'VV', 'VA'} and nouns[-1].end - nouns[0].start >= 2):
+            return f'{word[:nouns[-1].end]} {word[nouns[-1].end:]}'
         if (len(nouns) < 2 or parts[:len(nouns)] != tuple(nouns)
                 or any(not token.tag.startswith('J') for token in parts[len(nouns):])):
             return word
@@ -1857,17 +1861,26 @@ def split_question_compounds(source: str) -> str:
         except Exception:
             pass
         edges = [nouns[0].start, *(token.end for token in nouns)]
+        # '한국시리즈우승'의 '한국시리즈'처럼 기사 키워드로 아주 흔한 부분 복합어는 한 덩어리로 둔다.
+        # 기준을 높게 둬 '부동산대책'(21)·'매매가격'(317)처럼 나눠도 되는 말은 그대로 나눈다.
+        spans = sorted({word[edges[i]:edges[j]] for i in range(len(nouns))
+                        for j in range(i + 2, len(nouns) + 1)} - {word})
+        try:
+            known = registered | {span for span, count in keyword_frequencies(
+                spans, limit=5000, timeout_ms=3000).items() if count >= 1000} if spans else registered
+        except Exception:
+            known = registered
         chunks = []
         index = 0
         while index < len(nouns):
             start = edges[index]
             stop = next((i for i in range(len(nouns), index + 1, -1)
-                         if word[start:edges[i]] in registered), index + 1)
+                         if word[start:edges[i]] in known), index + 1)
             chunks.append(word[start:edges[stop]])
             index = stop
         if (len(chunks) < 2 or min(map(len, chunks)) < 2
-                or (len(chunks) == 2 and not (registered | aspects).intersection(chunks))
-                or (not registered.intersection(chunks) and has_competing_noun(word))):
+                or (len(chunks) == 2 and not (known | aspects).intersection(chunks))
+                or (not known.intersection(chunks) and has_competing_noun(word))):
             return word
         return ' '.join(chunks) + word[edges[-1]:]
 
