@@ -315,6 +315,14 @@ def test_ordinary_natural_question_keeps_core_topics(convert_with_model, questio
     assert set(engine.core_terms(result)) == set(result['required_terms']) == set(required)
     assert result['supporting_terms'] == supporting
 
+@pytest.mark.parametrize(('question', 'keywords', 'topic'), [
+    ('쌀 수입 개방', ['쌀', '수입', '개방'], '쌀'),
+    ('귤 가격 폭등 이유', ['귤', '가격', '폭등'], '귤'),
+])
+def test_one_letter_topic_with_title_alias_stays_required(convert_with_model, question, keywords, topic):
+    result = convert_with_model(question, keywords=keywords, required_terms=keywords, supporting_terms=[])
+    assert topic in result['required_terms']
+
 def test_this_year_season_word_is_not_required_after_period(convert_with_model):
     result = convert_with_model('올봄 산불', keywords=['올봄', '산불'], required_terms=['올봄', '산불'], supporting_terms=[])
     assert result['required_terms'] == ['산불']

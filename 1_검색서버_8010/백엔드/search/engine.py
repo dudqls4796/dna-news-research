@@ -2171,7 +2171,9 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
     optional = broad | trend | SEASON_CONTEXT_WORDS | set(context)
     filler = CORE_FILLER | ASK_STOPWORDS | QUESTION_DEICTICS
     nouns = {canonical_keyword(word) for _, word, _ in source_nouns}
-    candidates = [word for word in words if 2 <= len(word) <= 30 and not word.isdecimal()
+    # 한 글자는 낱말 조각이 많아 빼되, '귤'·'쌀'처럼 제목 별칭을 둔 주제어는 남긴다.
+    candidates = [word for word in words if (2 <= len(word) or word in CORE_KEYWORD_ALIASES) and len(word) <= 30
+                  and not word.isdecimal()
                   and not TOPIC_MONTH.fullmatch(word) and word.casefold() not in filler and not pronoun_led(word)
                   and word not in meta and word not in optional
                   # '늘어난'·'어려운'·'들어'처럼 용언만 남은 말은 대상이 아니다.
@@ -2510,6 +2512,8 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         # 모델이 핵심 주제를 하나만 꼽았으면 그 주제는 지킨다. '구리값 최고치 경신'이 '최고치 경신'만 남으면 안 된다.
         if len(core := params.get('keywords') or []) == 1 and core[0] in required:
             anchors.add(core[0])
+        # '쌀'·'귤'처럼 기사 키워드에 거의 없는 한 글자 주제어는 제목 별칭으로 찾으므로 키워드 겹침이 0이어도 지킨다.
+        anchors.update(word for word in required if len(word) == 1 and word in CORE_KEYWORD_ALIASES)
         if len(required) == 3:
             # 세 낱말이 기사 키워드에 함께 나온 기사가 1건 이하이면 문맥어 하나를 순위 계산으로 돌린다.
             # '춘천 레고랜드 사태'처럼 1건만 겹치면 그 1건이 무관한 기사여도 결과가 거기서 끝난다.
@@ -5447,7 +5451,7 @@ CORE_KEYWORD_ALIASES = {
     '한국프로야구': ('프로야구', 'KBO'), '전북현대모터스': ('전북현대',),
     '두쫀쿠': ('두바이쫀득쿠키', '쫀득쿠키'),
     '품귀': ('품절',), '품절': ('품귀',), '특례법': ('특례',),
-    '임대차3법': ('임대차법', '계약갱신청구권', '전월세상한제'), '귤': ('감귤',),
+    '임대차3법': ('임대차법', '계약갱신청구권', '전월세상한제'), '귤': ('감귤',), '쌀': ('쌀값', '햅쌀', '쌀시장', '쌀 시장'),
     '출력제한': ('출력제어',), '출력제어': ('출력제한',),
     'E-9': ('E9', '고용허가제'), '레켐비': ('레카네맙',), '레카네맙': ('레켐비',), '원격의료': ('비대면진료',), '본인부담금': ('본인부담', '본인부담률'),
     '한강버스': ('한강 버스',), '김포공항': ('김포 공항',), '그린벨트': ('그린 벨트',),
