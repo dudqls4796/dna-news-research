@@ -2139,3 +2139,12 @@ def test_spaced_latin_group_company_name_is_glued(monkeypatch):
     assert engine.glue_spaced_keywords('AI 반도체') == 'AI 반도체'
     assert engine.glue_spaced_keywords('합계 출산율 기후 동행 카드') == '합계출산율 기후동행카드'
     assert engine.glue_spaced_keywords('이번 주 날씨') == '이번 주 날씨'
+
+
+def test_lowercase_acronym_uses_uppercase_keyword(monkeypatch):
+    counts = {'JYP': 577, 'SM': 1402, 'the': 128, 'THE': 30, 'kt': 615, 'KT': 5000}
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: {word: counts[word] for word in words if word in counts})
+    assert engine.uppercase_acronyms('jyp 실적') == 'JYP 실적'
+    assert engine.uppercase_acronyms('sm 엔터 인수') == 'SM 엔터 인수'
+    assert engine.uppercase_acronyms('kt 해킹') == 'KT 해킹'
+    assert engine.uppercase_acronyms('the 보이즈') == 'the 보이즈'

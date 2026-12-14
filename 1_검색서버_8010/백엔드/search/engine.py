@@ -757,9 +757,26 @@ def glue_spaced_keywords(text: str) -> str:
     return ' '.join(glued)
 
 
+LOWER_ACRONYM = re.compile(r'(?<![A-Za-z0-9])[a-z]{2,4}(?![A-Za-z0-9])')
+
+
+def uppercase_acronyms(text: str) -> str:
+    """'jyp 실적'·'sm 엔터'처럼 소문자로 쓴 영문 약어를 기사 키워드 표기(대문자)로 바꾼다."""
+    words = set(LOWER_ACRONYM.findall(text))
+    if not words:
+        return text
+    try:
+        counts = keyword_frequencies([*words, *(word.upper() for word in words)], limit=5000, timeout_ms=2000)
+    except Exception:
+        return text
+    upper = {word for word in words if counts.get(word.upper(), 0) >= 20 and counts.get(word.upper(), 0) > 5 * counts.get(word, 0)}
+    return LOWER_ACRONYM.sub(lambda m: m[0].upper() if m[0] in upper else m[0], text)
+
+
 def standardize_question(text: str) -> str:
     text = QUERY_ALIAS_PATTERN.sub(lambda match: prompts.QUERY_ALIASES[match[1]], text)
     text = replace_hangul_acronyms(text)
+    text = uppercase_acronyms(text)
     text = glue_spaced_keywords(text)
     if re.search('[가-힣]', text):
         # 영어로만 쓴 질문('KIA Tigers')은 기존 현지화 경로가 통째로 번역한다.
