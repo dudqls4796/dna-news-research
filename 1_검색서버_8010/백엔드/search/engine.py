@@ -689,8 +689,35 @@ def query_entities(topic: str) -> list[str]:
     return names
 
 
+LETTER_NAMES = {'더블유': 'W', '에이치': 'H', '에이': 'A', '에프': 'F', '에스': 'S', '엑스': 'X', '와이': 'Y', '브이': 'V',
+                '아이': 'I', '아르': 'R', '케이': 'K', '제이': 'J', '제트': 'Z', '씨': 'C', '시': 'C', '비': 'B', '디': 'D',
+                '이': 'E', '지': 'G', '엘': 'L', '엠': 'M', '엔': 'N', '오': 'O', '피': 'P', '큐': 'Q', '알': 'R', '티': 'T', '유': 'U'}
+LETTER_NAME = re.compile('|'.join(LETTER_NAMES))
+
+
+def hangul_acronym(word: str) -> str | None:
+    """'아이엠에프'·'에프오엠씨'처럼 영문 약어를 글자 이름으로 쓴 낱말을 기사 키워드 표기로 바꾼다."""
+    letters = LETTER_NAME.findall(word)
+    # '이유'(EU)·'아이유'처럼 짧은 일반어가 약어로 바뀌지 않게 글자 셋 이상이나 네 음절 이상만 본다.
+    if ''.join(letters) != word or not (len(letters) >= 3 or len(word) >= 4):
+        return None
+    latin = ''.join(LETTER_NAMES[letter] for letter in letters)
+    return latin if frequent_keyword(latin) else None
+
+
+def replace_hangul_acronyms(text: str) -> str:
+    def replace(match):
+        word = match[0]
+        for stem, particle in ((word, ''), *((word[:-len(p)], p) for p in ALIAS_PARTICLE.split('|') if word.endswith(p))):
+            if stem and (latin := hangul_acronym(stem)):
+                return latin + particle
+        return word
+    return re.sub(r'(?<![A-Za-z0-9])[가-힣]{2,}', replace, text)
+
+
 def standardize_question(text: str) -> str:
     text = QUERY_ALIAS_PATTERN.sub(lambda match: prompts.QUERY_ALIASES[match[1]], text)
+    text = replace_hangul_acronyms(text)
     if re.search('[가-힣]', text):
         # 영어로만 쓴 질문('KIA Tigers')은 기존 현지화 경로가 통째로 번역한다.
         text = ENGLISH_COMPANY_PATTERN.sub(

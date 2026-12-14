@@ -2119,3 +2119,12 @@ def test_spelled_out_company_and_typo_aliases():
     assert engine.standardize_question('에스케이 텔레콤 해킹') == 'SK텔레콤 해킹'
     assert engine.standardize_question('케이티 요금제') == 'KT 요금제'
     assert engine.standardize_question('케이티엑스 요금') == '케이티엑스 요금'
+
+
+def test_hangul_spelled_acronyms_use_latin_keywords(monkeypatch):
+    monkeypatch.setattr(engine, 'frequent_keyword', lambda word: word in {'IMF', 'FOMC', 'ETF', 'AI', 'EU'})
+    assert engine.replace_hangul_acronyms('아이엠에프 성장률 전망') == 'IMF 성장률 전망'
+    assert engine.replace_hangul_acronyms('에프오엠씨 결과') == 'FOMC 결과'
+    assert engine.replace_hangul_acronyms('이티에프에 투자') == 'ETF에 투자'
+    assert engine.replace_hangul_acronyms('에이아이 교과서') == 'AI 교과서'
+    assert engine.replace_hangul_acronyms('이유가 뭐야') == '이유가 뭐야'
