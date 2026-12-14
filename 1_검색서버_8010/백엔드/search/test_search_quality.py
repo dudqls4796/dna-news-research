@@ -2131,7 +2131,11 @@ def test_hangul_spelled_acronyms_use_latin_keywords(monkeypatch):
 
 
 def test_spaced_latin_group_company_name_is_glued(monkeypatch):
-    monkeypatch.setattr(engine, 'glued_company_name', lambda prefix, word: prefix + word in {'GS리테일', 'OCI홀딩스'})
-    assert engine.glue_company_names('GS 리테일 실적') == 'GS리테일 실적'
-    assert engine.glue_company_names('OCI 홀딩스') == 'OCI홀딩스'
-    assert engine.glue_company_names('AI 반도체') == 'AI 반도체'
+    glued = {'GS리테일', 'OCI홀딩스', '합계출산율', '기후동행카드', '이번주'}
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: {word: 100 for word in words if word in glued})
+    monkeypatch.setattr(engine, 'glued_keyword', lambda parts: ''.join(parts) in glued)
+    assert engine.glue_spaced_keywords('GS 리테일 실적') == 'GS리테일 실적'
+    assert engine.glue_spaced_keywords('OCI 홀딩스') == 'OCI홀딩스'
+    assert engine.glue_spaced_keywords('AI 반도체') == 'AI 반도체'
+    assert engine.glue_spaced_keywords('합계 출산율 기후 동행 카드') == '합계출산율 기후동행카드'
+    assert engine.glue_spaced_keywords('이번 주 날씨') == '이번 주 날씨'

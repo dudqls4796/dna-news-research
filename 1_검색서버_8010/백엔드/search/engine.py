@@ -716,25 +716,51 @@ def replace_hangul_acronyms(text: str) -> str:
 
 
 @lru_cache(maxsize=512)
-def glued_company_name(prefix: str, word: str) -> bool:
-    """'GS 리테일'처럼 띄어 쓴 영문 그룹명+한글 사명이 기사 키워드로는 붙은 한 낱말인지 본다."""
+def glued_keyword(parts: tuple[str, ...]) -> bool:
+    """'GS 리테일'·'합계 출산율'·'기후 동행 카드'처럼 띄어 쓴 말이 기사 키워드로는 붙은 한 낱말인지 본다."""
     try:
-        glued = keyword_frequencies([prefix + word], limit=5000, timeout_ms=2000).get(prefix + word, 0)
-        # 'AI 반도체'처럼 따로 쓰인 기사가 붙은 낱말보다 많으면 두 낱말로 둔다.
-        return glued >= 20 and keyword_cooccurrence((prefix, word), limit=glued + 1) <= glued
+        glued = keyword_frequencies([''.join(parts)], limit=5000, timeout_ms=2000).get(''.join(parts), 0)
+        # 'AI 반도체'·'서울 시장'처럼 따로 쓰인 기사가 붙은 낱말보다 많으면 띄어 쓴 대로 둔다.
+        return glued >= 20 and keyword_cooccurrence(parts, limit=glued + 1) <= glued
     except Exception:
         return False
 
 
-def glue_company_names(text: str) -> str:
-    return re.sub(r'(?<![\w&])([A-Z]{2,4})\s+([가-힣]{2,8})(?![가-힣])',
-                  lambda m: m[1] + m[2] if glued_company_name(m[1], m[2]) else m[0], text)
+GLUE_WORD = re.compile(r'[A-Z]{2,4}|[가-힣]{1,6}')
+# 기간·의문 표현은 붙이면 기간 인식이 깨지므로 그대로 둔다.
+NO_GLUE_WORDS = {'이번', '지난', '다음', '지지난', '어제', '오늘', '내일', '모레', '그제', '작년', '올해', '내년',
+                 '이맘때', '요즘', '최근', '무슨', '어떤', '뭔', '왜'}
+
+
+def glue_spaced_keywords(text: str) -> str:
+    words = text.split()
+    candidates = [tuple(words[i:i + n]) for n in (3, 2) for i in range(len(words) - n + 1)
+                  if all(GLUE_WORD.fullmatch(word) and word not in NO_GLUE_WORDS for word in words[i:i + n])
+                  and not any(word.isascii() for word in words[i + 1:i + n]) and len(words[i]) > 1]
+    if not candidates:
+        return text
+    try:  # 붙인 낱말이 키워드에 없는 대부분의 질문은 한 번의 조회로 끝낸다.
+        present = keyword_frequencies([''.join(parts) for parts in candidates], limit=20, timeout_ms=2000)
+    except Exception:
+        return text
+    glued, index = [], 0
+    while index < len(words):
+        for n in (3, 2):
+            parts = tuple(words[index:index + n])
+            if parts in candidates and present.get(''.join(parts), 0) >= 20 and glued_keyword(parts):
+                glued.append(''.join(parts))
+                index += n
+                break
+        else:
+            glued.append(words[index])
+            index += 1
+    return ' '.join(glued)
 
 
 def standardize_question(text: str) -> str:
     text = QUERY_ALIAS_PATTERN.sub(lambda match: prompts.QUERY_ALIASES[match[1]], text)
     text = replace_hangul_acronyms(text)
-    text = glue_company_names(text)
+    text = glue_spaced_keywords(text)
     if re.search('[가-힣]', text):
         # 영어로만 쓴 질문('KIA Tigers')은 기존 현지화 경로가 통째로 번역한다.
         text = ENGLISH_COMPANY_PATTERN.sub(
