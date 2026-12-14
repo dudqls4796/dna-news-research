@@ -2035,7 +2035,8 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
     # '스테이블코인'처럼 끝이 관형형(-인)으로 분석돼도 모델이 검색어로 고른 낱말은 수식어가 아니다.
     modifiers = {word[0] for word in TOPIC_WORD.finditer(source)
                  if word.end() in adnominal_ends and word[0] != '위한'
-                 and not (word[0].endswith('인') and word[0] in model_terms)}
+                 # '소버린'(소+버리+ㄴ)처럼 관형형으로 갈려도 모델이 고른 흔한 기사 키워드는 대상이다.
+                 and not (word[0] in model_terms and (word[0].endswith('인') or frequent_keyword(word[0])))}
     request_words = TOPIC_WORD.findall(request_free)
     # '부동 산'처럼 한 글자를 떼어 쓴 말은 모델이 붙여 읽은 낱말로 합친다.
     for index in range(len(request_words) - 1, 0, -1):

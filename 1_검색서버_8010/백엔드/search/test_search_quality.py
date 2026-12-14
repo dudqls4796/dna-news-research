@@ -2096,3 +2096,9 @@ def test_frequent_keyword_split_by_analyzer_stays_noun(monkeypatch):
 def test_four_and_half_day_week_uses_article_keyword():
     assert engine.standardize_question('주4.5일제 도입 기업') == '주4.5일 도입 기업'
     assert engine.standardize_question('주 4.5일제') == '주4.5일'
+
+def test_model_picked_frequent_keyword_is_not_adnominal_modifier(monkeypatch):
+    monkeypatch.setattr(engine, 'frequent_keyword', lambda word: word == '소버린')
+    raw = {'keywords': ['소버린', 'AI'], 'required_terms': ['소버린 AI'], 'supporting_terms': []}
+    result = engine.source_question_partition('소버린 AI 정책', {}, engine.question_nouns('소버린 AI 정책'), raw, [])
+    assert result is None or '소버린' in result[0]
