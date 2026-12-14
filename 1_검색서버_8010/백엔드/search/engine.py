@@ -1646,8 +1646,10 @@ def merge_query_compounds(required: list[str], source: str) -> list[str]:
 def normalize_required_terms(required: list[str], supporting: list[str], source: str, names=()) -> list[str]:
     """질문에 있는 필수어를 보존하고, 겹치는 구절을 정리한다."""
     required = [grounded for word in required if (grounded := ground_query_term(word, source, names))]
-    if any(not adverb_or_predicate(word) for word in required):
-        required = [word for word in required if not adverb_or_predicate(word)]
+    # '비건'은 낱말만 떼면 '비+건(용언)'이지만 '비건 식품'에서는 명사로 분석된다. 문장 속 명사는 지킨다.
+    source_nouns = {noun for _, noun, _ in question_nouns(source)}
+    if any(word in source_nouns or not adverb_or_predicate(word) for word in required):
+        required = [word for word in required if word in source_nouns or not adverb_or_predicate(word)]
     required = merge_query_compounds(required, source)
     # '에코프로'와 함께 나온 '에코프'처럼 다른 필수어 속에만 있는 조각은 따로 세우지 않는다.
     wider = lambda word: [other for other in required if word in other and other != word and ' ' not in other]

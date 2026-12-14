@@ -2102,3 +2102,6 @@ def test_model_picked_frequent_keyword_is_not_adnominal_modifier(monkeypatch):
     raw = {'keywords': ['소버린', 'AI'], 'required_terms': ['소버린 AI'], 'supporting_terms': []}
     result = engine.source_question_partition('소버린 AI 정책', {}, engine.question_nouns('소버린 AI 정책'), raw, [])
     assert result is None or '소버린' in result[0]
+
+def test_noun_in_question_context_is_not_dropped_as_predicate():
+    assert engine.normalize_required_terms(['비건', '식품'], [], '비건 식품') == ['비건', '식품']
