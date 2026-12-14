@@ -2463,6 +2463,8 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         if (0 < frequencies[specific] * 10 <= frequencies[general] and frequencies[general] >= 25000
                 and general_key in selected and selected <= {specific_key, general_key}
                 and general_key not in protected_general and specific_key not in context_keys
+                # '다음 대선'·'차기 대선'의 '다음'·'차기'는 드물어도 시기를 꾸미는 말이다.
+                and specific not in NO_GLUE_WORDS | {'차기'}
                 # '설마'·'혹시' 같은 부사는 드물어도 대상이 아니다.
                 and not (re.fullmatch(r'[가-힣]+', specific)
                          and [token.tag for token in question_tokens(specific)][:1] == ['MAG'])):
@@ -2692,6 +2694,16 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
     if '얼마' in required and len(required) > 1:
         required = [word for word in required if word != '얼마']
         supporting = [*supporting, '얼마']
+    # '다음 대선'의 '다음'은 시기를 꾸미는 말이라 기사 키워드로 요구하지 않는다.
+    # 포털 '다음'('다음 분사')은 다른 필수어와 함께 달린 기사가 있으면 그대로 둔다.
+    if '다음' in required and len(required) > 1:
+        try:
+            timing = keyword_cooccurrence(tuple(required), limit=3) < 3
+        except Exception:
+            timing = False
+        if timing:
+            required = [word for word in required if word != '다음']
+            supporting = [*supporting, '다음']
     # '집단휴진'처럼 기사 키워드에 없는 한글 합성어는 키워드로 흔한 뒷말('휴진')로 찾는다. 앞말은 순위 계산에 남긴다.
     glued = [word for word in required if re.fullmatch(r'[가-힣]{4,}', word) and word not in people]
     # 'MG새마을금고'처럼 영문 머리가 붙은 이름은 기사 키워드에 드물면 한글 이름('새마을금고')으로 찾는다.

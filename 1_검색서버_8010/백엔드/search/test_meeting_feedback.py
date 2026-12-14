@@ -329,6 +329,14 @@ def test_real_estate_measure_date_name_stays_required(convert_with_model, monkey
                                 required_terms=['주택', '공급', '대책'], supporting_terms=[])
     assert '9.7' in result['required_terms']
 
+def test_next_election_keeps_election_not_next(convert_with_model, monkeypatch):
+    counts = {'다음': 490, '대선': 35182}
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: {w: counts.get(w, 0) for w in words})
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 2)
+    result = convert_with_model('다음 대선 누가 나와', keywords=['대선'], required_terms=['대선'], supporting_terms=[])
+    assert result['required_terms'] == ['대선']
+
+
 def test_this_year_season_word_is_not_required_after_period(convert_with_model):
     result = convert_with_model('올봄 산불', keywords=['올봄', '산불'], required_terms=['올봄', '산불'], supporting_terms=[])
     assert result['required_terms'] == ['산불']
