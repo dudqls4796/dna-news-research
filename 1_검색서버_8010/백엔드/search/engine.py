@@ -1850,9 +1850,9 @@ def split_question_compounds(source: str) -> str:
         if (len(nouns) < 2 or parts[:len(nouns)] != tuple(nouns)
                 or any(not token.tag.startswith('J') for token in parts[len(nouns):])):
             return word
-        # 기사 키워드로 자주 쓰인 복합어('중대재해처벌법')는 그 자체가 주제라 나누지 않는다.
+        # 기사 키워드로 쓰인 복합어('중대재해처벌법', '긴급재난지원금' 19건)는 그 자체가 주제라 나누지 않는다.
         try:
-            if keyword_cooccurrence((word,), limit=50) >= 50:
+            if keyword_cooccurrence((word,), limit=50) >= 15:
                 return word
         except Exception:
             pass

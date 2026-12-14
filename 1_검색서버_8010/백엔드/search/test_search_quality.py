@@ -2182,3 +2182,7 @@ def test_onomatopoeia_like_service_name_is_term():
     for name in ('치지직',):
         assert not engine.adverb_or_predicate(name)
     assert '여기어때' in engine.CORE_KEYWORD_ALIASES
+
+def test_compound_used_as_article_keyword_is_not_split(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 19 if words == ('긴급재난지원금',) else 0)
+    assert engine.split_question_compounds('긴급재난지원금') == '긴급재난지원금'
