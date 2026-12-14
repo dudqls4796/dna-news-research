@@ -315,6 +315,11 @@ def test_ordinary_natural_question_keeps_core_topics(convert_with_model, questio
     assert set(engine.core_terms(result)) == set(result['required_terms']) == set(required)
     assert result['supporting_terms'] == supporting
 
+def test_this_year_season_word_is_not_required_after_period(convert_with_model):
+    result = convert_with_model('올봄 산불', keywords=['올봄', '산불'], required_terms=['올봄', '산불'], supporting_terms=[])
+    assert result['required_terms'] == ['산불']
+    assert result['date_from'].endswith('-03-01')
+
 
 @pytest.mark.parametrize(('question', 'expected'), [
     ('올해 일본 여행 트렌드는 뭐야?', (None, None)),

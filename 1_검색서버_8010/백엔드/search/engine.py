@@ -2636,6 +2636,10 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
                 supporting = [*theme, '주가', *(word for word in supporting if word != '주가')]
         except Exception:
             pass
+    # '올봄 산불'은 이미 올해 봄 기간으로 좁혔으니 '올봄'까지 필수어로 두면 이중으로 걸러진다.
+    # '올겨울'은 12월에 앞으로 올 계절까지 묻는 말이라 그대로 둔다.
+    if raw.get('date_from') or params.get('date_from'):
+        required = [word for word in required if not re.fullmatch(r'올(?:봄|여름|가을)철?', word)] or required
     if len(required) == 1 and not people and not (raw.get('date_from') or params.get('date_from')):
         # '작년 겨울'처럼 기간으로 바뀐 계절은 제외한다. '연말 이벤트'처럼 시기 말과 대상 한 낱말뿐이면 시기가 주제를 좁히는 유일한 말이다.
         # 시기를 보조어로만 두면 1년 내내의 '이벤트' 기사가 섞인다. 함께 나온 기사가 충분할 때만 필수어로 올린다.
