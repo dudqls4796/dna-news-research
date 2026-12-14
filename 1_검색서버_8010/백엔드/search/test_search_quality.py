@@ -2155,3 +2155,14 @@ def test_service_nickname_aliases_and_digit_acronyms(monkeypatch):
     assert engine.uppercase_acronyms('갤럭시 s26 출시일') == '갤럭시 S26 출시일'
     assert engine.QUERY_ALIAS_PATTERN.sub(lambda m: engine.prompts.QUERY_ALIASES[m[1]], '넷플 신작 디플 무빙2') == '넷플릭스 신작 디즈니플러스 무빙2'
     assert engine.QUERY_ALIAS_PATTERN.sub(lambda m: engine.prompts.QUERY_ALIASES[m[1]], '디플레이션 우려') == '디플레이션 우려'
+
+
+def test_two_terms_without_any_overlap_demote_later_viewpoint(monkeypatch):
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 0 if len(words) == 2 else 200)
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: {word: 200 for word in words})
+    source = '자사고 존치'
+    params = {'q': source, 'keywords': ['자사고', '존치']}
+    raw = {'required_terms': ['자사고', '존치'], 'supporting_terms': []}
+    partition = engine.question_term_partition(raw, params, source)
+    assert partition['required_terms'] == ['자사고']
+    assert '존치' in partition['supporting_terms']

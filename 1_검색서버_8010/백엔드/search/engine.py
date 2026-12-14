@@ -2563,6 +2563,16 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         # 모델이 보조어로 둔 낯선 표현('부린이')이 원문 복원으로 필수어가 됐는데 함께 나온 기사가 없으면 되돌린다.
         entities = {*people, *query_entities(source)}
         optional = [word for word in required if word in model_support and word not in entities]
+        if not optional and source.find(required[0]) >= 0 and source.find(required[1]) >= 0:
+            # '자사고 존치'처럼 두 낱말이 함께 달린 기사가 아예 없으면 뒤쪽 관점어를 순위 계산으로 돌린다.
+            later = max(required, key=source.find)
+            kept = next(word for word in required if word != later)
+            # 남는 낱말이 기사 키워드에 드물면('er 뺑뺑이'의 er) 그것만으로는 엉뚱한 기사가 나온다.
+            try:
+                common = keyword_frequencies([kept], limit=20, timeout_ms=1000).get(kept, 0) >= 20
+            except Exception:
+                common = False
+            optional = [later] if later not in entities and common else []
         if len(optional) == 1:
             try:
                 if keyword_cooccurrence(tuple(required), limit=1) == 0:
