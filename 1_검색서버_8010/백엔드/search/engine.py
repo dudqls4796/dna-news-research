@@ -451,8 +451,11 @@ WEB_FILLER = ASK_STOPWORDS | TOPIC_FILLER | {
 SEARCH_REQUEST_WORDS = (TOPIC_FILLER - NEWS_WORDS) | {'찾아주세요', '알려주세요', '보여줘', '정리해줘'}
 HANGUL_ALPHABET_SAMPLE = '가나다라마바사아자차카타파하'
 HANGUL_JAMO = re.compile(r'[\u1100-\u11ff\u3131-\u318e\ua960-\ua97f\ud7b0-\ud7ff]+')
+# 방송사는 수집 언론사가 아니라 'YTN 매각'·'KBS 뉴스 오류'처럼 기사 주제로 더 자주 묻는다.
+# 'KBS가 보도한'·'MBC에서 다룬'·'SBS 기사'처럼 출처로 쓸 때만 언론사 말로 뺀다.
 PUBLISHER_WORD = (r'[가-힣]+(?:일보|신문)|한겨레|스포츠\s*(?:동아|조선)|연합뉴스|뉴스1|뉴시스|'
-                  r'매일경제|한국경제|KBS|MBC|SBS|JTBC|YTN')
+                  r'매일경제|한국경제|(?:KBS|MBC|SBS|JTBC|YTN)'
+                  r'(?=(?:가|이|에서|에|의|는)?\s*(?:보도(?:한|된|하|되|에\s*따르면)|다룬|다루|다뤄|기사(?!\w)))')
 QUESTION_PUBLISHER_NAMES = '|'.join(map(re.escape, sorted(ALLOWED_PUBLISHERS, key=lambda name: (-len(name), name))))
 QUESTION_PUBLISHER = re.compile(
     rf'(?<!\w)(?:(?P<allowed>{QUESTION_PUBLISHER_NAMES})|{PUBLISHER_WORD})(?:{TITLE_PARTICLE})?(?!\w)',

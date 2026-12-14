@@ -2171,3 +2171,8 @@ def test_newspaper_section_names_map_to_categories():
     assert engine.news_digest_category('경제면 주요기사') == '경제'
     assert engine.news_digest_category('국제면 헤드라인') == '국제'
     assert engine.news_digest_category('냉면 맛집') is None
+
+def test_broadcaster_is_topic_unless_used_as_report_source():
+    assert engine.split_question_publisher('YTN 매각') == ('YTN 매각', None)
+    assert engine.split_question_publisher('KBS 뉴스 오류') == ('KBS 뉴스 오류', None)
+    assert engine.split_question_publisher('KBS가 보도한 반도체')[0] == '보도한 반도체'
