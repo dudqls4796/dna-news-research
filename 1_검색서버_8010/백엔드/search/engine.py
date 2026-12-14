@@ -492,6 +492,7 @@ CALENDAR_YEAR_SEASON = re.compile(rf'(?<![\w\d])(?:(\d{{4}})\s*년|(올해|올|�
 CALENDAR_SUBPERIOD = re.compile(
     rf'(?<!\w)(?:(올해|금년|작년|재작년|지난해|내년|후년|\d{{4}}(?:\s*년)?|\d{{2}}\s*년)\s*)?'
     rf'(상반기|하반기|[1-4]\s*분기){DATE_PARTICLE}')
+RELATIVE_QUARTER = re.compile(rf'(?<!\w)(지난|저번|직전|이번)\s*분기{DATE_PARTICLE}')
 HOLIDAY_CONTEXT = re.compile(rf'(?<!\w)(설|설날|추석)\s+연휴(?:{ALIAS_PARTICLE})?(?!\w)')
 CALENDAR_DAY = r'(?:(\d{4})\s*년\s*)?(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일'
 CALENDAR_DAY_PARTICLE = rf'(?:{ALIAS_PARTICLE})?(?!\w)'
@@ -521,7 +522,7 @@ SEASONAL_INTENT = re.compile(r'여행|휴가|크리스마스|연말|피서|휴�
 QUESTION_DATE_CUE = re.compile(
     rf'{SAME_PERIOD_YEAR.pattern}|{CALENDAR_RANGE.pattern}|{CALENDAR_MONTH_DAY.pattern}|{RELATIVE_MONTH_DAY.pattern}|'
     rf'{CALENDAR_RANGE_EDGE}|{DAYS_AGO.pattern}|{YEARS_AGO.pattern}|{RELATIVE_DAY.pattern}|'
-    rf'{ROLLING_PERIOD.pattern}|{CALENDAR_SUBPERIOD.pattern}|{CALENDAR_WEEKEND.pattern}|{CALENDAR_WEEK.pattern}|'
+    rf'{ROLLING_PERIOD.pattern}|{CALENDAR_SUBPERIOD.pattern}|{RELATIVE_QUARTER.pattern}|{CALENDAR_WEEKEND.pattern}|{CALENDAR_WEEK.pattern}|'
     rf'{CALENDAR_YEAR_MONTH.pattern}|{CALENDAR_MONTH.pattern}|{CALENDAR_YEAR.pattern}|'
     r'(?:최근|지난)\s*\d+\s*(?:개월|년)|'
     rf'{UNSCOPED_QUESTION_DATE.pattern}|'
@@ -1004,7 +1005,7 @@ DURATION_PHRASE = re.compile(
     r'|오랜만(?:에|의|이다)?)(?!\w)')
 ANNOUNCED_MODIFIER = re.compile(r'(?<!\w)발표(?:된|한)(?!\w)')
 PERIOD_BASELINE = re.compile(
-    r'(?<!\w)(?:(?:작년|지난해|전년도?|전월|지난주|지난달)(?:\s*(?:동기|동월|같은\s*기간|이맘때))?\s*(?:대비|보다|에\s*비해)'
+    r'(?<!\w)(?:(?:작년|지난해|전년도?|전월|지난주|지난달|(?:지난|직전|전)\s*분기)(?:\s*(?:동기|동월|같은\s*기간|이맘때))?\s*(?:대비|보다|에\s*비해)'
     r'|다가오는|(올해|이번\s*달)(?:와|과|랑)\s*(?:작년|지난해|지난달))(?!\w)')
 
 
@@ -1300,6 +1301,11 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
             last_month = int(part[0]) * 3
             first_month = last_month - 2
         start, end = date(year, first_month, 1), date(year, last_month, monthrange(year, last_month)[1])
+    elif match := RELATIVE_QUARTER.search(ask):
+        # '지난 분기'는 끝난 직전 분기, '이번 분기'는 이번 분기 첫날부터 오늘까지.
+        year, quarter = divmod(today.year * 4 + (today.month - 1) // 3 - (match[1] != '이번'), 4)
+        start = date(year, quarter * 3 + 1, 1)
+        end = today if match[1] == '이번' else date(year, quarter * 3 + 3, monthrange(year, quarter * 3 + 3)[1])
     elif match := DAYS_AGO.search(ask):
         days = int(match[1])
         if days < today.toordinal():

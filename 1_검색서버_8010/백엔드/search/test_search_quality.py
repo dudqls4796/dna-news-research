@@ -2105,3 +2105,10 @@ def test_model_picked_frequent_keyword_is_not_adnominal_modifier(monkeypatch):
 
 def test_noun_in_question_context_is_not_dropped_as_predicate():
     assert engine.normalize_required_terms(['비건', '식품'], [], '비건 식품') == ['비건', '식품']
+
+def test_relative_quarter_period():
+    today = date(2026, 12, 14)
+    assert engine.explicit_question_period('지난 분기 삼성전자 실적', today) == ('2026-07-01', '2026-09-30')
+    assert engine.explicit_question_period('지난분기 실적', date(2026, 2, 1)) == ('2025-10-01', '2025-12-31')
+    assert engine.explicit_question_period('이번 분기 실적', today) == ('2026-10-01', '2026-12-14')
+    assert engine.PERIOD_BASELINE.search('지난 분기 대비 매출')
