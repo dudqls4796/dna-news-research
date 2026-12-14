@@ -2176,3 +2176,7 @@ def test_broadcaster_is_topic_unless_used_as_report_source():
     assert engine.split_question_publisher('YTN 매각') == ('YTN 매각', None)
     assert engine.split_question_publisher('KBS 뉴스 오류') == ('KBS 뉴스 오류', None)
     assert engine.split_question_publisher('KBS가 보도한 반도체')[0] == '보도한 반도체'
+
+def test_onomatopoeia_like_service_name_is_term():
+    # '치지직'은 의성어 부사로 분석되지만 방송 서비스명이다.
+    assert not engine.adverb_or_predicate('치지직')
