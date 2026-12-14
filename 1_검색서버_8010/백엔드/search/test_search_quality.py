@@ -2116,3 +2116,6 @@ def test_relative_quarter_period():
 def test_spelled_out_company_and_typo_aliases():
     assert engine.standardize_question('엘지 에너지 솔루션 실적') == 'LG에너지솔루션 실적'
     assert engine.standardize_question('쳇GPT 활용') == '챗GPT 활용'
+    assert engine.standardize_question('에스케이 텔레콤 해킹') == 'SK텔레콤 해킹'
+    assert engine.standardize_question('케이티 요금제') == 'KT 요금제'
+    assert engine.standardize_question('케이티엑스 요금') == '케이티엑스 요금'
