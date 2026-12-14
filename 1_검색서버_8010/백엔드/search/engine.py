@@ -496,6 +496,8 @@ CALENDAR_YEAR_SEASON = re.compile(rf'(?<![\w\d])(?:(\d{{4}})\s*년|(올해|올|�
 CALENDAR_SUBPERIOD = re.compile(
     rf'(?<!\w)(?:(올해|금년|작년|재작년|지난해|내년|후년|\d{{4}}(?:\s*년)?|\d{{2}}\s*년)\s*)?'
     rf'(상반기|하반기|[1-4]\s*분기){DATE_PARTICLE}')
+# '작년 말'·'올해 초'는 연도 전체가 아니라 연말(11~12월)·연초(1~2월)다. 연도 없는 '연말'은 시기 보조어로 둔다.
+YEAR_EDGE = re.compile(rf'(?<!\w)(올해|금년|작년|재작년|지난해|\d{{4}}\s*년)\s*(초|말|연초|연말){DATE_PARTICLE}')
 RELATIVE_QUARTER = re.compile(rf'(?<!\w)(지난|저번|직전|이번)\s*분기{DATE_PARTICLE}')
 HOLIDAY_CONTEXT = re.compile(rf'(?<!\w)(설|설날|추석)\s+연휴(?:{ALIAS_PARTICLE})?(?!\w)')
 CALENDAR_DAY = r'(?:(\d{4})\s*년\s*)?(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일'
@@ -524,7 +526,8 @@ TOPIC_MONTH = re.compile(r'(?<!\d)(?:1[0-2]|0?[1-9])\s*월(?!요일|\s*\d{1,2}\s
 BARE_QUESTION_YEAR = re.compile(r'(?<![\w.,/-])(?:19|20)\d{2}(?!\w|[.,/-]\d)')
 SEASONAL_INTENT = re.compile(r'여행|휴가|크리스마스|연말|피서|휴양|나들이|여행지|명소|축제|단풍|꽃구경|가볼\s*만한|데이트|코스\s*추천')
 QUESTION_DATE_CUE = re.compile(
-    rf'{SAME_PERIOD_YEAR.pattern}|{CALENDAR_RANGE.pattern}|{CALENDAR_MONTH_DAY.pattern}|{RELATIVE_MONTH_DAY.pattern}|'
+    # '작년 연말 정국'의 '연말'은 순위 보조어로 남긴다(BTS 정국 기사 대신 연말 정국 기사).
+    rf'{YEAR_EDGE.pattern.replace("(초|말|연초|연말)", "(초|말)")}|{SAME_PERIOD_YEAR.pattern}|{CALENDAR_RANGE.pattern}|{CALENDAR_MONTH_DAY.pattern}|{RELATIVE_MONTH_DAY.pattern}|'
     rf'{CALENDAR_RANGE_EDGE}|{DAYS_AGO.pattern}|{YEARS_AGO.pattern}|{RELATIVE_DAY.pattern}|'
     rf'{ROLLING_PERIOD.pattern}|{CALENDAR_SUBPERIOD.pattern}|{RELATIVE_QUARTER.pattern}|{CALENDAR_WEEKEND.pattern}|{CALENDAR_WEEK.pattern}|'
     rf'{CALENDAR_YEAR_MONTH.pattern}|{CALENDAR_MONTH.pattern}|{CALENDAR_YEAR.pattern}|'
@@ -1372,7 +1375,17 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
     if re.search(r'부터|까지|이후|이전|[~～]', compact):
         return None
     start = end = None
-    if match := SAME_PERIOD_YEAR.search(ask):
+    if match := YEAR_EDGE.search(ask):
+        year_word, part = match.groups()
+        year = (int(year_word[:4]) if year_word[0].isdigit()
+                else today.year - {'재작년': 2, '작년': 1, '지난해': 1}.get(year_word, 0))
+        if 1 <= year <= today.year:
+            start, end = (date(year, 1, 1), date(year, 2, monthrange(year, 2)[1])) if part.endswith('초') \
+                else (date(year, 11, 1), date(year, 12, 31))
+            end = min(end, today)
+            if start > end:
+                start = end = None
+    elif match := SAME_PERIOD_YEAR.search(ask):
         year_word = match[1]
         if year_word[0].isdigit():
             year = int(year_word[:4])

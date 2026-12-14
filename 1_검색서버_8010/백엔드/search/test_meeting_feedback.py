@@ -329,6 +329,15 @@ def test_real_estate_measure_date_name_stays_required(convert_with_model, monkey
                                 required_terms=['주택', '공급', '대책'], supporting_terms=[])
     assert '9.7' in result['required_terms']
 
+@pytest.mark.parametrize(('question', 'expected'), [
+    ('작년 말 물가', ('2025-11-01', '2025-12-31')),
+    ('올해 초 물가', ('2026-01-01', '2026-02-28')),
+    ('2025년 연말 물가', ('2025-11-01', '2025-12-31')),
+])
+def test_year_start_and_end_narrow_period(question, expected):
+    assert engine.explicit_question_period(question, date(2026, 12, 15)) == expected
+
+
 def test_next_election_keeps_election_not_next(convert_with_model, monkeypatch):
     counts = {'다음': 490, '대선': 35182}
     monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: {w: counts.get(w, 0) for w in words})
