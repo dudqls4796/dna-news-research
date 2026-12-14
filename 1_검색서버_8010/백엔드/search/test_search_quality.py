@@ -2179,4 +2179,6 @@ def test_broadcaster_is_topic_unless_used_as_report_source():
 
 def test_onomatopoeia_like_service_name_is_term():
     # '치지직'은 의성어 부사로 분석되지만 방송 서비스명이다.
-    assert not engine.adverb_or_predicate('치지직')
+    for name in ('치지직',):
+        assert not engine.adverb_or_predicate(name)
+    assert '여기어때' in engine.CORE_KEYWORD_ALIASES
