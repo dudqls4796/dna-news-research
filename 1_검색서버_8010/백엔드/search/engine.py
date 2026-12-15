@@ -2572,6 +2572,18 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         # ponytail: 판정용 조회라 DB 오류·테스트 대역이면 기존 필수어를 유지한다.
         except Exception:
             pass
+    # '한국 기업 미국 투자 확대'처럼 '한국'·'국내'와 흔한 낱말만 남으면 핵심 기사 조회가 시간 초과로 0건이 된다.
+    # 국내 뉴스에서 '한국'은 대부분 문맥이라, 나머지가 모두 2만 건 넘는 흔한 낱말일 때만 순위 계산으로 돌린다.
+    home = [word for word in required if word in ('한국', '국내')]
+    if home and len(required) >= 3:
+        try:
+            counts = keyword_frequencies(required, limit=20001, timeout_ms=800)
+            if all(counts.get(word, 0) > 20000 for word in required if word not in home):
+                supporting.extend(home)
+                required = [word for word in required if word not in home]
+        # ponytail: 판정용 조회라 DB 오류·테스트 대역이면 기존 필수어를 유지한다.
+        except Exception:
+            pass
     start, end = params.get('date_from'), params.get('date_to')
     if len(required) == 2 and not comparison and (start or end):
         # '이번 주 한파 특보'처럼 좁은 기간에서 뒤쪽 문맥어까지 함께 달린 기사가 거의 없으면 순위 계산으로 돌린다.
