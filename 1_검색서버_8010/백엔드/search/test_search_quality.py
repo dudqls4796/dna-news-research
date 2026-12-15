@@ -2297,3 +2297,8 @@ def test_company_spelling_variants_share_forms():
     assert '토요타' in engine.core_keyword_forms('도요타')
     assert engine.standardize_question('앤스로픽 투자').split()[0] == '앤트로픽'
     assert engine.standardize_question('Meta 라마').split()[0] == '메타'
+
+def test_takaichi_full_name_maps_to_surname():
+    assert engine.standardize_question('타카이치 사나에').strip() == '다카이치'
+    assert engine.standardize_question('다카이치 사나에 총리').split() == ['다카이치', '총리']
+    assert engine.standardize_question('트와이스 사나').split() == ['트와이스', '사나']
