@@ -274,8 +274,8 @@ QUESTION_REQUEST = re.compile(
     r'(?:정리해|알려|찾아|보여)\s*(?:줘|주세요))(?!\w)'
 )
 OVERVIEW_MODIFIER = re.compile(
-    r'(?<!\w)(?:(?:가장|제일)\s+)?(?:주요|큰|중요(?:한)?|굵직한|주목할\s+만한|화제가\s+된)'
-    r'(?=\s+(?:[가-힣]+\s+)?(?:뉴스|기사|보도|사건|이슈|소식)(?!\w))'
+    r'(?<!\w)(?:(?:가장|제일)\s+)?(?:주요|큰|중요(?:한)?|굵직한|주목할\s+만한|화제가\s+된|많이\s+(?:보도된|나온|언급된))'
+    r'(?=\s+(?:[가-힣]+\s+)?(?:뉴스|기사|보도|사건|이슈|소식|인물)(?!\w))'
 )
 OVERVIEW_EVENT_QUESTION = re.compile(
     r'(?<!\w)(?:무슨|어떤)\s+(?:일|사건)(?:이|은|가)?'
@@ -1236,7 +1236,7 @@ def search_date() -> date:
     return datetime.now(ZoneInfo('Asia/Seoul')).date()
 
 
-NEWS_EVENT_WORDS = frozenset({'사건', '이슈', '보도', '소식'})
+NEWS_EVENT_WORDS = frozenset({'사건', '이슈', '보도', '소식', '인물'})
 DIGEST_PREDICATE = re.compile(r'많(?:이|은|던|았(?:어|던|나|지|니|을까|는지)?)|있(?:던|었(?:어|던|나|지|니|을까|는지)?)')
 
 

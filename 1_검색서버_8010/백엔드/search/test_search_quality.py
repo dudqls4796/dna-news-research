@@ -2225,3 +2225,9 @@ def test_digest_question_with_subject_particle_and_predicate():
     assert engine.news_digest_category('무슨 경제 뉴스가 있었어') == '경제'
     assert engine.news_digest_category('삼성전자 무슨 뉴스가 있었어') is None
     assert '횟수' in engine.QUESTION_META_TERMS
+
+
+def test_most_reported_person_question_is_digest():
+    assert engine.news_digest_category('가장 많이 보도된 인물') == ''
+    assert engine.news_digest_category('가장 화제가 된 인물') == ''
+    assert engine.news_digest_category('트럼프 행정부 주요 인물') is None
