@@ -5804,8 +5804,16 @@ def core_article_query(params: dict, vector: str | None, terms: dict[str, tuple[
     keyword_join, keyword_values = '', ()
     other_terms = dict(sorted(((word, term) for word, term in terms.items() if word != anchor),
                               key=lambda item: (frequencies or {}).get(item[0], math.inf)))
+    # 흔한 낱말만 남으면 후보마다 키워드 인덱스를 다시 찾는 대신 낱말별 기사 ID를 한 번씩 읽는다.
+    common_terms = (len(terms) >= 3 and frequencies is not None
+                    and all(frequencies.get(word, 0) > 20000 for word in terms))
     for word, (pattern, required) in other_terms.items():
-        if len(other_terms) == 1 and not required and not user_scope and word != '실적':
+        if common_terms and not required:
+            predicate = '''(a.id IN (
+                SELECT article_id FROM article_keywords WHERE keyword=ANY(%s::text[])
+            ) OR a.title ~* %s)'''
+            values = (core_keyword_forms(word), pattern)
+        elif len(other_terms) == 1 and not required and not user_scope and word != '실적':
             # 넓은 검색의 두 번째 키워드는 후보마다 인덱스를 탐색하지 않고 한 번에 조인한다.
             keyword_join = '''LEFT JOIN (
                 SELECT DISTINCT article_id FROM article_keywords WHERE keyword=ANY(%s::text[])
@@ -5845,10 +5853,11 @@ def find_core_articles(conn, params: dict, vector: str | None, terms: dict) -> d
     if not terms:
         return {}
     frequencies = None
-    if params.get('_automatic_question') and len(terms) >= 3:
+    if len(terms) >= 3:
+        # 수동 검색도 같은 진입어를 고른다. 기존 65,537건 한도에서는 미국·기업·투자가 모두 동률이었다.
         forms = {word: core_keyword_forms(word) for word in terms}
         rows = conn.execute('''SELECT word, (SELECT count(*) FROM (
-            SELECT 1 FROM article_keywords WHERE keyword=word LIMIT 65537) bounded) AS n
+            SELECT 1 FROM article_keywords WHERE keyword=word LIMIT 262145) bounded) AS n
             FROM unnest(%s::text[]) words(word)''', (sorted({form for variants in forms.values() for form in variants}),)).fetchall()
         counts = {row['word']: row['n'] for row in rows}
         frequencies = {word: sum(counts.get(form, 0) for form in variants) for word, variants in forms.items()}

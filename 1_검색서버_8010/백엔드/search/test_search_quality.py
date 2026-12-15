@@ -22,11 +22,50 @@ def test_core_query_seeds_three_required_terms_by_frequency_before_publisher_fil
     assert engine.find_core_articles(conn, params, None, terms) == {17: True}
     lookup, _ = queries.call_args_list[0].args
     sql, values = queries.call_args_list[1].args
-    assert 'LIMIT 65537' in lookup
+    assert 'LIMIT 262145' in lookup
     candidates, _, matched = sql.partition('), matched AS MATERIALIZED')
     assert '%예%비%율%' in values and ['예비율'] in values
+    assert 'k.article_id=a.id' in matched
     assert 'article_sources' not in candidates and 'article_sources' in matched
     assert sql.count('%s') == len(values)
+
+
+@pytest.mark.parametrize('automatic', [True, False])
+def test_common_core_terms_use_keyword_sets_and_keep_title_matches(mock_search_queries, automatic):
+    conn, queries = mock_search_queries
+    counts = {'미국': 219920, '기업': 124345, '투자': 68100}
+    queries.return_value.fetchall.side_effect = [
+        [{'word': word, 'n': n} for word, n in counts.items()],
+        [{'id': 1, 'title_core': True}, {'id': 2, 'title_core': False}],
+    ]
+    params = {**engine.validate_params({'q': '미국 기업 투자', 'keywords': '미국 기업 투자'}),
+              '_automatic_question': automatic, 'required_terms': list(counts),
+              'date_from': '2026-01-01', 'publisher': '동아일보', '_duplicate_article_ids': [42]}
+    terms = engine.core_terms(params)
+    assert engine.find_core_articles(conn, params, None, terms) == {1: True, 2: False}
+    sql, values = queries.call_args_list[-1].args
+    assert values[:4] == ('%투%자%', terms['투자'][0], '2026-01-01', '동아일보')
+    assert values[4] == ['투자']
+    assert sql.count('a.id IN (') == sql.count('OR a.title ~* %s') == 2
+    assert 'p.anchor_title AND a.title ~* %s AND a.title ~* %s' in sql
+    assert values[5:11] == (terms['기업'][0], terms['미국'][0], ['기업'], terms['기업'][0],
+                            ['미국'], terms['미국'][0])
+    assert values[-3:] == ('2026-01-01', '동아일보', [42])
+    assert sql.count('%s') == len(values)
+
+
+def test_common_core_terms_respect_title_only_terms_and_rare_boundary():
+    params = engine.validate_params({'q': '미국 기업 투자 확대', 'keywords': '미국 기업 투자 확대'})
+    terms = {word: (engine.term_title_pattern(word), word in ('기업', '확대'))
+             for word in ('미국', '기업', '투자', '확대')}
+    frequencies = dict.fromkeys(terms, 20001)
+    sql, values = engine.core_article_query(params, None, terms, frequencies=frequencies)
+    assert sql.count('a.id IN (') == 2
+    assert ['기업'] not in values and ['확대'] not in values
+    assert sql.count('%s') == len(values)
+    frequencies['투자'] = 20000
+    sql, _ = engine.core_article_query(params, None, terms, frequencies=frequencies)
+    assert 'a.id IN (' not in sql and 'k.article_id=a.id' in sql
 
 
 @pytest.mark.parametrize(('ask', 'expected'), [
