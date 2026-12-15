@@ -2043,6 +2043,18 @@ def test_unknown_compound_falls_back_to_frequent_tail(monkeypatch):
     assert result['required_terms'] == ['의협', '휴진'] and '집단' in result['supporting_terms']
 
 
+def test_unknown_compound_prefers_head_before_one_letter_suffix(monkeypatch):
+    # '저출생부'는 '저출'+'생부'(친아버지)가 아니라 '저출생'+'부'다.
+    counts = {'저출생': 959, '생부': 30}
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **kw: {w: counts.get(w, 0) for w in words})
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda terms, limit=None: 6)
+    query = {'required_terms': ['저출생부'], 'supporting_terms': []}
+    result = engine.question_term_partition(query, {'keywords': ['저출생부'], 'q': '저출생부'}, '저출생부')
+    assert result['required_terms'] == ['저출생']
+    # 형태소 분석이 '저출생부'를 한 덩어리로 봐도 앞말은 질문에 있는 낱말로 인정한다.
+    assert engine.ground_query_term('저출생', '저출생부') == '저출생'
+
+
 def test_english_company_names_use_korean_keywords():
     assert engine.standardize_question('samsung electronics 실적') == '삼성전자 실적'
     assert engine.standardize_question('SK Hynix 주가') == 'SK하이닉스 주가'

@@ -1620,7 +1620,9 @@ def glued_noun_part(word: str, source: str) -> bool:
             continue
         starts, ends = {token.start for token in nouns}, {token.end for token in nouns}
         offset = glued.find(word)
-        if offset not in starts or offset + len(word) not in ends:
+        # '저출생부'처럼 한 덩어리로 분석돼도 끝 한 글자(부·청·법)만 뗀 앞말은 질문에 있는 낱말이다.
+        head = offset == 0 and len(glued) - len(word) == 1 and re.fullmatch(r'[가-힣]{2,}', word)
+        if not head and (offset not in starts or offset + len(word) not in ends):
             continue
         # 기사 키워드로 자주 쓰인 합성어('반도체법')는 그 자체가 주제라 조각을 따로 세우지 않는다.
         try:
@@ -2627,9 +2629,15 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
     if glued or prefixed:
         try:
             tails = {word: [word[cut:] for cut in range(2, len(word) - 1)] for word in glued}
-            counts = keyword_frequencies([*glued, *prefixed, *(tail for options in [*tails.values(), *prefixed.values()]
-                                                               for tail in options)],
+            counts = keyword_frequencies([*glued, *prefixed, *(word[:-1] for word in glued),
+                                          *(tail for options in [*tails.values(), *prefixed.values()]
+                                            for tail in options)],
                                          limit=20, timeout_ms=300)
+            # '저출생부'처럼 한 글자 꼬리(부·청·법)만 떼면 흔한 키워드가 되면 뒷말('생부')보다 앞말('저출생')로 찾는다.
+            for word in glued:
+                if counts.get(word, 0) == 0 and counts.get(word[:-1], 0) >= 20 and word[:-1] not in required:
+                    required = [word[:-1] if item == word else item for item in required]
+                    tails.pop(word)
             rare = {word: 0 for word in glued} | {word: 19 for word in prefixed}
             for word, options in [*tails.items(), *prefixed.items()]:
                 tail = next((tail for tail in options if counts.get(tail, 0) >= 20), None)
