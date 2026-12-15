@@ -2217,3 +2217,11 @@ def test_unspaced_two_common_nouns_are_split_when_whole_word_is_rare(monkeypatch
     monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: {w: counts.get(w, 0) for w in words})
     assert engine.split_question_compounds('택배파업') == '택배 파업'
     assert engine.split_question_compounds('구조조정') == '구조조정'
+
+
+def test_digest_question_with_subject_particle_and_predicate():
+    assert engine.news_digest_category('무슨 뉴스가 많았어') == ''
+    assert engine.news_digest_category('무슨 이슈가 많았어') == ''
+    assert engine.news_digest_category('무슨 경제 뉴스가 있었어') == '경제'
+    assert engine.news_digest_category('삼성전자 무슨 뉴스가 있었어') is None
+    assert '횟수' in engine.QUESTION_META_TERMS

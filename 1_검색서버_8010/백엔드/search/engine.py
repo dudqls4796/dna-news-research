@@ -1236,6 +1236,10 @@ def search_date() -> date:
     return datetime.now(ZoneInfo('Asia/Seoul')).date()
 
 
+NEWS_EVENT_WORDS = frozenset({'사건', '이슈', '보도', '소식'})
+DIGEST_PREDICATE = re.compile(r'많(?:이|은|던|았(?:어|던|나|지|니|을까|는지)?)|있(?:던|었(?:어|던|나|지|니|을까|는지)?)')
+
+
 def news_digest_category(topic: str) -> str | None:
     topic = QUESTION_REQUEST.sub(' ', OVERVIEW_EVENT_QUESTION.sub(' ', topic))
     topic, has_modifier = OVERVIEW_MODIFIER.subn(' ', topic)
@@ -1244,10 +1248,14 @@ def news_digest_category(topic: str) -> str | None:
     # '사회면'·'경제면'처럼 지면 이름으로 물으면 해당 분야로 본다.
     words = {word[:-1] if word.endswith('면') and MAJOR_CATEGORY_ALIASES.get(word[:-1], word[:-1]) in MAJOR_CATEGORIES
              else word for word in words}
+    # '무슨 뉴스가 많았어'처럼 주격 조사가 붙은 일반어와 '많았어'·'있었어' 같은 서술어도 요약 요청 말이다.
+    predicate = any(DIGEST_PREDICATE.fullmatch(word) for word in words)
+    words = {word[:-1] if word[-1] in '이가' and word[:-1] in generic | NEWS_EVENT_WORDS else word
+             for word in words if not DIGEST_PREDICATE.fullmatch(word)}
     substantive = {word for word in words if web_word_forms(word).isdisjoint(generic)}
-    # 크기·중요도를 나타내는 말은 뉴스 전체의 개요를 요청할 때만 검색어에서 뺀다.
-    if has_modifier:
-        substantive -= {'사건', '이슈', '보도', '소식'}
+    # 크기·중요도를 나타내는 말('가장 큰', '많았어')은 뉴스 전체의 개요를 요청할 때만 검색어에서 뺀다.
+    if has_modifier or predicate:
+        substantive -= NEWS_EVENT_WORDS
     if not substantive:
         return ''
     if len(substantive) == 1:

@@ -108,7 +108,7 @@ BASEBALL_QUERY_WORDS = {'야구', '야구선수', '프로야구', 'kbo', '투수
 BASEBALL_CONTEXT_WORDS = (BASEBALL_QUERY_WORDS - {'투수', '타자', '포수'}) | {'선수'}
 QUERY_STATUS_WORDS = {'업황', '현황', '상황', '동향', '분위기'}
 PROCEDURAL_WORDS = {'진행', '어떻게'}
-QUESTION_META_TERMS = frozenset({'트렌드', '동향', '현황', '근황', '이슈', '소식', '정리', '추세', '추이', '이유'})
+QUESTION_META_TERMS = frozenset({'트렌드', '동향', '현황', '근황', '이슈', '소식', '정리', '추세', '추이', '이유', '횟수'})
 QUESTION_DEICTICS = frozenset({'이', '그', '저', '이것', '그것', '저것', '이거', '그거', '저거',
                               '여기', '거기', '저기', '뭐', '무엇', '누구', '무슨', '어떤', '어느', '해당'})
 QUESTION_INTENT_TERMS = ('결과', '대응', '복귀')
