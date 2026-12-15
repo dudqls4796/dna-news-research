@@ -624,7 +624,16 @@ def uppercase_acronyms(text: str) -> str:
     return LOWER_ACRONYM.sub(lambda m: m[0].upper() if m[0] in upper else m[0], text)
 
 
+HANJA_COUNTRIES = {'中': '중국', '日': '일본', '北': '북한', '靑': '청와대', '美': '미국', '韓': '한국',
+                   '英': '영국', '佛': '프랑스', '獨': '독일', '露': '러시아'}
+# '中 수출 통제'·'美中 갈등'처럼 뒤에 낱말이 이어질 때만 나라 이름으로 본다. '협상 中'의 '中'은 '중'이다.
+HANJA_COUNTRY = re.compile(rf'(?<!\w)([{"".join(HANJA_COUNTRIES)}]+)(?=\s*[가-힣A-Za-z])')
+
+
 def standardize_question(text: str) -> str:
+    text = HANJA_COUNTRY.sub(
+        lambda match: match[0] if match[1] == '中' and re.search(r'[가-힣]\s*$', text[:match.start()])
+        else ' '.join(HANJA_COUNTRIES[c] for c in match[1]) + ' ', text)
     text = QUERY_ALIAS_PATTERN.sub(lambda match: prompts.QUERY_ALIASES[match[1]], text)
     text = replace_hangul_acronyms(text)
     text = uppercase_acronyms(text)
@@ -1897,6 +1906,14 @@ def pronoun_led(word: str) -> bool:
     return bool(tokens) and tokens[0].tag in ('NP', 'NNB')
 
 
+def keyword_outnumbers(whole: str, stem: str) -> bool:
+    try:
+        counts = keyword_frequencies([whole, stem], limit=5000, timeout_ms=400)
+    except Exception:
+        return False
+    return counts.get(whole, 0) >= 100 and counts.get(whole, 0) >= 3 * counts.get(stem, 0)
+
+
 def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
     """형태소를 원문 낱말 단위로 모아 고유명사·영문 약어가 섞인 이름도 보존한다."""
     tokens = question_tokens(source)
@@ -1942,6 +1959,8 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
                 word = match[0]
             elif word != match[0] and [(t.form, t.tag) for t in question_tokens(match[0])] == [(match[0], 'NNP')]:
                 word = match[0]  # 문장 속에서 '김정+은'으로 갈려도 낱말 하나로는 고유명사 '김정은'이다.
+            elif word != match[0] and len(match[0]) - len(word) == 1 and keyword_outnumbers(match[0], word):
+                word = match[0]  # '에코프로'가 '에코프+로'로 갈려도 기사 키워드는 '에코프로'가 훨씬 많다.
             named = any(part.tag == 'NNP' for part in parts) or bool(re.search(r'[A-Z]{2,}', word))
             nouns.append((match[0], word, named))
         elif (parts and parts[-1].tag == 'NNG' and parts[-1].start + parts[-1].len == match.end()
@@ -5425,7 +5444,7 @@ def core_terms(params: dict) -> dict[str, tuple[str, bool]]:
         particle = QUERY_PARTICLE_SUFFIX.fullmatch(word)
         if (word not in people and particle and len(particle[1]) >= 2 and particle[2] not in ('이란', '란')
                 and not (particle[2] == '의' and has_competing_noun(word))
-                and is_query_particle(*particle.groups())):
+                and is_query_particle(*particle.groups()) and not keyword_outnumbers(word, particle[1])):
             word = particle[1]
         if role and word.casefold() in PERSON_CONTEXT_WORDS:
             continue

@@ -2274,3 +2274,10 @@ def test_most_reported_person_question_is_digest():
 
 def test_bare_exclusion_word_removes_excluded_topic():
     assert engine.QUESTION_EXCLUDED_TOPIC.search('서울 제외 지방 집값')[0].startswith('서울')
+
+
+def test_hanja_country_abbreviation_and_particle_split_name():
+    assert engine.standardize_question('中 수출 통제').split() == ['중국', '수출', '통제']
+    assert engine.standardize_question('美中 갈등').split() == ['미국', '중국', '갈등']
+    assert '中' in engine.standardize_question('협상 中')
+    assert '中' in engine.standardize_question('협상 中 결렬')
