@@ -2287,7 +2287,7 @@ def test_eu_and_korean_name_share_keyword_forms():
     assert '유럽연합' in engine.core_keyword_forms('EU')
 
 def test_international_bodies_share_korean_and_acronym_forms():
-    for korean, acronym in [('유엔', 'UN'), ('국제원자력기구', 'IAEA'), ('국제통화기금', 'IMF'), ('자유무역협정', 'FTA')]:
+    for korean, acronym in [('유엔', 'UN'), ('국제원자력기구', 'IAEA'), ('국제통화기금', 'IMF'), ('자유무역협정', 'FTA'), ('마이크로소프트', 'MS')]:
         assert acronym in engine.core_keyword_forms(korean)
         assert korean in engine.core_keyword_forms(acronym)
     assert '아세안' in engine.core_keyword_forms('동남아국가연합')
