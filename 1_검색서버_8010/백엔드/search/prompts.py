@@ -28,6 +28,7 @@ QUERY_ALIASES = {
     'Elon Musk': '머스크', 'Sam Altman': '올트먼', 'Tim Cook': '팀 쿡',
     'Shigeru Ishiba': '이시바', 'Faker': '페이커',
     '임대차 3법': '임대차3법',
+    '앤스로픽': '앤트로픽', '토요타': '도요타',
 }
 _ALIAS_EXAMPLES = ', '.join(f'{old} → {new}' for old, new in QUERY_ALIASES.items())
 

@@ -16,6 +16,10 @@ COMPANY_TITLE_ALIASES = {
     '애플': ('애플', 'Apple'),
     '테슬라': ('테슬라', 'Tesla'),
     '엔비디아': ('엔비디아', 'Nvidia'),
+    # 기사마다 표기가 갈린다(408라운드): 앤트로픽 1430·앤스로픽 1030건, 도요타 446·토요타 364건.
+    '앤트로픽': ('앤트로픽', '앤스로픽', 'Anthropic'),
+    '도요타': ('도요타', '토요타'),
+    '메타': ('메타', 'Meta'),
 }
 ENTITY_ALIASES = {
     '기아타이거즈': ('기아타이거즈', '기아 타이거즈', 'KIA', '타이거즈'),
@@ -67,7 +71,7 @@ ENGLISH_COMPANY_NAMES = {
     'lg energy solution': 'LG에너지솔루션', 'samsung': '삼성', 'hyundai': '현대', 'kia': '기아',
     'naver': '네이버', 'kakao': '카카오', 'coupang': '쿠팡', 'apple': '애플', 'nvidia': '엔비디아',
     'tesla': '테슬라', 'google': '구글', 'microsoft': '마이크로소프트', 'amazon': '아마존', 'netflix': '넷플릭스',
-    'intel': '인텔', 'openai': '오픈AI',
+    'intel': '인텔', 'openai': '오픈AI', 'anthropic': '앤트로픽', 'meta': '메타', 'toyota': '도요타',
 }
 
 

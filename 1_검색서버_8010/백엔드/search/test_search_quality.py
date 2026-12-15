@@ -2291,3 +2291,9 @@ def test_international_bodies_share_korean_and_acronym_forms():
         assert acronym in engine.core_keyword_forms(korean)
         assert korean in engine.core_keyword_forms(acronym)
     assert '아세안' in engine.core_keyword_forms('동남아국가연합')
+
+def test_company_spelling_variants_share_forms():
+    assert {'앤스로픽', 'Anthropic'} <= set(engine.core_keyword_forms('앤트로픽'))
+    assert '토요타' in engine.core_keyword_forms('도요타')
+    assert engine.standardize_question('앤스로픽 투자').split()[0] == '앤트로픽'
+    assert engine.standardize_question('Meta 라마').split()[0] == '메타'
