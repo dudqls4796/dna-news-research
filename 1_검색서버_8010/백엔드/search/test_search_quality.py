@@ -2231,3 +2231,7 @@ def test_most_reported_person_question_is_digest():
     assert engine.news_digest_category('가장 많이 보도된 인물') == ''
     assert engine.news_digest_category('가장 화제가 된 인물') == ''
     assert engine.news_digest_category('트럼프 행정부 주요 인물') is None
+
+
+def test_bare_exclusion_word_removes_excluded_topic():
+    assert engine.QUESTION_EXCLUDED_TOPIC.search('서울 제외 지방 집값')[0].startswith('서울')

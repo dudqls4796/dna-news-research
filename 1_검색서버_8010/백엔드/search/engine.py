@@ -266,7 +266,7 @@ QUERY_CONTEXT_FILLER = re.compile(rf'(?<!\w)(?:(?:시즌|기간|끝나고|할\s*
 # ‘축구 빼고 야구’처럼 제외를 요청한 대상은 검색어에서 뺀다.
 # '민주당이 아닌', '코로나 이외', '정치 뉴스 말고'도 같은 제외 요청이다. '국내외'처럼 붙여 쓴 '외'는 제외가 아니다.
 QUESTION_EXCLUDED_TOPIC = re.compile(r'(?<!\w)[\w·]+?(?:은|는|을|를|이|가|이랑|랑)?(?:\s+(?:뉴스|기사|소식))?'
-                                     r'(?:\s*(?:빼고|말고|제외하고|제외한)|\s+(?:아닌|이외의?|외의?))(?!\w)')
+                                     r'(?:\s*(?:빼고|말고|제외(?:하고|한|하면)?)|\s+(?:아닌|이외의?|외의?))(?!\w)')
 RESPONSE_AFTER_EVENT = re.compile(rf'(?<!\w)(?:이후|뒤)\s+(.+?)\s+대응(?:{ALIAS_PARTICLE})?(?!\w)')
 QUESTION_REQUEST = re.compile(
     r'(?<!\w)(?:뭐(?:야|예요|에요|죠|인가요|니)?|어때(?:요)?|어땠(?:어|어요|나요)|'
@@ -2132,6 +2132,15 @@ def source_question_partition(source: str, stems: dict[str, str], source_nouns: 
     if len(candidates) > 4:
         # 긴 서술형 질문은 원문 낱말을 모두 필수어로 쓰지 않고 모델의 대상 분류를 따른다.
         return None
+    # '지역 아파트'처럼 남은 대상이 '지역'·'지방' 같은 넓은 지역어뿐이면 넓은 주제어('아파트')가 대상이다.
+    if broad and candidates and set(candidates) <= {'지역', '지방', '전국', '각지'}:
+        optional |= set(candidates)
+        candidates = []
+    # '서울 아파트'처럼 지명만 남으면 지명 하나로는 너무 넓어 시간 초과가 나므로 넓은 주제어도 대상으로 둔다.
+    if broad and candidates and set(candidates) <= places:
+        topics = [word for word in words if word in broad - {'해외', '국내'}]
+        candidates += topics
+        optional -= set(topics)
     if not candidates:
         candidates = [word for word in words if word in broad or word in trend]
         if not candidates and not meta:
@@ -2540,6 +2549,16 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
             # ponytail: 판정용 조회라 DB 오류·테스트 대역이면 기존 필수어를 유지한다.
             except Exception:
                 pass
+    if len(required) == 2 and comparison:
+        # '아이폰17 대 갤럭시S26'처럼 비교 대상 둘이 함께 달린 기사가 없으면 뒤쪽 대상을 순위 계산으로 돌린다.
+        try:
+            if keyword_cooccurrence(tuple(required), limit=1) == 0:
+                later = max(required, key=source.find)
+                supporting.append(later)
+                required = [word for word in required if word != later]
+        # ponytail: 판정용 조회라 DB 오류·테스트 대역이면 기존 필수어를 유지한다.
+        except Exception:
+            pass
     start, end = params.get('date_from'), params.get('date_to')
     if len(required) == 2 and not comparison and (start or end):
         # '이번 주 한파 특보'처럼 좁은 기간에서 뒤쪽 문맥어까지 함께 달린 기사가 거의 없으면 순위 계산으로 돌린다.
