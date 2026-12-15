@@ -2302,3 +2302,9 @@ def test_takaichi_full_name_maps_to_surname():
     assert engine.standardize_question('타카이치 사나에').strip() == '다카이치'
     assert engine.standardize_question('다카이치 사나에 총리').split() == ['다카이치', '총리']
     assert engine.standardize_question('트와이스 사나').split() == ['트와이스', '사나']
+
+def test_old_place_names_reach_current_keywords():
+    assert engine.standardize_question('키예프 폭격').split()[0] == '키이우'
+    assert engine.standardize_question('북경 스모그').split()[0] == '베이징'
+    assert '튀르키예' in engine.core_keyword_forms('터키')
+    assert '미얀마' in engine.core_keyword_forms('버마')
