@@ -25,13 +25,52 @@ from urllib.request import Request, urlopen
 
 from dotenv import dotenv_values
 
+# 패키지와 app.py 직접 실행 모두 기존 engine 이름을 제공한다. short와 standard는 별칭 등록 루프에서 공개되던 이름이다.
 if __package__:
     from . import llm_openai, prompts
+    from .lexicon import (
+        ASK_STOPWORDS, BASEBALL_CLUBS, BASEBALL_CONTEXT_WORDS, BASEBALL_QUERY_WORDS, BUSINESS_CONTEXT_WORDS,
+        COMPANY_ALIASES, COMPANY_ALIAS_KEYS, COMPANY_TITLE_ALIASES, COMPARISON_MODIFIERS, CONTEXT_EXCLUSIONS,
+        CORE_FILLER, CORE_KEYWORD_ALIASES, COUNTRY_INITIALS, DATE_EVENT_NAMES, DIGEST_REQUEST_WORDS,
+        ENGLISH_COMPANY_NAMES, ENTITY_ALIASES, FALLING_DIRECTIONS, GROUP_MEMBERS, HANGUL_ALPHABET_SAMPLE,
+        JOINT_QUERY_SUBJECTS, KEYWORD_STOPWORDS, LETTER_NAMES, LOCAL_PLACE_NAMES, MAJOR_CATEGORIES,
+        MAJOR_CATEGORY_ALIASES, MERGE_GENERAL_WORDS, MONTH_DIRECTION, NATIONAL_TEAM_ALIASES,
+        NATIVE_DAY_COUNTS, NEWS_WORDS, NON_PERSON_ENTITIES, NON_PERSON_WORDS, NON_PLACE_WORDS, NOUN_PART_TAGS,
+        NO_GLUE_WORDS, OFFICE_SELECTION_TERMS, PERSON_BRANCH_CONTEXTS, PERSON_CONTEXT_WORDS,
+        PERSON_DESCRIPTORS, PERSON_EVENT_ASPECTS, PERSON_QUERY_ALIASES, PERSON_TITLE_WORDS, PLACE_TOPIC_WORDS,
+        POLITICAL_CONTEXT_WORDS, PRICE_GA_WORDS, PROCEDURAL_WORDS, QUERY_COMPOUND_ALIASES, QUERY_DOMAIN_WORDS,
+        QUERY_EVENT_ASPECTS, QUERY_KEYWORD_ASPECTS, QUERY_LOCATION_WORDS, QUERY_STATUS_WORDS,
+        QUERY_TIME_WORDS, QUESTION_BROAD_TERMS, QUESTION_DEICTICS, QUESTION_INTENT_TERMS, QUESTION_META_TERMS,
+        QUESTION_PLACES, QUESTION_PROCESS_TERMS, REGISTERED_PERSON_NAMES, RELATIVE_DAY_OFFSETS,
+        RELATIVE_YEAR_OFFSETS, RISING_DIRECTIONS, SEARCH_REQUEST_WORDS, SEASON_CONTEXT_WORDS,
+        SEASON_START_MONTHS, SHORT_QUERY_ASPECTS, STOCK_THEME_WORDS, TEAM_NAMES, TEAM_RESULT_WORDS,
+        TIMELINE_ASPECT_FILLER, TIMELINE_STAGE_ALIASES, TIMELINE_STAGE_BY_ALIAS, TITLE_REQUIRED_PEOPLE,
+        TOPIC_FILLER, WEB_FILLER, short as short, standard as standard,
+    )
     from .llm_openai import (LLM_TIMEOUT, LLMConfigurationError, LLMError, LLMUnavailable,
                              chat_json, chat_message, chat_messages, llm_model, parse_json, remaining_time)
 else:
     import llm_openai
     import prompts
+    from lexicon import (
+        ASK_STOPWORDS, BASEBALL_CLUBS, BASEBALL_CONTEXT_WORDS, BASEBALL_QUERY_WORDS, BUSINESS_CONTEXT_WORDS,
+        COMPANY_ALIASES, COMPANY_ALIAS_KEYS, COMPANY_TITLE_ALIASES, COMPARISON_MODIFIERS, CONTEXT_EXCLUSIONS,
+        CORE_FILLER, CORE_KEYWORD_ALIASES, COUNTRY_INITIALS, DATE_EVENT_NAMES, DIGEST_REQUEST_WORDS,
+        ENGLISH_COMPANY_NAMES, ENTITY_ALIASES, FALLING_DIRECTIONS, GROUP_MEMBERS, HANGUL_ALPHABET_SAMPLE,
+        JOINT_QUERY_SUBJECTS, KEYWORD_STOPWORDS, LETTER_NAMES, LOCAL_PLACE_NAMES, MAJOR_CATEGORIES,
+        MAJOR_CATEGORY_ALIASES, MERGE_GENERAL_WORDS, MONTH_DIRECTION, NATIONAL_TEAM_ALIASES,
+        NATIVE_DAY_COUNTS, NEWS_WORDS, NON_PERSON_ENTITIES, NON_PERSON_WORDS, NON_PLACE_WORDS, NOUN_PART_TAGS,
+        NO_GLUE_WORDS, OFFICE_SELECTION_TERMS, PERSON_BRANCH_CONTEXTS, PERSON_CONTEXT_WORDS,
+        PERSON_DESCRIPTORS, PERSON_EVENT_ASPECTS, PERSON_QUERY_ALIASES, PERSON_TITLE_WORDS, PLACE_TOPIC_WORDS,
+        POLITICAL_CONTEXT_WORDS, PRICE_GA_WORDS, PROCEDURAL_WORDS, QUERY_COMPOUND_ALIASES, QUERY_DOMAIN_WORDS,
+        QUERY_EVENT_ASPECTS, QUERY_KEYWORD_ASPECTS, QUERY_LOCATION_WORDS, QUERY_STATUS_WORDS,
+        QUERY_TIME_WORDS, QUESTION_BROAD_TERMS, QUESTION_DEICTICS, QUESTION_INTENT_TERMS, QUESTION_META_TERMS,
+        QUESTION_PLACES, QUESTION_PROCESS_TERMS, REGISTERED_PERSON_NAMES, RELATIVE_DAY_OFFSETS,
+        RELATIVE_YEAR_OFFSETS, RISING_DIRECTIONS, SEARCH_REQUEST_WORDS, SEASON_CONTEXT_WORDS,
+        SEASON_START_MONTHS, SHORT_QUERY_ASPECTS, STOCK_THEME_WORDS, TEAM_NAMES, TEAM_RESULT_WORDS,
+        TIMELINE_ASPECT_FILLER, TIMELINE_STAGE_ALIASES, TIMELINE_STAGE_BY_ALIAS, TITLE_REQUIRED_PEOPLE,
+        TOPIC_FILLER, WEB_FILLER, short as short, standard as standard,
+    )
     from llm_openai import (LLM_TIMEOUT, LLMConfigurationError, LLMError, LLMUnavailable,
                             chat_json, chat_message, chat_messages, llm_model, parse_json, remaining_time)
 
@@ -48,85 +87,8 @@ ALLOWED_PUBLISHERS_SQL = ','.join("'" + name + "'" for name in ALLOWED_PUBLISHER
 RESULT_MIN_COS = 0.85
 VECTOR_CANDIDATES = 200
 TITLE_MATCH_COS_MARGIN = 0.07
-PERSON_QUERY_ALIASES = {
-    '윤석열': ('尹', '윤통'),
-    '이재명': ('李',),
-}
-COMPANY_TITLE_ALIASES = {
-    '오픈AI': ('오픈AI', '오픈 AI', 'OpenAI'),
-    '애플': ('애플', 'Apple'),
-    '테슬라': ('테슬라', 'Tesla'),
-    '엔비디아': ('엔비디아', 'Nvidia'),
-}
-ENTITY_ALIASES = {
-    '기아타이거즈': ('기아타이거즈', '기아 타이거즈', 'KIA', '타이거즈'),
-    '삼성라이온즈': ('삼성라이온즈', '삼성 라이온즈', '라이온즈'),
-    '삼성전자': ('삼성전자', '삼성 전자'),
-    'SK하이닉스': ('SK하이닉스', 'SK 하이닉스', 'SK하닉', '하이닉스'),
-    '오징어게임': ('오징어게임', '오징어 게임'),
-    **COMPANY_TITLE_ALIASES,
-    **{name: (name, *aliases) for name, aliases in PERSON_QUERY_ALIASES.items()},
-}
-for short, standard in prompts.QUERY_ALIASES.items():
-    ENTITY_ALIASES[standard] = (*ENTITY_ALIASES.get(standard, (standard,)), short)
-TEAM_NAMES = {'기아타이거즈', '삼성라이온즈'}
-# 기업과 같은 구단 약칭은 야구 문맥이 확인된 검색에서만 확장한다.
-BASEBALL_CLUBS = {
-    '기아': ENTITY_ALIASES['기아타이거즈'],
-    '삼성': ENTITY_ALIASES['삼성라이온즈'],
-    'LG': ('LG트윈스', '트윈스'),
-    '롯데': ('롯데자이언츠', '자이언츠'),
-    '한화': ('한화이글스', '이글스'),
-    'SK': ('SK와이번스', '와이번스'),
-    'SSG': ('SSG랜더스', '랜더스'),
-    'KT': ('KT위즈',),
-    'NC': ('NC다이노스', '다이노스'),
-    '두산': ('두산베어스', '베어스'),
-    '키움': ('키움히어로즈', '히어로즈'),
-}
-REGISTERED_PERSON_NAMES = {'김도영'}
-TITLE_REQUIRED_PEOPLE = REGISTERED_PERSON_NAMES | {
-    '손흥민', '한강', '이재명', '안세영', '윤석열', '강선우', '이승엽', '김민재', '이강인', '황희찬',
-}
-GROUP_MEMBERS = {
-    ('블랙핑크', 'BLACKPINK'): ('지수', '제니', '로제', '리사'),
-    ('방탄소년단', 'BTS'): ('RM', '진', '슈가', '제이홉', '지민', '뷔', '정국'),
-    ('에스파', 'aespa'): ('카리나', '윈터', '지젤', '닝닝'),
-}
-JOINT_QUERY_SUBJECTS = {'하이브', '뉴진스'}
-NON_PERSON_ENTITIES = (ENTITY_ALIASES.keys() - PERSON_QUERY_ALIASES.keys()) | JOINT_QUERY_SUBJECTS | {
-    '현대차', '카카오', '이마트', '롯데마트',
-    '쿠팡', '구글', 'google', '토스', 'kt',
-} | {
-    name.casefold() for aliases in GROUP_MEMBERS for name in aliases
-}
-PERSON_BRANCH_CONTEXTS = ('야구선수', '기업인')
 PERSON_BRANCH_MIN_EVENTS = 2
-MAJOR_CATEGORIES = ('경제', '정치', '사회', '지역', '국제', '문화', 'IT·과학', '스포츠',
-                    '미분류', '생활')
-MAJOR_CATEGORY_ALIASES = {'IT_과학': 'IT·과학', 'IT': 'IT·과학', '과학': 'IT·과학', '세계': '국제', '생활·문화': '문화',
-                          '사건사고': '사회'}
-BUSINESS_CONTEXT_WORDS = {'기업인', '경영인', 'ceo'}
-POLITICAL_CONTEXT_WORDS = {'정치인', '의원', '국회의원'}
-PERSON_CONTEXT_WORDS = BUSINESS_CONTEXT_WORDS | POLITICAL_CONTEXT_WORDS | {
-    '선수', '야구선수', '가수', '배우', '연예인', '교수', '학자',
-}
-PERSON_TITLE_WORDS = {
-    '의원', '국회의원', '시의원', '도의원', '구의원', '군의원', '회장', '부회장', '사장', '대표',
-    '대표이사', '의장', '감독', '코치', '장관', '차관', '대통령', '총리', '시장', '도지사', '선수',
-    '작가', '기자', '변호사',
-}
 PERSON_TITLE_ALTERNATION = '|'.join(sorted(PERSON_TITLE_WORDS, key=lambda word: (-len(word), word)))
-QUERY_DOMAIN_WORDS = {'유통'}
-QUERY_LOCATION_WORDS = {'서울', '부산', '대구', '인천', '광주', '대전', '울산', '세종', '제주',
-                        '강원', '충북', '충남', '전북', '전남', '경북', '경남'}
-QUERY_TIME_WORDS = {'시즌', '철', '기간'}
-SEASON_CONTEXT_WORDS = {'봄', '여름', '가을', '겨울', '봄철', '여름철', '가을철', '겨울철', '연말', '연초', '이사철'}
-PERSON_DESCRIPTORS = {'솔로'}
-CONTEXT_EXCLUSIONS = {
-    **{word: ('스포츠',) for word in PERSON_CONTEXT_WORDS - {'선수', '야구선수'}},
-    **{word: ('경제',) for word in ('선수', '야구선수', '야구', '축구', '농구', '배구', '순위', '구단')},
-}
 CONTEXT_SUFFIX = r'(?:\s+(?:관련\s+)?(?:기사|뉴스|검색))?[?？.!\s]*'
 PERSON_ROLE_QUERY = re.compile(r'([가-힣A-Za-z]+)\s+([가-힣A-Za-z]+)' + CONTEXT_SUFFIX)
 CATEGORY_RANK_PENALTY = 0.12
@@ -155,15 +117,7 @@ TOPIC_ASPECTS = {
     '규제': r'규제|제재|과징금|감독\s*기관|시행령|금지|인허가',
     '꽃값': r'꽃\s*(?:값|가격)',
 }
-QUERY_EVENT_ASPECTS = (
-    '이적', '전당대회', '지지율', '불화설', '순위', '개인정보', '유출', '피해', '하락', '급락',
-    '관세', '협상', '일정', '외압', '구조조정', '이혼', '부상', '투약', '경질', '열애',
-)
-# 기사 제목과 키워드 양쪽에서 확인할 관점도 질문 해석에서 보존한다.
-QUERY_KEYWORD_ASPECTS = ('방미', '계약')
 DISMISSAL_FRIEND_EXCLUSION = r'(?!\s*(?:의\s*)?절친)'
-SHORT_QUERY_ASPECTS = ('먹통', '수수료', '정원')
-PERSON_EVENT_ASPECTS = ('전역',)
 POLITICAL_ROLES = r'(?:국회|[시도군구])?의원|장관|도지사|(?!(?:해외|국내|주식|금융)시장)[가-힣]{2,}시장'
 POLITICAL_PARTIES = r'[가-힣]{2,}당|국민의힘'
 PERSON_TITLE_PATTERNS = {
@@ -179,7 +133,6 @@ CONTEXT_FOCUS = {
     '순위': r'정규\s*시즌.{0,10}[0-9]+\s*위|[0-9]+\s*위\s*(?:확정|확보)|매직\s*넘버',
     '기업인': r'(?:사장|대표|CEO|회장|상무)(?:으로|에)?\s*(?:후보|지명)|신임\s*(?:사장|대표|CEO|회장|상무)',
 }
-NATIONAL_TEAM_ALIASES = (*ENTITY_ALIASES['국가대표'], '대표팀')
 SPORT_TITLE_PATTERNS = {
     '축구': r'축구|홍명보|손흥민|이강인|김민재|황희찬|클린스만|월드컵|A\s*매치|K\s*리그|FIFA|골키퍼|골문',
     '야구': r'야구|홈런|타율|타점|투수|포수|타자|도루|타이거즈|WBC|KBO|APBC|프리미어\s*12|이닝',
@@ -199,8 +152,6 @@ SPORT_TITLE_PATTERNS = {
 NONSPORT_TITLE = (r'^\s*[\[【].{0,20}(?:칼럼|사설|기고|시론|오피니언)'
                   r'|(?<![A-Za-z0-9])AI(?![A-Za-z0-9])|인공지능')
 AUTO_CONTEXT = r'기아차|현대차|자동차|판매|\mEV\M|전기차|완성차|신차|출고|SUV'
-BASEBALL_QUERY_WORDS = {'야구', '야구선수', '프로야구', 'kbo', '투수', '타자', '포수'}
-BASEBALL_CONTEXT_WORDS = (BASEBALL_QUERY_WORDS - {'투수', '타자', '포수'}) | {'선수'}
 BASEBALL_CONTEXT_TITLE = (SPORT_TITLE_PATTERNS['야구']
                           + r'|라이온즈|트윈스|자이언츠|이글스|와이번스|랜더스|다이노스|베어스|히어로즈'
                           + r'|불펜|선발진|마운드|아시아\s*쿼터|[좌우]완|비\s*FA|포지션\s*플레이어')
@@ -228,7 +179,7 @@ TITLE_SIGNALS_SQL = """a.title ~* %s AS name_match, a.title ~* %s AS context_mat
 TITLE_RANK_SQL = """COALESCE(score, 0.78) + 0.035 * name_match::int
     + 0.20 * (name_match AND context_match)::int + 0.10 * (name_match AND focus_match)::int
     - 0.30 * wrong_context::int"""
-HNSW_CANDIDATES = min(800, 1000)  # pgvector 0.7의 ef_search 상한
+HNSW_CANDIDATES = 800  # pgvector 0.7의 ef_search 상한은 1000이다.
 MAX_LIMIT = 300
 # ponytail: 후속 기사는 앞쪽 사건만 조회한다(100개 이상이면 5.5초 안에 끝나지 않음). 페이지별 지연 조회로 바꾸면 전체 가능.
 FOLLOWUP_EVENT_LIMIT = 50
@@ -236,12 +187,6 @@ MERGE_GAP_DAYS = 3
 MERGE_MIN_COS = 0.88
 MERGE_MAX_SPAN_DAYS = 14
 MERGE_KEYWORD_LIMIT = 10
-# 전역 기사 df 5% 이상인 일반 직함·기관·지역어와 관세(비교 15사건 모두 등장).
-# df 근거: .verification/search_v0188/keyword_data.json 및 작업기록 v0.1.88.
-MERGE_GENERAL_WORDS = frozenset({
-    '미국', '대통령', '정부', '한국', '국민', '서울', '대표', '의원', '조사', '혐의', '경찰',
-    '관세',
-})
 TIMELINE_CANDIDATES = 15
 KEYWORD_TIMELINE_CANDIDATES = 50
 TIMELINE_COVERAGE_CANDIDATES = 12
@@ -261,55 +206,14 @@ FOLLOWUP_MIN_COS = RESULT_MIN_COS
 FOLLOWUP_DONGA_LIMIT = 10
 FOLLOWUP_OTHER_LIMIT = 5
 MONTH_UNCERTAINTY = re.compile(r'우려|가능성|검토|전망|관측|예상|추진|예고|[?？]$|(?:나서나|할까|될까)$')
-MONTH_DIRECTION = {
-    '급상승': '급등', '급등': '급등', '치솟': '급등', '상승': '상승', '올랐': '상승', '올라': '상승',
-    '뛰었': '상승', '오른': '상승',
-    '반등': '반등', '회복': '회복', '신고가': '신고가', '최고가': '최고가', '강세': '강세', '상한가': '상한가',
-    '급하락': '급락', '급락': '급락', '폭락': '급락', '하락': '하락', '내렸': '하락', '내려': '하락',
-    '떨어졌': '하락', '떨어진': '하락', '밀렸': '하락',
-    '약세': '약세', '하한가': '하한가', '신저가': '신저가', '최저가': '최저가', '보합': '보합',
-    '급증': '급증', '증가': '증가', '급감': '급감', '감소': '감소', '확산': '확산',
-}
 MONTH_DIRECTION_PATTERN = re.compile('|'.join(MONTH_DIRECTION))
 MONTH_MARKET = re.compile(r'코스피|코스닥|증시|증권시장')
 MONTH_MARKET_TITLE = re.compile(r'^(?:\[[^\]]+\]\s*)*((?:코스피|코스닥)(?:[-·/](?:코스피|코스닥))?|증시|증권시장)(?![가-힣])')
 MONTH_PRICE_MOVE = re.compile(r'\d+(?:[.,]\d+)*(?:\s*%대?|\s*(?:억|만|천)?\s*원대?|\s*주)\s*$')
 MONTH_EARNINGS = re.compile(r'영업(?:이익|익)\s*\d+(?:[.,]\d+)*\s*(?:조|억)(?:원)?\s*(?:인데도?|에도)')
 MONTH_TRADING_HALT = re.compile(r'서킷\s*브레이커|사이드카')
-# 동의어별 첫 등장 항목을 공유한다. 정책의 서로 다른 행동은 별도 단계다.
-TIMELINE_STAGE_ALIASES = {
-    '의혹': ('의혹', '폭로'),
-    '수사': ('수사', '압수수색'),
-    '조사': ('소환', '출석', '조사'),
-    '영장청구': ('구속영장청구', '구속영장신청', '영장청구', '영장신청'),
-    '체포동의안': ('체포동의안',),
-    '구속': ('구속영장발부', '영장발부', '구속심사', '영장실질심사', '법정구속', '구속'),
-    '기소': ('구속기소', '불구속기소', '기소', '송치'),
-    '재판': ('공판', '재판'),
-    '구형': ('구형',),
-    '석방': ('보석', '석방'),
-    '선고': ('1심판결', '1심선고', '1심', '선고', '판결'),
-    '항소': ('항소심판결', '항소심선고', '2심판결', '2심선고', '항소심', '2심', '항소'),
-    '상고': ('상고심판결', '상고심선고', '3심판결', '3심선고', '상고심', '3심', '상고', '확정'),
-    '사퇴': ('사퇴',),
-    '사과': ('사과',),
-    '발표': ('발표',),
-    '합의': ('합의',),
-    '발효': ('발효',),
-    '부과': ('부과',),
-    '인하': ('인하',),
-    '인상': ('인상',),
-}
-TIMELINE_STAGE_BY_ALIAS = {alias: stage for stage, aliases in TIMELINE_STAGE_ALIASES.items() for alias in aliases}
 # 긴 표현을 먼저 소비해 영장 신청을 구속으로, 항소심 판결을 1심 선고로 중복 인식하지 않는다.
 TIMELINE_STAGE_PATTERN = re.compile('|'.join(map(re.escape, sorted(TIMELINE_STAGE_BY_ALIAS, key=len, reverse=True))))
-# 월별 주요 키워드에서 제외할 일반어. 검색에 쓴 필수 키워드도 함께 제외한다.
-KEYWORD_STOPWORDS = frozenset({
-    "이날", "지난", "이번", "관련", "최근", "오전", "오후", "올해", "지난해",
-    "이후", "당시", "한편", "이같이", "오늘", "내일", "등",
-    "어느", "어떤", "무슨", "이런", "그런", "저런", "모든", "여러", "각",
-    "동안", "지금", "이제", "요즘", "때문", "통해", "위해", "대해",
-})
 _model = None
 _model_lock = Lock()
 _warmup_lock = Lock()
@@ -335,10 +239,6 @@ WEB_LOOKUP_SCHEMA = {
     "type": "object", "properties": {"query": {"type": ["string", "null"]}},
     "required": ["query"], "additionalProperties": False,
 }
-NEWS_WORDS = frozenset({'뉴스', '소식', '기사'})
-ASK_STOPWORDS = KEYWORD_STOPWORDS | NEWS_WORDS | frozenset({
-    "요즘", "연구", "결과", "내용", "사건", "발표", "누가", "언제", "어떻게", "해당",
-})
 LATIN_COMPOUND = r'[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9가-힣]+)+'
 TOPIC_WORD = re.compile(rf'{LATIN_COMPOUND}|[가-힣A-Za-z0-9]+')
 QUERY_WORD = re.compile(rf'{LATIN_COMPOUND}|[가-힣]+|[A-Za-z0-9]+')
@@ -352,36 +252,21 @@ TITLE_PARTICLE = (rf'{ALIAS_PARTICLE}|(?:에서|에게|으로|한테|로|에|와
 SHORT_NAME_PARTICLE = r'이(?:가|는|의|와|도|를)?|은|는|가|을|를'
 SURNAME_HONORIFIC = re.compile(r'[가-힣]씨')
 QUERY_PARTICLE_SUFFIX = re.compile(rf'([가-힣A-Za-z0-9]+?)({ALIAS_PARTICLE}|이란|란)')
-QUERY_STATUS_WORDS = {'업황', '현황', '상황', '동향', '분위기'}
 LOCAL_EVENT_WORD = re.compile(
     rf'(유치|개최|추진|사업|지원|행사|대회|공모|조성|개발|건설|개관|착공|준공)(?:{ALIAS_PARTICLE})?'
 )
-LOCAL_PLACE_NAMES = QUERY_LOCATION_WORDS | {
-    '광명', '성남', '수원', '고양', '용인', '전주', '청주', '춘천', '강릉', '포항', '강원도', '제주도',
-}
 LOCAL_PLACE_WORD = re.compile(rf'({"|".join(sorted(LOCAL_PLACE_NAMES, key=lambda name: (-len(name), name)))}'
                               rf'|[가-힣]+?[시군구도읍면])(?:{ALIAS_PARTICLE})?')
-NON_PLACE_WORDS = {
-    '도시', '전시', '인구', '가구', '기구', '도구', '요구', '청구', '복구', '제도', '보도', '지도', '정도', '속도',
-    '별도', '국도', '철도', '유도', '축구', '야구', '농구', '배구', '당구', '탁구', '국군', '육군', '해군', '공군', '미군',
-}
 QUERY_VERB_ENDING = re.compile(r'([가-힣]{2,}?)(?:하(?:려면|는|기|기로|다|면|자|고|지|도록)|'
                               r'한다|해야|했다|했습니다|합니다|되(?:려면|는|기|다|면|고|지|도록)|'
                               r'된다|돼야|됐다|됐습니다|됩니다)')
 FOUR_DAY_WORKWEEK = re.compile(rf'(?<!\w)주\s*4일제(?:{ALIAS_PARTICLE})?(?!\w)')
 QUERY_ACTION_FILLER = re.compile(rf'(?<!\w)(?:끝나고|할\s*일)(?:{ALIAS_PARTICLE})?(?!\w)')
-PROCEDURAL_WORDS = {'진행', '어떻게'}
 QUERY_CONTEXT_FILLER = re.compile(rf'(?<!\w)(?:(?:시즌|기간|끝나고|할\s*일)(?:{ALIAS_PARTICLE})?|철(?:은|는|이|에|의)?)(?!\w)')
-QUESTION_META_TERMS = frozenset({'트렌드', '동향', '현황', '근황', '이슈', '소식', '정리', '추세', '추이', '이유'})
 # ‘축구 빼고 야구’처럼 제외를 요청한 대상은 검색어에서 뺀다.
 # '민주당이 아닌', '코로나 이외', '정치 뉴스 말고'도 같은 제외 요청이다. '국내외'처럼 붙여 쓴 '외'는 제외가 아니다.
 QUESTION_EXCLUDED_TOPIC = re.compile(r'(?<!\w)[\w·]+?(?:은|는|을|를|이|가|이랑|랑)?(?:\s+(?:뉴스|기사|소식))?'
                                      r'(?:\s*(?:빼고|말고|제외하고|제외한)|\s+(?:아닌|이외의?|외의?))(?!\w)')
-QUESTION_DEICTICS = frozenset({'이', '그', '저', '이것', '그것', '저것', '이거', '그거', '저거',
-                              '여기', '거기', '저기', '뭐', '무엇', '누구', '무슨', '어떤', '어느', '해당'})
-QUESTION_INTENT_TERMS = ('결과', '대응', '복귀')
-QUESTION_PROCESS_TERMS = frozenset({'재판', '심판', '변론', '심사', '심의', '심리', '교섭'})
-OFFICE_SELECTION_TERMS = frozenset({'선거', '선출', '경선', '임명', '인선', '지명'})
 RESPONSE_AFTER_EVENT = re.compile(rf'(?<!\w)(?:이후|뒤)\s+(.+?)\s+대응(?:{ALIAS_PARTICLE})?(?!\w)')
 QUESTION_REQUEST = re.compile(
     r'(?<!\w)(?:뭐(?:야|예요|에요|죠|인가요|니)?|어때(?:요)?|어땠(?:어|어요|나요)|'
@@ -399,15 +284,7 @@ OVERVIEW_EVENT_QUESTION = re.compile(
 COMPARISON_LINK = re.compile(r'(?<!\w)(?:vs\.?|versus|대)(?!\w)', re.IGNORECASE)
 # '서울 부산 집값 차이'의 끝 '차이'도 비교 요청이다. 비교 항목(집값)이 '차이'에 밀려 빠지면 안 된다.
 COMPARISON_REQUEST = re.compile(r'(?<!\w)(?:비교(?:해\s*(?:줘|주세요)|하면|하기)?|차이(?:점)?(?:는|가)?)[\s?？.!]*$')
-COMPARISON_MODIFIERS = {'비교', '대결', '경쟁', '차이', '우위'}
 EVENT_END_QUESTION = re.compile(r'(?<!\w)언제\s+(?:끝나|끝날|끝났|종료|종결)[가-힣]*[\s?？.!]*$')
-QUESTION_BROAD_TERMS = frozenset({'갈등', '분쟁', '대책', '비용', '수요', '아파트', '해외', '국내'})
-QUESTION_PLACES = LOCAL_PLACE_NAMES | {
-    '한국', '대한민국', '일본', '중국', '미국', '대만', '홍콩', '태국', '베트남', '필리핀', '싱가포르',
-    '호주', '캐나다', '영국', '프랑스', '독일', '이탈리아', '스페인', '인도', '러시아', '우크라이나',
-    '도쿄', '오사카', '교토', '후쿠오카', '베이징', '상하이', '뉴욕', '런던', '파리',
-}
-PLACE_TOPIC_WORDS = ('여행', '관광', '맛집', '축제', '부동산', '날씨', '증시')
 PLACE_TOPIC = re.compile(
     rf'(?<!\w)({"|".join(sorted(QUESTION_PLACES))})({"|".join(PLACE_TOPIC_WORDS)})(?=(?:{ALIAS_PARTICLE})?(?!\w))'
 )
@@ -425,31 +302,9 @@ PRICE_MOVEMENT_QUESTION = re.compile(r'(?<!\w)주가(?:는|가)?\s+어떻게\s+�
 QUERY_ALIAS_PATTERN = re.compile(
     rf'(?<![가-힣A-Za-z0-9])({"|".join(prompts.QUERY_ALIASES)})(?:{ALIAS_PARTICLE})?(?![가-힣A-Za-z0-9])'
 )
-# 기사 키워드는 한글 표기라 영문 회사명('samsung electronics')은 한글 이름으로 바꿔 찾는다. 긴 이름부터 맞춘다.
-ENGLISH_COMPANY_NAMES = {
-    'samsung electronics': '삼성전자', 'sk hynix': 'SK하이닉스', 'hyundai motor': '현대차',
-    'lg energy solution': 'LG에너지솔루션', 'samsung': '삼성', 'hyundai': '현대', 'kia': '기아',
-    'naver': '네이버', 'kakao': '카카오', 'coupang': '쿠팡', 'apple': '애플', 'nvidia': '엔비디아',
-    'tesla': '테슬라', 'google': '구글', 'microsoft': '마이크로소프트', 'amazon': '아마존', 'netflix': '넷플릭스',
-    'intel': '인텔', 'openai': '오픈AI',
-}
 ENGLISH_COMPANY_PATTERN = re.compile(
     r'(?<![A-Za-z0-9])(?:' + '|'.join(name.replace(' ', r'\s+') for name in sorted(ENGLISH_COMPANY_NAMES, key=len, reverse=True))
     + r')(?![A-Za-z0-9])', re.IGNORECASE)
-TOPIC_FILLER = KEYWORD_STOPWORDS | frozenset({
-    '기사', '뉴스', '요즘', '요새', '얘기', '좀', '왜', '뭐', '뭐가', '누가', '언제', '어떻게', '이렇게',
-    '얼마나', '며칠', '쉬어', '쉬나', '들어', '관련해서', '나온', '나와', '나왔어', '늘었어', '됐어', '알려줘', '찾아줘', '어때', '어때요', '그래', '그래요',
-    '사실', '사실이야', '사실인가요',
-})
-TIMELINE_ASPECT_FILLER = TOPIC_FILLER | NEWS_WORDS | {
-    '근황', '최신', '보도', '관련된', '대한', '대해', '동향', '추이', '흐름', '주제', '정리', '알려주세요',
-}
-WEB_FILLER = ASK_STOPWORDS | TOPIC_FILLER | {
-    '많아', '많아요', '많다던데', '내린다던데', '받았어', '뭔가요', '뭐야', '뭐예요', '뭐지',
-    '무슨', '뜻이야', '뜻인가요', '뜻', '의미', '설명해줘', '알려주세요', '찾아주세요', '하나요',
-}
-SEARCH_REQUEST_WORDS = (TOPIC_FILLER - NEWS_WORDS) | {'찾아주세요', '알려주세요', '보여줘', '정리해줘'}
-HANGUL_ALPHABET_SAMPLE = '가나다라마바사아자차카타파하'
 HANGUL_JAMO = re.compile(r'[\u1100-\u11ff\u3131-\u318e\ua960-\ua97f\ud7b0-\ud7ff]+')
 # 방송사는 수집 언론사가 아니라 'YTN 매각'·'KBS 뉴스 오류'처럼 기사 주제로 더 자주 묻는다.
 # 'KBS가 보도한'·'MBC에서 다룬'·'SBS 기사'처럼 출처로 쓸 때만 언론사 말로 뺀다.
@@ -479,7 +334,6 @@ QUESTION_ARTICLE_SUBSET = re.compile(r'(?<!\w)기사(?:들)?\s*중(?:에서|에)
 DATE_PARTICLE = r'(?:\s*동안|간|의|에(?:는|도)?|은|는|을|를)?(?!\w)'
 DATE_RANGE_SUFFIX = r'부터|까지|이후|이전'
 CALENDAR_PERIOD_END = rf'(?:{DATE_PARTICLE}|(?={DATE_RANGE_SUFFIX}))'
-NATIVE_DAY_COUNTS = {'하루': 1, '이틀': 2, '사흘': 3, '나흘': 4, '닷새': 5, '엿새': 6, '이레': 7, '열흘': 10, '보름': 15}
 ROLLING_PERIOD = re.compile(
     rf'(?<!\w)(?:최근|지난)\s*(?:(\d{{1,3}})\s*(개월|일|주일|주)|일\s*주일|한\s*달|'
     rf'({"|".join(NATIVE_DAY_COUNTS)})){DATE_PARTICLE}')
@@ -520,7 +374,6 @@ CALENDAR_YEAR_NUMBER = re.compile(rf'(\d{{4}})(?:\s*년{DATE_PARTICLE})?')
 SCHEDULE_REQUEST = re.compile(
     rf'(?<!\w)(?:(?:주요|예정)\s*)?(?:일정|스케줄|계획|예정|행사)(?:{ALIAS_PARTICLE})?(?:요)?(?!\w)')
 QUESTION_SUBJECT_MESSAGE = '어떤 뉴스를 찾는지 인물, 기관, 사건 이름이나 관심 주제를 적어 주세요.'
-RELATIVE_DAY_OFFSETS = {'오늘': 0, '어제': -1, '그저께': -2, '그제': -2, '엊그제': -2, '내일': 1}
 RELATIVE_DAY = re.compile(rf'(?<!\w)({"|".join(RELATIVE_DAY_OFFSETS)}){DATE_PARTICLE}')
 TOPIC_MONTH = re.compile(r'(?<!\d)(?:1[0-2]|0?[1-9])\s*월(?!요일|\s*\d{1,2}\s*일|\s*(?:부터|까지|이후|이전))')
 BARE_QUESTION_YEAR = re.compile(r'(?<![\w.,/-])(?:19|20)\d{2}(?!\w|[.,/-]\d)')
@@ -580,10 +433,6 @@ def canonical_keyword(keyword: str) -> str:
 def is_non_person_entity(name: str) -> bool:
     canonical = canonical_keyword(name)
     return canonical in COMPANY_ALIASES or not web_word_forms(canonical).isdisjoint(NON_PERSON_ENTITIES)
-
-
-# '신고가'·'최고가'의 '가'는 조사가 아니라 낱말의 일부다.
-PRICE_GA_WORDS = {'신고가', '최고가', '최저가', '신저가', '상한가', '하한가', '분양가', '공시가', '매매가'}
 
 
 def is_query_particle(stem: str, suffix: str | None) -> bool:
@@ -696,9 +545,6 @@ def query_entities(topic: str) -> list[str]:
     return names
 
 
-LETTER_NAMES = {'더블유': 'W', '에이치': 'H', '에이': 'A', '에프': 'F', '에스': 'S', '엑스': 'X', '와이': 'Y', '브이': 'V',
-                '아이': 'I', '아르': 'R', '케이': 'K', '제이': 'J', '제트': 'Z', '씨': 'C', '시': 'C', '비': 'B', '디': 'D',
-                '이': 'E', '지': 'G', '엘': 'L', '엠': 'M', '엔': 'N', '오': 'O', '피': 'P', '큐': 'Q', '알': 'R', '티': 'T', '유': 'U'}
 LETTER_NAME = re.compile('|'.join(LETTER_NAMES))
 
 
@@ -726,7 +572,8 @@ def replace_hangul_acronyms(text: str) -> str:
 def glued_keyword(parts: tuple[str, ...]) -> bool:
     """'GS 리테일'·'합계 출산율'·'기후 동행 카드'처럼 띄어 쓴 말이 기사 키워드로는 붙은 한 낱말인지 본다."""
     try:
-        glued = keyword_frequencies([''.join(parts)], limit=5000, timeout_ms=2000).get(''.join(parts), 0)
+        word = ''.join(parts)
+        glued = keyword_frequencies([word], limit=5000, timeout_ms=2000).get(word, 0)
         # 'AI 반도체'·'서울 시장'처럼 따로 쓰인 기사가 붙은 낱말보다 많으면 띄어 쓴 대로 둔다.
         return glued >= 20 and keyword_cooccurrence(parts, limit=glued + 1) <= glued
     except Exception:
@@ -734,9 +581,6 @@ def glued_keyword(parts: tuple[str, ...]) -> bool:
 
 
 GLUE_WORD = re.compile(r'[A-Z]{2,4}|[가-힣]{1,6}')
-# 기간·의문 표현은 붙이면 기간 인식이 깨지므로 그대로 둔다.
-NO_GLUE_WORDS = {'이번', '지난', '다음', '지지난', '어제', '오늘', '내일', '모레', '그제', '작년', '올해', '내년',
-                 '이맘때', '요즘', '최근', '무슨', '어떤', '뭔', '왜'}
 
 
 def glue_spaced_keywords(text: str) -> str:
@@ -1031,6 +875,10 @@ _publisher_cache = (0.0, [])
 _publisher_cache_lock = Lock()
 
 
+def _db_env_file() -> Path:
+    return Path(os.environ.get('BIGKINDS_ENV_FILE', str(DEFAULT_ENV)))
+
+
 def list_publishers() -> list[dict]:
     """DB의 언론사 목록을 읽기 전용으로 조회하고 잠시 캐시한다."""
     global _publisher_cache
@@ -1039,7 +887,7 @@ def list_publishers() -> list[dict]:
         if now < _publisher_cache[0]:
             return _publisher_cache[1]
         try:
-            with psycopg.connect(**connection_options(Path(os.environ.get('BIGKINDS_ENV_FILE', str(DEFAULT_ENV)))),
+            with psycopg.connect(**connection_options(_db_env_file()),
                                  row_factory=dict_row, autocommit=True, connect_timeout=2,
                                  options='-c default_transaction_read_only=on -c statement_timeout=10000') as conn:
                 publishers = conn.execute("""SELECT publisher, count(*) AS article_count
@@ -1131,30 +979,31 @@ SPARSE_REQUIRED_MIN = 5
 SEARCH_MIN_BUDGET_S = 8.0
 
 
+def _keyword_count(sql: str, values: tuple) -> int:
+    with psycopg.connect(**connection_options(_db_env_file()),
+                          autocommit=True, connect_timeout=10,
+                          options="-c default_transaction_read_only=on -c statement_timeout=800") as conn:
+        return conn.execute(sql, values).fetchone()[0]
+
+
 @lru_cache(maxsize=512)
 def keyword_cooccurrence(words: tuple[str, ...], *, limit: int = SPARSE_REQUIRED_MIN) -> int:
     """기사 키워드에 모든 낱말이 함께 있는 기사 수를 limit까지 센다."""
-    with psycopg.connect(**connection_options(Path(os.environ.get("BIGKINDS_ENV_FILE", str(DEFAULT_ENV)))),
-                          autocommit=True, connect_timeout=10,
-                          options="-c default_transaction_read_only=on -c statement_timeout=800") as conn:
-        return conn.execute("""
+    return _keyword_count("""
             SELECT count(*) FROM (SELECT article_id FROM article_keywords WHERE keyword = ANY(%s)
                                   GROUP BY article_id HAVING count(DISTINCT keyword) = %s LIMIT %s) AS hits
-        """, (list(words), len(words), limit)).fetchone()[0]
+        """, (list(words), len(words), limit))
 
 
 @lru_cache(maxsize=512)
 def keyword_cooccurrence_in_range(words: tuple[str, ...], start: str | None, end: str | None, *, limit: int = 3) -> int:
     """기간 안 기사 중 기사 키워드에 모든 낱말이 함께 있는 기사 수를 limit까지 센다."""
-    with psycopg.connect(**connection_options(Path(os.environ.get("BIGKINDS_ENV_FILE", str(DEFAULT_ENV)))),
-                          autocommit=True, connect_timeout=10,
-                          options="-c default_transaction_read_only=on -c statement_timeout=800") as conn:
-        return conn.execute("""
+    return _keyword_count("""
             SELECT count(*) FROM (SELECT k.article_id FROM article_keywords k JOIN articles a ON a.id=k.article_id
                                   WHERE k.keyword = ANY(%s) AND a.published_date >= COALESCE(%s::date, '-infinity')
                                     AND a.published_date <= COALESCE(%s::date, 'infinity')
                                   GROUP BY k.article_id HAVING count(DISTINCT k.keyword) = %s LIMIT %s) AS hits
-        """, (list(words), start, end, len(words), limit)).fetchone()[0]
+        """, (list(words), start, end, len(words), limit))
 
 
 def sparse_required_demotions(required: list[str], anchors: set[str], *, floor: int = 3,
@@ -1192,7 +1041,7 @@ def keyword_frequencies(keywords: list[str], *, limit: int = 50001, timeout_ms: 
     """기존 keyword 인덱스에서 낱말별로 지정된 한도까지 빈도를 확인한다."""
     if not keywords:
         return {}
-    with psycopg.connect(**connection_options(Path(os.environ.get("BIGKINDS_ENV_FILE", str(DEFAULT_ENV)))),
+    with psycopg.connect(**connection_options(_db_env_file()),
                           autocommit=True, row_factory=dict_row, connect_timeout=10,
                           options="-c default_transaction_read_only=on") as conn:
         conn.read_only = True
@@ -1221,7 +1070,7 @@ def web_word_forms(word: str) -> set[str]:
 
 def known_news_words(words: list[str]) -> set[str]:
     # keyword 동등 조회와 title 정렬 인덱스에서 제한된 범위만 읽는다.
-    with psycopg.connect(**connection_options(Path(os.environ.get('BIGKINDS_ENV_FILE', str(DEFAULT_ENV)))),
+    with psycopg.connect(**connection_options(_db_env_file()),
                          row_factory=dict_row, autocommit=True, connect_timeout=2,
                          options='-c default_transaction_read_only=on -c statement_timeout=80') as conn:
         rows = conn.execute("""
@@ -1327,7 +1176,7 @@ def news_digest_category(topic: str) -> str | None:
     topic = QUESTION_REQUEST.sub(' ', OVERVIEW_EVENT_QUESTION.sub(' ', topic))
     topic, has_modifier = OVERVIEW_MODIFIER.subn(' ', topic)
     words = set(re.findall(r'IT[·_]과학|생활·문화|[가-힣]+|[A-Za-z0-9]+', topic))
-    generic = ASK_STOPWORDS | TOPIC_FILLER | SEASON_CONTEXT_WORDS | {'주요', '최신', '헤드라인', '보여줘', '정리해줘', '주요기사', '주요뉴스'}
+    generic = ASK_STOPWORDS | TOPIC_FILLER | SEASON_CONTEXT_WORDS | DIGEST_REQUEST_WORDS
     # '사회면'·'경제면'처럼 지면 이름으로 물으면 해당 분야로 본다.
     words = {word[:-1] if word.endswith('면') and MAJOR_CATEGORY_ALIASES.get(word[:-1], word[:-1]) in MAJOR_CATEGORIES
              else word for word in words}
@@ -1358,6 +1207,14 @@ def question_weekend_period(ask: str, today: date) -> tuple[str, str, str | None
     return start.isoformat(), (start + timedelta(days=1)).isoformat(), notice
 
 
+def _question_year(year_word: str | None, today: date) -> int:
+    if year_word and year_word[0].isdigit():
+        # '2025년 하반기'·'2025 하반기'·'25년 하반기'는 모두 2025년이다.
+        digits = re.match(r'\d+', year_word)[0]
+        return int(digits) + (2000 if len(digits) == 2 else 0)
+    return today.year + RELATIVE_YEAR_OFFSETS.get(year_word, 0)
+
+
 def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
     """자주 쓰는 상대 기간과 명시 월은 검색일 기준으로 확정해 모델 계산 오류를 막는다."""
     if match := CALENDAR_RANGE.search(ask):
@@ -1377,8 +1234,7 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
     start = end = None
     if match := YEAR_EDGE.search(ask):
         year_word, part = match.groups()
-        year = (int(year_word[:4]) if year_word[0].isdigit()
-                else today.year - {'재작년': 2, '작년': 1, '지난해': 1}.get(year_word, 0))
+        year = _question_year(year_word, today)
         if 1 <= year <= today.year:
             start, end = (date(year, 1, 1), date(year, 2, monthrange(year, 2)[1])) if part.endswith('초') \
                 else (date(year, 11, 1), date(year, 12, 31))
@@ -1386,20 +1242,13 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
             if start > end:
                 start = end = None
     elif match := SAME_PERIOD_YEAR.search(ask):
-        year_word = match[1]
-        if year_word[0].isdigit():
-            year = int(year_word[:4])
-        else:
-            year = today.year - {'재작년': 2, '작년': 1, '지난해': 1}.get(year_word, 0)
+        year = _question_year(match[1], today)
         if 1 <= year <= today.year:
             start = date(year, today.month, 1)
             end = min(today, start.replace(day=monthrange(year, today.month)[1]))
     elif match := CALENDAR_SUBPERIOD.search(ask):
         year_word, part = match.groups()
-        year = today.year + {'작년': -1, '지난해': -1, '재작년': -2, '내년': 1, '후년': 2}.get(year_word, 0)
-        if year_word and year_word[0].isdigit():  # '2025년 하반기'·'2025 하반기'·'25년 하반기'
-            digits = re.match(r'\d+', year_word)[0]
-            year = int(digits) + (2000 if len(digits) == 2 else 0)
+        year = _question_year(year_word, today)
         if not 1 <= year <= date.max.year:
             return None
         if part in ('상반기', '하반기'):
@@ -1459,8 +1308,8 @@ def explicit_question_period(ask: str, today: date) -> tuple[str, str] | None:
             return None
     elif match := CALENDAR_YEAR_SEASON.search(ask):
         # '2025년 여름', '작년 여름', '올 가을'은 그 해의 계절 세 달로 본다.
-        year = int(match[1]) if match[1] else today.year - {'작년': 1, '지난해': 1, '재작년': 2}.get(match[2], 0)
-        first_month = {'봄': 3, '여름': 6, '가을': 9, '겨울': 12}[match[3]]
+        year = _question_year(match[1] or match[2], today)
+        first_month = SEASON_START_MONTHS[match[3]]
         if first_month == 12 and today.month <= 2 and match[2] in ('올해', '올', '금년', '이번'):
             year -= 1  # 1~2월의 '이번 겨울'은 지난 12월에 시작한 겨울이다.
         end_year, end_month = year + (first_month == 12), (first_month + 1) % 12 + 1
@@ -1691,14 +1540,6 @@ def joined_name_dominates(word: str, parts: list[str]) -> bool:
     return counts.get(word, 0) >= 50 and counts.get(word, 0) > min(counts.get(part, 0) for part in parts)
 
 
-def frequent_keyword(word: str) -> bool:
-    """기사 키워드로 50번 이상 쓰인 낱말인지 본다(DB를 못 쓰면 아니라고 본다)."""
-    try:
-        return keyword_cooccurrence((word,), limit=50) >= 50
-    except Exception:
-        return False
-
-
 def glued_noun_part(word: str, source: str) -> bool:
     """'스포츠뉴스'처럼 띄어 쓰지 않은 명사 묶음 속 '스포츠'는 질문에 있는 낱말이다."""
     if not re.fullmatch(r'[가-힣A-Za-z0-9]{2,}', word):
@@ -1708,7 +1549,7 @@ def glued_noun_part(word: str, source: str) -> bool:
             continue
         tokens = question_tokens(glued)
         # '저출산'의 '저'처럼 명사 앞 접두사, 'AI반도체'의 영문도 명사 묶음의 일부다.
-        nouns = [token for token in tokens if token.tag in {'NNG', 'NNP', 'NNB', 'XPN', 'XSN', 'SN', 'SL'}]
+        nouns = [token for token in tokens if token.tag in NOUN_PART_TAGS]
         # '금값왜올라'·'손흥민골넣었어'처럼 뒤에 붙인 부사·용언·어미는 명사 경계만 확인한다.
         if not nouns or any(not token.tag.startswith(('NN', 'XPN', 'XSN', 'SN', 'SL', 'J', 'MA', 'V', 'E', 'XS'))
                             for token in tokens):
@@ -1860,25 +1701,22 @@ def split_question_compounds(source: str) -> str:
             return word
         parts = question_tokens(word)
         nouns = [token for token in parts if token.tag in {'NNG', 'NNP'}]
+        if not nouns or parts[:len(nouns)] != tuple(nouns):
+            return word
+        rest = parts[len(nouns):]
         # '기름값오름'처럼 명사 뒤에 서술어를 붙여 쓰면 명사와 서술어를 띄운다.
-        if (nouns and parts[:len(nouns)] == tuple(nouns) and len(parts) > len(nouns)
-                and parts[len(nouns)].tag in {'VV', 'VA'} and nouns[-1].end - nouns[0].start >= 2):
-            # '삼성바이오로직스'(…로직+스)처럼 기사 키워드로 쓰이는 이름은 서술어로 잘못 나뉘어도 그대로 둔다.
-            try:
-                if keyword_cooccurrence((word,), limit=50) >= 15:
-                    return word
-            except Exception:
-                pass
-            return f'{word[:nouns[-1].end]} {word[nouns[-1].end:]}'
-        if (len(nouns) < 2 or parts[:len(nouns)] != tuple(nouns)
-                or any(not token.tag.startswith('J') for token in parts[len(nouns):])):
+        predicate = bool(rest) and rest[0].tag in {'VV', 'VA'} and nouns[-1].end - nouns[0].start >= 2
+        if not predicate and (len(nouns) < 2 or any(not token.tag.startswith('J') for token in rest)):
             return word
         # 기사 키워드로 쓰인 복합어('중대재해처벌법', '긴급재난지원금' 19건)는 그 자체가 주제라 나누지 않는다.
+        # '삼성바이오로직스'(…로직+스)처럼 기사 키워드로 쓰이는 이름은 서술어로 잘못 나뉘어도 그대로 둔다.
         try:
             if keyword_cooccurrence((word,), limit=50) >= 15:
                 return word
         except Exception:
             pass
+        if predicate:
+            return f'{word[:nouns[-1].end]} {word[nouns[-1].end:]}'
         edges = [nouns[0].start, *(token.end for token in nouns)]
         # '한국시리즈우승'의 '한국시리즈'처럼 기사 키워드로 아주 흔한 부분 복합어는 한 덩어리로 둔다.
         # 기준을 높게 둬 '부동산대책'(21)·'매매가격'(317)처럼 나눠도 되는 말은 그대로 나눈다.
@@ -1931,14 +1769,6 @@ def keeps_final_i(surface: str, stem: str) -> bool:
     except (LoadError, psycopg.Error, OSError):
         return False
     return bool(counts.get(surface)) and counts[surface] >= counts.get(stem, 0)
-
-
-TEAM_RESULT_WORDS = {'우승', '준우승', '꼴찌', '최하위', '선두'}
-STOCK_THEME_WORDS = {'관련주', '수혜주', '테마주'}
-# 날짜로 부르는 사건 이름. '기준금리 2.5'처럼 숫자로 쓰인 경우와 구별하려고 목록으로 둔다.
-# '6.27'·'9.7'·'10.15'는 2025년 부동산 대책 이름으로 기사 키워드에 쓰인다.
-DATE_EVENT_NAMES = {'3.1', '4.3', '4.19', '5.16', '5.18', '6.10', '6.15', '6.25', '6.27', '9.7', '10.15', '10.26',
-                    '12.12', '12.3'}
 
 
 def team_term_stem(word: str) -> str:
@@ -2014,8 +1844,7 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
         surname = (len(parts) >= 2 and parts[0].tag == 'MM' and len(parts[0].form) == 1 and parts[1].tag == 'NNP'
                    and parts[1].start == parts[0].start + 1)
         if (parts and parts[0].start == match.start()
-                and (genitive_noun or all(part.tag in {'NNP', 'NNG', 'NNB', 'SL', 'SN', 'XPN', 'XSN'}
-                                          for part in parts[surname:]))):
+                and (genitive_noun or all(part.tag in NOUN_PART_TAGS for part in parts[surname:]))):
             end = parts[-1].start + parts[-1].len
             word = source[match.start():end]
             if len(word) < 2 or (end != match.end() and not copula_ending
@@ -2037,6 +1866,7 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
 
 @lru_cache(maxsize=512)
 def frequent_keyword(word: str) -> bool:
+    """기사 키워드로 20번 이상 쓰였는지 확인한다. 조회에 실패하면 드문 낱말로 본다."""
     try:
         return keyword_cooccurrence((word,), limit=20) >= 20
     except Exception:
@@ -2298,7 +2128,7 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
             member_groups.extend(groups)
     non_people = (PERSON_CONTEXT_WORDS | PERSON_TITLE_WORDS | QUERY_DOMAIN_WORDS | QUERY_TIME_WORDS | QUERY_STATUS_WORDS
                   | SEASON_CONTEXT_WORDS | PERSON_DESCRIPTORS
-                  | {'ai', '육군', '해군', '공군', '해병대', '경찰청'})
+                  | NON_PERSON_WORDS)
     people = [name for name in grounded_terms('person_names', named_members) or []
               if re.fullmatch(r'[가-힣]{1,5}(?: [가-힣]{1,4})?|[A-Za-z][A-Za-z0-9]{0,29}', name)
               and not is_non_person_entity(name) and web_word_forms(name).isdisjoint(non_people)
@@ -3213,7 +3043,7 @@ def keyword_timeline_candidates(params: dict) -> list[dict]:
                             a.published_date DESC, a.id DESC) FILTER (WHERE a.title ~* %s))[1] AS subject_id'''
                    if subject else '')
     try:
-        with psycopg.connect(**connection_options(Path(os.environ.get('BIGKINDS_ENV_FILE', str(DEFAULT_ENV)))),
+        with psycopg.connect(**connection_options(_db_env_file()),
                               autocommit=True, row_factory=dict_row, connect_timeout=10,
                               options='-c default_transaction_read_only=on') as conn:
             conn.read_only = True
@@ -3300,7 +3130,7 @@ def timeline_representative_vectors(events: list[dict]) -> dict:
     ids = sorted({e['representative']['id'] for e in events})
     if not ids:
         return {}
-    with psycopg.connect(**connection_options(Path(os.environ.get('BIGKINDS_ENV_FILE', str(DEFAULT_ENV)))),
+    with psycopg.connect(**connection_options(_db_env_file()),
                           autocommit=True, row_factory=dict_row, connect_timeout=10,
                           options='-c default_transaction_read_only=on') as conn:
         conn.read_only = True
@@ -3330,7 +3160,7 @@ def filter_timeline_by_query(events: list[dict], vectors: dict, query_vector,
 
 @contextmanager
 def timeline_read_snapshot(params: dict):
-    with psycopg.connect(**connection_options(Path(os.environ.get('BIGKINDS_ENV_FILE', str(DEFAULT_ENV)))),
+    with psycopg.connect(**connection_options(_db_env_file()),
                           autocommit=True, row_factory=dict_row, connect_timeout=10,
                           options='-c default_transaction_read_only=on -c statement_timeout=10000') as conn:
         conn.read_only = True
@@ -3340,6 +3170,13 @@ def timeline_read_snapshot(params: dict):
             conn.execute("SET LOCAL statement_timeout='10s'; SET LOCAL jit=off; SET LOCAL work_mem='32MB'")
             duplicate_key, _ = stable_article_data_snapshot(conn, prior)
             yield conn, with_article_duplicates(conn, params, reuse_snapshot=True, snapshot_key=duplicate_key)
+
+
+TIMELINE_MEMBERS_SQL = """SELECT true AS grouped, wanted.group_id, g.article_id
+FROM unnest(%s::bigint[]) wanted(group_id)
+JOIN article_groups g ON g.group_id=wanted.group_id
+UNION ALL
+SELECT false, id, id FROM unnest(%s::bigint[]) wanted(id)"""
 
 
 def timeline_centers(events: list[dict], params: dict | None = None) -> dict:
@@ -3353,11 +3190,7 @@ def timeline_centers(events: list[dict], params: dict | None = None) -> dict:
         rows = conn.execute(f"""
                 SELECT members.grouped, members.group_id, avg(e.embedding)::text AS center
                 FROM (
-                    SELECT true AS grouped, wanted.group_id, g.article_id
-                    FROM unnest(%s::bigint[]) wanted(group_id)
-                    JOIN article_groups g ON g.group_id=wanted.group_id
-                    UNION ALL
-                    SELECT false, id, id FROM unnest(%s::bigint[]) wanted(id)
+                    {TIMELINE_MEMBERS_SQL}
                 ) members
                 JOIN article_embeddings e ON e.article_id=members.article_id
                 JOIN articles a ON a.id=members.article_id
@@ -3378,11 +3211,7 @@ def timeline_keywords(events: list[dict], required_keywords: list[str], params: 
         conditions, filter_values = timeline_article_filter(scoped)
         rows = conn.execute(f'''
                 WITH members AS (
-                    SELECT true AS grouped, wanted.group_id, g.article_id
-                    FROM unnest(%s::bigint[]) wanted(group_id)
-                    JOIN article_groups g ON g.group_id=wanted.group_id
-                    UNION ALL
-                    SELECT false, id, id FROM unnest(%s::bigint[]) wanted(id)
+                    {TIMELINE_MEMBERS_SQL}
                 ), sums AS (
                     SELECT m.grouped, m.group_id, k.keyword COLLATE "C" AS keyword,
                            sum(k.mention_count) AS mentions
@@ -3958,6 +3787,19 @@ def rule_month_flow(month: dict, subject: str = '', *, price: bool = False) -> s
                       for event in select_month_flow_events(candidates, subject))
 
 
+def _has_unsupported_quote(text: str, evidence: list[str]) -> bool:
+    """인용은 근거 한 건에 그대로 있어야 하며, 짝이 맞지 않는 따옴표도 허용하지 않는다."""
+    patterns = (r'"([^"\n]*)"', r"'([^'\n]*)'", r'“([^”\n]*)”', r'‘([^’\n]*)’',
+                r'「([^」\n]*)」', r'『([^』\n]*)』')
+    remaining = text
+    for pattern in patterns:
+        for quote in re.findall(pattern, text):
+            if not quote or not any(quote in source for source in evidence):
+                return True
+        remaining = re.sub(pattern, '', remaining)
+    return any(mark in remaining for mark in '"\'“”‘’「」『』')
+
+
 def validate_month_text(text, month: dict, subject: str = '') -> list[str]:
     """월 흐름의 한 단계에 대해 제목의 수치·방향과 제공된 인용 근거를 검사한다."""
     if not isinstance(text, str) or not 2 <= len(text.strip()) <= 32 or '\n' in text or '\r' in text or '→' in text:
@@ -3980,15 +3822,7 @@ def validate_month_text(text, month: dict, subject: str = '') -> list[str]:
     directions = set(month_directions(text))
     if directions - {cue for title in titles for cue in month_directions(title)}:
         reasons.append('근거 제목에 없는 방향')
-    patterns = (r'"([^"\n]*)"', r"'([^'\n]*)'", r'“([^”\n]*)”', r'‘([^’\n]*)’',
-                r'「([^」\n]*)」', r'『([^』\n]*)』')
-    remaining, invalid_quote = text, False
-    for pattern in patterns:
-        for quote in re.findall(pattern, text):
-            if not quote or not any(quote in source for source in evidence):
-                invalid_quote = True
-        remaining = re.sub(pattern, '', remaining)
-    if invalid_quote or any(mark in remaining for mark in '"\'“”‘’「」『』'):
+    if _has_unsupported_quote(text, evidence):
         reasons.append('그 달 근거에 없는 인용구')
     if any(int(m) != int(month['month'][5:]) for m in re.findall(r'(?<!\d)(\d+)\s*월', text)):
         reasons.append('다른 달 언급')
@@ -4115,14 +3949,7 @@ def validate_timeline_summary(summary, inputs: list[dict], required_keywords: li
     invalid_numbers = sorted(summary_number_tokens(summary) - allowed_numbers)
     if invalid_numbers:
         reasons.append('입력 근거에 없는 숫자·단위: ' + ', '.join(invalid_numbers))
-    quote_patterns = (r'"([^"\n]*)"', r"'([^'\n]*)'", r'“([^”\n]*)”', r'‘([^’\n]*)’',
-                      r'「([^」\n]*)」', r'『([^』\n]*)』')
-    quoted = any(not quote or not any(quote in source for source in evidence)
-                 for pattern in quote_patterns for quote in re.findall(pattern, summary))
-    remaining = summary
-    for pattern in quote_patterns:
-        remaining = re.sub(pattern, '', remaining)
-    if quoted or any(mark in remaining for mark in '\"\'“”‘’「」『』'):
+    if _has_unsupported_quote(summary, evidence):
         reasons.append('입력 근거에 없는 인용구')
     if required_keywords and not any(keyword in summary for keyword in required_keywords):
         reasons.append('필수 키워드 최소 1개 누락')
@@ -4266,10 +4093,8 @@ def monthly_timeline_title_rules(params: dict) -> tuple[list[str], str]:
         exclusions.append(signals[2])
     if '주가' in terms:
         directions = {'하락', '급락', '상승', '급등'}
-        falling = [cue for cue, direction in MONTH_DIRECTION.items() if direction in
-                   {'급락', '하락', '약세', '하한가', '신저가', '최저가'}]
-        rising = [cue for cue, direction in MONTH_DIRECTION.items() if direction in
-                  {'급등', '상승', '반등', '회복', '신고가', '최고가', '강세', '상한가'}]
+        falling = [cue for cue, direction in MONTH_DIRECTION.items() if direction in FALLING_DIRECTIONS]
+        rising = [cue for cue, direction in MONTH_DIRECTION.items() if direction in RISING_DIRECTIONS]
         terms['주가'] = r'(?<![가-힣])주가(?!\s*조작)|주식(?!\s*회사)|신고가|신저가|상한가|하한가'
         names = [terms[word] for word in params['keywords'] if word != '주가' and word not in directions]
         if len(names) == 1:
@@ -4876,7 +4701,7 @@ def cache_search_result(key, result, stats_plan):
 
 def warm_duplicate_snapshot() -> None:
     """Warm the shared duplicate cache using a read-only snapshot."""
-    env_file = Path(os.environ.get("BIGKINDS_ENV_FILE", str(DEFAULT_ENV)))
+    env_file = _db_env_file()
     with psycopg.connect(
         **connection_options(env_file), autocommit=True, row_factory=dict_row,
         connect_timeout=10, application_name="dice_duplicate_warmup",
@@ -5193,11 +5018,11 @@ def topic_title_focus(topic: str) -> tuple[str, str, str, str] | None:
     """제목에서 핵심 대상과 쟁점을 함께 확인하는 짧은 복합 주제."""
     words = set(QUERY_WORD.findall(topic))
     if '관세' in words and words & {'트럼프', '한미'}:
-        subject = r'트럼프|한미|미국|美|백악관'
+        subject = '트럼프|한미|' + CORE_CUES['미국']
         focus = r'협상|협의|합의|타결|담판|논의' if '협상' in words else r'트럼프\s*(?:의\s*)?관세'
         return subject, r'관세|통상', r'(?!)', focus
     if '전당대회' in words and words & {'국민의힘', '국힘'}:
-        return r'국민의힘|국힘', r'전당\s*대회|당대표|당권\s*경쟁|대표\s*선출', r'(?!)', r'전당\s*대회'
+        return CORE_CUES['국민의힘'], CORE_CUES['전당대회'], r'(?!)', r'전당\s*대회'
     if '규제' in words and ({'인공지능', 'ai'} & {word.casefold() for word in words}):
         subject = title_entity_pattern(('인공지능', '인공 지능', 'AI'))
         return subject, r'규제|감독\s*기관', r'(?!)', r'규제'
@@ -5400,11 +5225,6 @@ def timeline_context_label(params: dict) -> str:
                            or national_team_sports(params.get('q', ''), params.get('keywords', ()))) else ''
 
 
-COUNTRY_INITIALS = {'미', '중', '일', '러'}
-CORE_FILLER = TIMELINE_ASPECT_FILLER | WEB_FILLER | {
-    '위한', '위해', '열리는', '최적', '최적의', '추천', '사유', '분석', '원인', '이슈',
-    '내린다던데', '받았어', '근황',
-}
 CORE_CUES = {
     '미국': r'미국|美|백악관',
     '이적': r'(?<!반)이적|영입|새\s*팀',
@@ -5417,13 +5237,11 @@ CORE_CUES = {
     '순위': CONTEXT_PATTERNS['순위'] + r'|포스트\s*시즌',
     '불화설': r'불화|갈등|충돌|하극상',
     '국가대표': title_entity_pattern(NATIONAL_TEAM_ALIASES) + r'|손흥민|이강인',
-    '노벨문학상': r'노벨\s*(?:문학상|상)',
-    '노벨상': r'노벨\s*(?:문학상|상)',
+    **dict.fromkeys(('노벨문학상', '노벨상'), r'노벨\s*(?:문학상|상)'),
     '신제품': r'신제품|공개|출시|언팩',
     '금리': r'금리|금통위',
     '인공지능': r'인공\s*지능|(?<![A-Za-z0-9])AI(?![A-Za-z0-9])',
-    '국민의힘': r'국민의힘|국힘',
-    '국힘': r'국민의힘|국힘',
+    **dict.fromkeys(('국민의힘', '국힘'), r'국민의힘|국힘'),
     '전당대회': r'전당\s*대회|당대표|당권\s*경쟁|대표\s*선출',
     '일정': r'일정|조별\s*리그|킥오프|생중계|\d+\s*시|치른다',
     '한국': r'한국|대한민국|대표팀|홍명보',
@@ -5436,108 +5254,6 @@ CORE_CUES = {
     '배드민턴': r'배드민턴|셔틀콕',
     '유가': r'(?<![이자여소비공])유\s*가(?!\s*사\s*지\s*론|족|\s*증권)',
 }
-CORE_KEYWORD_ALIASES = {
-    'K-pop': ('K팝', 'K-팝', '케이팝'),
-    '사이버렉카': ('사이버 렉카',),
-    '주4일제': ('주 4일제',),
-    '전세사기': ('전세 사기',), '개인정보': ('개인 정보',), '디어워즈': ('디 어워즈',),
-    '크리스마스': ('성탄절', '성탄'), '노벨상': ('노벨문학상', '노벨 문학상'),
-    '실적': ('매출', '영업이익', '영업익', '순이익'), '지지율': ('국정지지율', '국정평가'),
-    '국민의힘': ('국힘',), '국힘': ('국민의힘',), '전당대회': ('전당 대회', '당권 경쟁'),
-    '꽃값': ('꽃 값', '꽃가격', '꽃 가격'),
-    '사과값': ('사과 값', '사과가격', '사과 가격'),
-    '2차전지': ('이차전지',), '이차전지': ('2차전지',),
-    '기름값': ('기름 값',), '전기차': ('전기 차',), '주52시간': ('주 52시간', '주52시간제', '주 52시간제'),
-    '대만해협': ('대만 해협',),
-    '직접고용': ('직접 고용',), '강제징용': ('강제동원', '징용'), '강제동원': ('강제징용', '징용'),
-    '성노예': ('위안부',), '위안부': ('성노예',), '처리수': ('오염수', '방류수'), '오염수': ('처리수', '방류수'),
-    '파리협정': ('파리기후협약', '파리기후협정'), '탄소국경조정제도': ('CBAM', '탄소국경세', '탄소국경조정'),
-    '저가항공': ('저가 항공', 'LCC', '저비용항공사', '저비용 항공사', '저비용항공'),
-    '카카오': ENTITY_ALIASES['카카오톡'], '카카오톡': ('카카오',),
-    '배달앱': ('배달 앱', '배달'), '사건사고': ('사건', '사고'), '의대': ('의과대학', '의과 대학'),
-    '공연': ('해외공연', '해외 공연', '국내공연', '국내 공연'),
-    # 기사 키워드는 '챗GPT'(2383건)가 'ChatGPT'(177건)보다 훨씬 많다.
-    'ChatGPT': ('챗GPT', '챗지피티'), '챗GPT': ('ChatGPT', '챗지피티'),
-    '감': ('단감', '곶감', '홍시'),  # 기사 키워드에 과일 '감' 단독 표기는 없다.
-    '파': ('대파', '쪽파'), '게': ('꽃게', '대게', '홍게'),
-    '배추값': ('배춧값', '배추'), '배춧값': ('배추값', '배추'),  # 사이시옷 표기 차이.
-    'NATO': ('나토', '북대서양조약기구'), '나토': ('NATO', '북대서양조약기구'),
-    'ASEAN': ('아세안',), '아세안': ('ASEAN',),
-    '학교폭력': ('학폭',), '학폭': ('학교폭력',), '생기부': ('학생부',), '학생부': ('생기부',),
-    # 기관 정식 명칭과 기사에서 더 많이 쓰는 약칭.
-    '전국민주노동조합총연맹': ('민주노총', '민노총'), '민주노총': ('민노총', '전국민주노동조합총연맹'),
-    '민노총': ('민주노총', '전국민주노동조합총연맹'),
-    '국민건강보험공단': ('건보공단', '건강보험공단'), '건보공단': ('국민건강보험공단', '건강보험공단'),
-    '한국토지주택공사': ('LH',), 'LH': ('한국토지주택공사',),
-    '인천국제공항': ('인천공항',), '인천공항': ('인천국제공항', '인천 공항'),
-    '국가정보원': ('국정원', '국가 정보원'), '국정원': ('국가정보원',),
-    '금융위원회': ('금융위', '금융 위원회'), '금융위': ('금융위원회',),
-    '개인정보보호위원회': ('개인정보위', '개인정보 보호위원회'), '개인정보위': ('개인정보보호위원회',),
-    '대검찰청': ('대검', '대검 찰청'), '대검': ('대검찰청',),
-    '경기도청': ('경기 도청',), '경찰청장': ('경찰 청장',),
-    '보건복지부': ('복지부', '보건 복지부'), '복지부': ('보건복지부',),
-    '고용노동부': ('노동부', '고용 노동부'), '노동부': ('고용노동부',),
-    '여성가족부': ('여가부', '여성 가족부'), '여가부': ('여성가족부',),
-    '기획재정부': ('기재부', '기획 재정부'), '기재부': ('기획재정부',),
-    '한국거래소': ('한국 거래소',), '한국투자공사': ('한국 투자공사',), '국민연금공단': ('국민 연금공단',),
-    '한국전력공사': ('한국전력', '한전'), '한국전력': ('한국전력공사', '한전'), '한전': ('한국전력', '한국전력공사'),
-    '한국가스공사': ('가스공사',), '가스공사': ('한국가스공사',),
-    '한국도로공사': ('도로공사',), '도로공사': ('한국도로공사',),
-    '한국산업은행': ('산업은행', '산은'), '산업은행': ('한국산업은행', '산은'),
-    # 전경련은 2023년 한국경제인협회(한경협)로 이름을 바꿨다.
-    '전국경제인연합회': ('전경련', '한국경제인협회', '한경협'), '전경련': ('전국경제인연합회', '한국경제인협회', '한경협'),
-    '한국경제인협회': ('한경협', '전경련'), '한경협': ('한국경제인협회', '전경련'),
-    '대한간호협회': ('간협', '간호협회'),
-    # 법률 정식 약칭과 별칭.
-    '김영란법': ('청탁금지법',), '청탁금지법': ('김영란법',), '부정청탁금지법': ('청탁금지법', '김영란법'),
-    '노동조합법': ('노조법',), '노조법': ('노동조합법',),
-    # 국제기구 한글 정식 명칭과 기사에서 더 많이 쓰는 영문 약칭.
-    '세계보건기구': ('WHO',), '국제축구연맹': ('FIFA', '피파'), '아시아태평양경제협력체': ('APEC', '에이펙'),
-    '석유수출국기구': ('OPEC', '오펙'), '주요20개국': ('G20',), '주요7개국': ('G7',),
-    '유럽중앙은행': ('ECB',), '세계식량계획': ('WFP',),
-    # 연예 기획사 정식 명칭과 기사에서 더 많이 쓰는 약칭.
-    'SM엔터테인먼트': ('SM', 'SM엔터', '에스엠'), 'JYP엔터테인먼트': ('JYP', 'JYP엔터'),
-    'YG엔터테인먼트': ('YG', 'YG엔터', '와이지엔터테인먼트'), '네이버웹툰': ('웹툰엔터테인먼트',),
-    'SK이노베이션': ('SK 이노베이션',),
-    '층간소음': ('층간 소음',),
-    'UAM': ('도심항공교통', '도심항공'), '도심항공교통': ('UAM', '도심항공'), '도심항공': ('UAM', '도심항공교통'),
-    'SMR': ('소형모듈원전', '소형모듈원자로', '소형원전'), '소형원전': ('SMR', '소형모듈원전', '소형모듈원자로', '소형 원전'),
-    '소형모듈원전': ('SMR', '소형모듈원자로', '소형원전'), '소형모듈원자로': ('SMR', '소형모듈원전', '소형원전'),
-    'KB금융': ('KB금융지주', 'KB 금융'), '신한금융': ('신한금융지주', '신한 금융'),
-    '신한금융지주': ('신한금융', '신한 금융지주'),
-    '한국프로야구': ('프로야구', 'KBO'), '전북현대모터스': ('전북현대',),
-    '두쫀쿠': ('두바이쫀득쿠키', '쫀득쿠키'),
-    '품귀': ('품절',), '품절': ('품귀',), '특례법': ('특례',),
-    '임대차3법': ('임대차법', '계약갱신청구권', '전월세상한제'), '귤': ('감귤',), '쌀': ('쌀값', '햅쌀', '쌀시장', '쌀 시장'),
-    # '치지직'은 의성어 부사로 분석돼 버려지지만 네이버 방송 서비스명이다.
-    '치지직': ('CHZZK',),
-    # '여기어때'(여기+어떻+어)는 문장 조각으로 분석되지만 숙박 앱 이름이다.
-    '여기어때': ('여기어때컴퍼니',),
-    # 감염병 이름은 기사 키워드에 '쯔쯔가무시증'(31)·'원숭이두창'처럼 쓰인다.
-    '쯔쯔가무시': ('쯔쯔가무시증',),
-    '엠폭스': ('원숭이두창',),
-    '출력제한': ('출력제어',), '출력제어': ('출력제한',),
-    'E-9': ('E9', '고용허가제'), '레켐비': ('레카네맙',), '레카네맙': ('레켐비',), '원격의료': ('비대면진료',), '본인부담금': ('본인부담', '본인부담률'),
-    '한강버스': ('한강 버스',), '김포공항': ('김포 공항',), '그린벨트': ('그린 벨트',),
-    '부산역': ('부산 역',), '고척돔': ('고척 돔', '고척스카이돔'), '올림픽대로': ('올림픽 대로',),
-    '서해대교': ('서해 대교',), '영종대교': ('영종 대교',),
-    '용산공원': ('용산 공원',), '한남대교': ('한남 대교',), '빌라왕': ('빌라 왕',), '남산터널': ('남산 터널',), '빛초롱': ('서울빛초롱축제', '빛초롱축제'),
-    'X선': ('엑스레이', '엑스선'), '엑스레이': ('X선', '엑스선'),
-    '개인연금': ('연금저축',), '예금자보호': ('예금보호',), '예금보호': ('예금자보호',),
-    'PFAS': ('과불화화합물',), '과불화화합물': ('PFAS',), '원숭이두창': ('엠폭스',), '엠폭스': ('원숭이두창',),
-}
-COMPANY_ALIASES = {
-    '한국전력': '한전', '현대자동차': '현대차', '삼성전자': '삼전', 'SK텔레콤': 'SKT',
-    '한국토지주택공사': 'LH', '국민건강보험공단': '건보공단', '더불어민주당': '민주당',
-    '국민의힘': '국힘', '배달의민족': '배민', '엔씨소프트': '엔씨',
-}
-COMPANY_ALIASES.update({short: name for name, short in COMPANY_ALIASES.items()})
-COMPANY_ALIAS_KEYS = {word.casefold(): word for word in COMPANY_ALIASES}
-QUERY_COMPOUND_ALIASES = {
-    word: tuple(alias for alias in aliases if alias != word and ''.join(alias.split()) == word)
-    for word, aliases in (ENTITY_ALIASES | CORE_KEYWORD_ALIASES).items()
-}
-QUERY_COMPOUND_ALIASES = {word: aliases for word, aliases in QUERY_COMPOUND_ALIASES.items() if aliases}
 LATIN_COMPOUND_ALIAS_KEYS = {word.casefold(): word for word in CORE_KEYWORD_ALIASES
                             if re.fullmatch(LATIN_COMPOUND, word)}
 
@@ -7585,7 +7301,7 @@ def search_snapshot_results(conn, params, vector, *, timeline, sort, cover_month
 
 
 def search_db_connection():
-    env_file = Path(os.environ.get("BIGKINDS_ENV_FILE", str(DEFAULT_ENV)))
+    env_file = _db_env_file()
     return psycopg.connect(
         **connection_options(env_file), autocommit=True, row_factory=dict_row,
         connect_timeout=10, application_name="dice_readonly_mock_search",
