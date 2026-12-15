@@ -6,7 +6,7 @@ from calendar import monthrange
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from collections import OrderedDict
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
 from functools import lru_cache
@@ -19,7 +19,7 @@ import re
 import string
 import sys
 import unicodedata
-from threading import Event, Lock, Thread
+from threading import BoundedSemaphore, Event, Lock, Thread
 from time import perf_counter, monotonic
 from urllib.request import Request, urlopen
 
@@ -568,7 +568,6 @@ def replace_hangul_acronyms(text: str) -> str:
     return re.sub(r'(?<![A-Za-z0-9])[가-힣]{2,}', replace, text)
 
 
-@lru_cache(maxsize=512)
 def glued_keyword(parts: tuple[str, ...]) -> bool:
     """'GS 리테일'·'합계 출산율'·'기후 동행 카드'처럼 띄어 쓴 말이 기사 키워드로는 붙은 한 낱말인지 본다."""
     try:
@@ -591,7 +590,8 @@ def glue_spaced_keywords(text: str) -> str:
     if not candidates:
         return text
     try:  # 붙인 낱말이 키워드에 없는 대부분의 질문은 한 번의 조회로 끝낸다.
-        present = keyword_frequencies([''.join(parts) for parts in candidates], limit=20, timeout_ms=2000)
+        # 붙임 여부와 띄어 쓴 조합의 빈도 비교에 필요한 상한까지 한꺼번에 센다.
+        present = keyword_frequencies([''.join(parts) for parts in candidates], limit=5000, timeout_ms=2000)
     except Exception:
         return text
     glued, index = [], 0
@@ -979,6 +979,41 @@ SPARSE_REQUIRED_MIN = 5
 SEARCH_MIN_BUDGET_S = 8.0
 
 
+# 수집 직후에도 낡은 빈도가 오래 남지 않게 한다. DB를 기다리는 동안에는 잠금을 잡지 않는다.
+_RULE_TTL = 300
+_RULE_CAPACITY = 8192
+_rule_counts = OrderedDict()
+_rule_lock = Lock()
+
+
+def _cached_counts(kind, words, limit, read):
+    """같은 낱말의 확정 빈도(0 포함)는 더 큰 상한에도 쓸 수 있다. 상한에 걸린 수는 하한일 뿐이다."""
+    scope = (_db_env_file(), kind)
+    keys = {word: (scope, word) for word in words}
+    counts, missing = {}, []
+    now = monotonic()
+    with _rule_lock:
+        for word, key in keys.items():
+            entry = _rule_counts.get(key)
+            if entry and now < entry[0] and (entry[1] < entry[2] or limit <= entry[2]):
+                counts[word] = min(entry[1], limit)
+                _rule_counts.move_to_end(key)
+            else:
+                missing.append(word)
+    if missing:
+        # 조회에 성공한 경우에만 0건도 저장한다. 시간 초과는 기존 호출자가 처리한다.
+        found = read(missing)
+        with _rule_lock:
+            for word in missing:
+                counts[word] = found.get(word, 0)
+                key = keys[word]
+                _rule_counts[key] = (now + _RULE_TTL, counts[word], limit)
+                _rule_counts.move_to_end(key)
+            while len(_rule_counts) > _RULE_CAPACITY:
+                _rule_counts.popitem(last=False)
+    return {word: counts[word] for word in keys if counts[word]}
+
+
 def _keyword_count(sql: str, values: tuple) -> int:
     with psycopg.connect(**connection_options(_db_env_file()),
                           autocommit=True, connect_timeout=10,
@@ -986,24 +1021,32 @@ def _keyword_count(sql: str, values: tuple) -> int:
         return conn.execute(sql, values).fetchone()[0]
 
 
-@lru_cache(maxsize=512)
 def keyword_cooccurrence(words: tuple[str, ...], *, limit: int = SPARSE_REQUIRED_MIN) -> int:
     """기사 키워드에 모든 낱말이 함께 있는 기사 수를 limit까지 센다."""
-    return _keyword_count("""
-            SELECT count(*) FROM (SELECT article_id FROM article_keywords WHERE keyword = ANY(%s)
-                                  GROUP BY article_id HAVING count(DISTINCT keyword) = %s LIMIT %s) AS hits
-        """, (list(words), len(words), limit))
+    if len(words) == 1:
+        # (article_id, keyword)가 기본 키라 단어 하나는 기사 수와 키워드 행 수가 같다.
+        return _frequency_counts(words, limit, 800).get(words[0], 0)
+    return keyword_cooccurrence_in_range(words, None, None, limit=limit)
 
 
-@lru_cache(maxsize=512)
 def keyword_cooccurrence_in_range(words: tuple[str, ...], start: str | None, end: str | None, *, limit: int = 3) -> int:
     """기간 안 기사 중 기사 키워드에 모든 낱말이 함께 있는 기사 수를 limit까지 센다."""
-    return _keyword_count("""
+    key = tuple(sorted(words))
+
+    def read(_):
+        if not (start or end):
+            return {key: _keyword_count("""
+                SELECT count(*) FROM (SELECT article_id FROM article_keywords WHERE keyword = ANY(%s)
+                                      GROUP BY article_id HAVING count(DISTINCT keyword) = %s LIMIT %s) AS hits
+            """, (list(words), len(words), limit))}
+        return {key: _keyword_count("""
             SELECT count(*) FROM (SELECT k.article_id FROM article_keywords k JOIN articles a ON a.id=k.article_id
                                   WHERE k.keyword = ANY(%s) AND a.published_date >= COALESCE(%s::date, '-infinity')
                                     AND a.published_date <= COALESCE(%s::date, 'infinity')
                                   GROUP BY k.article_id HAVING count(DISTINCT k.keyword) = %s LIMIT %s) AS hits
-        """, (list(words), start, end, len(words), limit))
+        """, (list(words), start, end, len(words), limit))}
+
+    return _cached_counts(('overlap', start, end), [key], limit, read).get(key, 0)
 
 
 def sparse_required_demotions(required: list[str], anchors: set[str], *, floor: int = 3,
@@ -1039,23 +1082,24 @@ def sparse_required_demotions(required: list[str], anchors: set[str], *, floor: 
 
 def keyword_frequencies(keywords: list[str], *, limit: int = 50001, timeout_ms: int = 10000) -> dict[str, int]:
     """기존 keyword 인덱스에서 낱말별로 지정된 한도까지 빈도를 확인한다."""
-    if not keywords:
-        return {}
-    with psycopg.connect(**connection_options(_db_env_file()),
-                          autocommit=True, row_factory=dict_row, connect_timeout=10,
-                          options="-c default_transaction_read_only=on") as conn:
-        conn.read_only = True
-        with conn.transaction():
-            conn.execute("SET TRANSACTION READ ONLY")
-            conn.execute("SELECT set_config('statement_timeout', %s, true)", (str(timeout_ms),))
-            assert conn.execute("SHOW transaction_read_only").fetchone()["transaction_read_only"] == "on"
-            rows = conn.execute('''
-                SELECT word, n FROM unnest(%s::text[]) AS words(word)
-                CROSS JOIN LATERAL (SELECT count(*) AS n FROM (
-                    SELECT 1 FROM article_keywords WHERE keyword=word LIMIT %s
-                ) AS bounded) AS counts WHERE n > 0
-            ''', (keywords, limit)).fetchall()
-            return {row['word']: row['n'] for row in rows}
+    return _frequency_counts(keywords, limit, timeout_ms)
+
+
+def _frequency_counts(keywords, limit, timeout_ms):
+    return _cached_counts('frequency', keywords, limit, lambda missing: _read_frequencies(missing, limit, timeout_ms))
+
+
+def _read_frequencies(keywords, limit, timeout_ms):
+    # 읽기 전용과 제한 시간을 연결 시 지정해 짧은 조회마다 트랜잭션 설정을 왕복하지 않는다.
+    with psycopg.connect(**connection_options(_db_env_file()), autocommit=True, row_factory=dict_row,
+                          connect_timeout=10, options=f'-c default_transaction_read_only=on -c statement_timeout={int(timeout_ms)}') as conn:
+        rows = conn.execute('''
+            SELECT word, n FROM unnest(%s::text[]) AS words(word)
+            CROSS JOIN LATERAL (SELECT count(*) AS n FROM (
+                SELECT 1 FROM article_keywords WHERE keyword=word LIMIT %s
+            ) AS bounded) AS counts WHERE n > 0
+        ''', (keywords, limit)).fetchall()
+        return {row['word']: row['n'] for row in rows}
 
 
 def web_word_forms(word: str) -> set[str]:
@@ -1069,6 +1113,10 @@ def web_word_forms(word: str) -> set[str]:
 
 
 def known_news_words(words: list[str]) -> set[str]:
+    return set(_cached_counts('known', words, 1, _read_known_words))
+
+
+def _read_known_words(words):
     # keyword 동등 조회와 title 정렬 인덱스에서 제한된 범위만 읽는다.
     with psycopg.connect(**connection_options(_db_env_file()),
                          row_factory=dict_row, autocommit=True, connect_timeout=2,
@@ -1084,7 +1132,7 @@ def known_news_words(words: list[str]) -> set[str]:
             ) AS matches) = %s
         """, (words, WEB_KNOWN_MIN_ARTICLES, WEB_KNOWN_MIN_ARTICLES,
               WEB_TITLE_SAMPLE, WEB_KNOWN_MIN_ARTICLES, WEB_KNOWN_MIN_ARTICLES)).fetchall()
-    return {row['word'] for row in rows}
+    return {row['word']: 1 for row in rows}
 
 
 def unfamiliar_news_words(question: str) -> list[str]:
@@ -1103,6 +1151,26 @@ def unfamiliar_news_words(question: str) -> list[str]:
         return []
     known = known_news_words(sorted(form for form in set.union(*candidates.values()) if len(form) >= 2))
     return [word for word, forms in candidates.items() if known.isdisjoint(forms)]
+
+
+def _source_frequency_terms(source):
+    return list(dict.fromkeys(
+        canonical_keyword(normalize_query_term(word))
+        for word in TOPIC_WORD.findall(source)
+        if len(word) >= 2 and not word.isdecimal() and word.casefold() not in CORE_FILLER
+    ))
+
+
+def _prefetch_question(source):
+    # 모델이 고를 단어는 아직 모른다. 원문에서 확정된 표기만 미리 세고, 응답 후 빠진 단어를 보충한다.
+    terms = _source_frequency_terms(source)
+    if 0 < len(terms) <= 12:
+        try:
+            forms = sorted({form for word in terms for form in web_word_forms(word)})
+            keyword_frequencies(forms, timeout_ms=600)
+        except (LoadError, OSError, psycopg.Error):
+            pass  # 선조회 실패는 캐시 미스로 두고 실제 판정 시 원래 제한 시간으로 다시 조회한다.
+    return question_spelling_corrections(source)
 
 
 def postprocess_question(raw: dict, lookup=keyword_frequencies) -> dict:
@@ -1124,11 +1192,7 @@ def postprocess_question(raw: dict, lookup=keyword_frequencies) -> dict:
             eligible.append(keyword)
     lexical = {keyword for keyword in eligible if (SHORT_LATIN_KEYWORD.fullmatch(keyword) or re.fullmatch(LATIN_COMPOUND, keyword))
                and re.search(title_entity_pattern((keyword,)), q, re.IGNORECASE)}
-    short_terms = list(dict.fromkeys(
-        canonical_keyword(normalize_query_term(word))
-        for word in TOPIC_WORD.findall(raw.get('_term_frequency_source', ''))
-        if len(word) >= 2 and not word.isdecimal() and word.casefold() not in CORE_FILLER
-    ))
+    short_terms = _source_frequency_terms(raw.get('_term_frequency_source', ''))
     forms = {word: web_word_forms(word) for word in short_terms} if len(short_terms) == 2 and not alias else {}
     frequency_words = [keyword for keyword in eligible if keyword not in lexical]
     try:
@@ -1864,7 +1928,6 @@ def question_nouns(source: str) -> tuple[tuple[str, str, bool], ...]:
     return tuple(nouns)
 
 
-@lru_cache(maxsize=512)
 def frequent_keyword(word: str) -> bool:
     """기사 키워드로 20번 이상 쓰였는지 확인한다. 조회에 실패하면 드문 낱말로 본다."""
     try:
@@ -2473,7 +2536,10 @@ def question_term_partition(raw: dict, params: dict, source: str, *, frequencies
         # 뒤쪽 낱말만 내리고, 인명·고유명사는 지킨다. 앞 낱말이 지명이거나 기간 안 기사가 10건도 안 되면
         # 남는 주제가 너무 넓거나 좁아('지난 주말 광화문 집회' → 광화문 맛집 기사) 그대로 둔다.
         first, last = sorted(required, key=lambda word: (source.find(word) < 0, source.find(word)))
-        place = first in QUESTION_PLACES or (LOCAL_PLACE_WORD.fullmatch(first) and first not in NON_PLACE_WORDS)
+        # '올겨울 독감'처럼 앞 낱말이 시기 말이면 주제('독감')를 남기고 시기 말을 내린다.
+        if re.fullmatch(r'올(?:봄|여름|가을|겨울)철?', first) or first in SEASON_CONTEXT_WORDS:
+            first, last = last, first
+        place =first in QUESTION_PLACES or (LOCAL_PLACE_WORD.fullmatch(first) and first not in NON_PLACE_WORDS)
         if last not in {*people, *query_entities(source)} and not place:
             try:
                 if (keyword_cooccurrence_in_range(tuple(required), start, end) < 3
@@ -2806,8 +2872,6 @@ def convert_question_topic(ask: str, today: date) -> dict:
     cached = _cache_get(_ask_cache, key)
     if cached is not None:
         return {**cached, "cached": True}
-    # 오타 의심 낱말은 바꿔 검색하지 않고, 화면에서 고른 표기로 다시 검색하도록 제안만 한다.
-    corrections = question_spelling_corrections(source)
     data = {'question': question, 'search_date': today.isoformat()}
     web_query, web_failed, web_gate_ms = None, False, 0
     web_reason, candidates = '웹 검색 키 없음', []
@@ -2819,20 +2883,23 @@ def convert_question_topic(ask: str, today: date) -> dict:
         except (psycopg.Error, OSError):
             web_reason, web_failed = '낱말 빈도 확인 실패', True
         web_gate_ms = round((perf_counter() - started) * 1000, 1)
-    raw, web_wait_ms = None, 0
-    if candidates:
-        started = perf_counter()
-        try:
-            raw, elapsed, web_query = web_query_conversion(data, api_key, candidates)
-            web_reason = None if web_query else '도구 호출 생략'
-        except TimeoutError:
-            web_reason, web_failed = '시간 초과', True
-        except (LLMError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
-            web_reason, web_failed = '웹 확인 실패', True
-        web_wait_ms = round((perf_counter() - started) * 1000, 1)
-    if raw is None:
-        raw, elapsed = chat_json(prompts.QUERY_CONVERSION, data, ASK_SCHEMA)
-        elapsed = round(elapsed + web_wait_ms, 1)
+    # 웹 도구와 일반 변환 모두 대기 중에 원문 빈도·오타 제안을 준비한다. 모델 예외는 그대로 전달한다.
+    with _background_lookup(lambda: _prefetch_question(source)) as pending:
+        raw, web_wait_ms = None, 0
+        if candidates:
+            started = perf_counter()
+            try:
+                raw, elapsed, web_query = web_query_conversion(data, api_key, candidates)
+                web_reason = None if web_query else '도구 호출 생략'
+            except TimeoutError:
+                web_reason, web_failed = '시간 초과', True
+            except (LLMError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+                web_reason, web_failed = '웹 확인 실패', True
+            web_wait_ms = round((perf_counter() - started) * 1000, 1)
+        if raw is None:
+            raw, elapsed = chat_json(prompts.QUERY_CONVERSION, data, ASK_SCHEMA)
+            elapsed = round(elapsed + web_wait_ms, 1)
+        corrections = pending.result() if pending else question_spelling_corrections(source)
     try:
         source_words = set(TOPIC_WORD.findall(source.casefold()))
         removed_words = ((original_words | set(TOPIC_WORD.findall(question.casefold())))
@@ -4711,7 +4778,7 @@ def warm_duplicate_snapshot() -> None:
         prior = article_data_snapshot(conn)
         with conn.transaction():
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            conn.execute("SET LOCAL jit = off; SET LOCAL work_mem = '32MB'; SET LOCAL enable_parallel_hash = off")
+            conn.execute(SEARCH_LOCAL_SETTINGS)
             if conn.execute("SHOW transaction_read_only").fetchone()["transaction_read_only"] != "on":
                 raise SearchError("Read-only transaction could not be verified.")
             key, _ = stable_article_data_snapshot(conn, prior)
@@ -6765,6 +6832,58 @@ def load_topic_candidates(conn, params, vector, incomplete, stage, *, limit_ms, 
                         rows, limit_ms=remaining_ms, reserve_ms=reserve_ms)
 
 
+# 동시 요청이 몰리면 작업을 더 쌓거나 DB 연결을 늘리지 않고 기존 순차 경로를 쓴다.
+_search_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='search-db')
+_worker_slots = BoundedSemaphore(4)
+
+
+@contextmanager
+def _background_lookup(operation):
+    if operation is None or not _worker_slots.acquire(blocking=False):
+        yield None
+        return
+    try:
+        future = _search_workers.submit(operation)
+        try:
+            yield future
+        finally:
+            # 본 요청이 예외로 끝나도 스냅샷과 작업 스레드의 수명을 요청 안으로 제한한다.
+            if not future.cancel():
+                future.exception()
+    finally:
+        _worker_slots.release()
+
+
+def _parallel_keywords(snapshot, params):
+    # 원래 연결과 같은 시점의 기사만 읽는다. 실패하면 본 연결에서 같은 단계로 재시도한다.
+    incomplete = []
+    try:
+        with search_db_connection(connect_timeout=2) as worker, worker.transaction():
+            worker.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            worker.execute(psycopg.sql.SQL("SET TRANSACTION SNAPSHOT {}").format(psycopg.sql.Literal(snapshot)))
+            worker.execute(SEARCH_LOCAL_SETTINGS)
+            ids = search_stage(worker, params, incomplete, 'keywords',
+                               lambda: keyword_candidate_ids(worker, params), [], limit_ms=3500, reserve_ms=1400)
+            return ids, incomplete
+    except (LoadError, psycopg.Error, OSError):
+        return None
+
+
+def _enough_ranked_events(rows, core, limit):
+    """핵심·관련 목록은 별도다. 같은 사건의 중복 보도와 유사도만 높은 후보는 충족 건수에서 뺀다."""
+    primary, related = set(), set()
+    for row in rows:
+        if row.get('category_excluded') or row.get('person_context_match') is False:
+            continue
+        group = row.get('group_id')
+        event = (group is not None, group if group is not None else row['id'])
+        if row['id'] in core:
+            primary.add(event)
+        elif row.get('partial_match'):
+            related.add(event)
+    return len(primary) >= limit and len(related - primary) >= limit
+
+
 def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *, count_only: bool = False,
                sort: str | None = None, cover_months: bool = False, stats_mode: str = 'full') -> dict:
     conditions, filter_values = article_filter(params)
@@ -6782,15 +6901,21 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         return search_stage(conn, params, incomplete, stage, lambda: conn.execute(sql, values).fetchall(), [],
                             limit_ms=limit_ms, reserve_ms=reserve_ms)
 
+    semantic = None
+
     def semantic_rows():
-        started = perf_counter()
-        rows = load_topic_candidates(conn, {**params, 'mode': 'topic'}, vector, incomplete, 'semantic',
-                                     limit_ms=3300, reserve_ms=1100)
-        timings['semantic_candidates_ms'] += (perf_counter() - started) * 1000
-        return rows
+        nonlocal semantic
+        # 주제 후보를 순위 계산 전에 읽었다면 관련 사건을 보충할 때 같은 SQL을 반복하지 않는다.
+        if semantic is None:
+            started = perf_counter()
+            semantic = load_topic_candidates(conn, {**params, 'mode': 'topic'}, vector, incomplete, 'semantic',
+                                            limit_ms=3300, reserve_ms=1100)
+            timings['semantic_candidates_ms'] += (perf_counter() - started) * 1000
+        return semantic
 
     started = perf_counter()
     terms = core_terms(params) if params['mode'] != 'digest' else {}
+    parallel_keywords = None
     if not (timeline or count_only or stats_mode == 'only') and can_share_core_keyword_candidates(params, terms):
         sql, values = core_article_query(params, vector, terms, share_keyword_candidates=True)
         matches = load_rows('core', sql, values, limit_ms=5200)
@@ -6798,8 +6923,19 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
         if not incomplete:
             candidate_ids = [row['id'] for row in matches]
     else:
-        core = search_stage(conn, params, incomplete, 'core', lambda: find_core_articles(conn, params, vector, terms),
-                            {}, limit_ms=5200, reserve_ms=1400)
+        # 다중 필수어의 핵심 판정과 키워드 후보 조회는 서로 독립적이다. 단일 주제·구단은 후보를 재사용한다.
+        snapshot = None
+        if (params.get('_automatic_question') and len(terms) > 1 and params['keywords']
+                and not (scoped_clubs or timeline or count_only or stats_mode == 'only')
+                and isinstance(conn, psycopg.Connection) and conn.info.transaction_status == psycopg.pq.TransactionStatus.INTRANS):
+            # PostgreSQL은 하위 트랜잭션에서 스냅샷을 내보낼 수 없다. 권한이 없으면 순차 조회한다.
+            snapshot = conn.execute("""SELECT CASE WHEN has_function_privilege('pg_export_snapshot()', 'EXECUTE')
+                                       THEN pg_export_snapshot() END AS snapshot""").fetchone()['snapshot']
+        with _background_lookup((lambda: _parallel_keywords(snapshot, params)) if snapshot else None) as pending:
+            core = search_stage(conn, params, incomplete, 'core', lambda: find_core_articles(conn, params, vector, terms),
+                                {}, limit_ms=5200, reserve_ms=1400)
+            if pending and core:
+                parallel_keywords = pending.result()
     if (core and len(terms) == 2 and params.get('required_terms') and not all(core.values())
             and not (params.get('excluded_categories') or params.get('target_category') or required_title_flag(params)[0])):
         core = search_stage(conn, params, incomplete, 'subject_titles',
@@ -6873,6 +7009,9 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
             candidate_ids = [row['id'] for row in recent] or sorted(core, reverse=True)[:shortlist_limit]
             ranking_core = {article_id: core[article_id] for article_id in candidate_ids}
     elif params["keywords"]:
+        if parallel_keywords is not None:
+            candidate_ids, keyword_incomplete = parallel_keywords
+            incomplete.extend(keyword_incomplete)
         if candidate_ids is None:
             candidate_ids = search_stage(conn, params, incomplete, 'keywords',
                                          lambda: keyword_candidate_ids(conn, params), [], limit_ms=3500, reserve_ms=1400)
@@ -6946,8 +7085,16 @@ def _search_db(conn, params: dict, vector: str | None, timeline: bool = False, *
             and (('required_terms' in params and core)
                  or (ranking_params['mode'] == 'combined' and not core and len(lexical) < 20 and 'related' not in incomplete))
             and not (sports or params.get('target_category') or params.get('excluded_categories'))):
-        existing = {row['id'] for row in rows}
-        rows.extend(row for row in semantic_rows() if row['id'] not in existing)
+        # 기본 검색의 두 목록이 문자 일치 사건으로 찼을 때만 의미 확장을 생략한다.
+        # 비교 대상으로 쓰인 제목은 아래에서 제거되므로 같은 기준으로 센다.
+        enough = (params.get('_automatic_question') and core and not (timeline or count_only or incomplete)
+                  and sort is None and stats_mode != 'only' and not required_title_flag(params)[0]
+                  and _enough_ranked_events(
+                      (row for row in rows if len(terms) < 3 or not title_uses_topic_as_comparison(
+                          row.get('candidate_title', ''), terms)), core, params['limit']))
+        if not enough:
+            existing = {row['id'] for row in rows}
+            rows.extend(row for row in semantic_rows() if row['id'] not in existing)
     if params.get('_automatic_question') and len(terms) >= 3:
         rows = [row for row in rows if not title_uses_topic_as_comparison(row.get('candidate_title', ''), terms)]
     for row in rows:
@@ -7300,11 +7447,14 @@ def search_snapshot_results(conn, params, vector, *, timeline, sort, cover_month
     return result
 
 
-def search_db_connection():
+SEARCH_LOCAL_SETTINGS = "SET LOCAL jit = off; SET LOCAL work_mem = '32MB'; SET LOCAL enable_parallel_hash = off"
+
+
+def search_db_connection(*, connect_timeout=10):
     env_file = _db_env_file()
     return psycopg.connect(
         **connection_options(env_file), autocommit=True, row_factory=dict_row,
-        connect_timeout=10, application_name="dice_readonly_mock_search",
+        connect_timeout=connect_timeout, application_name="dice_readonly_mock_search",
         options="-c default_transaction_read_only=on -c statement_timeout=10000",
     )
 
@@ -7442,7 +7592,7 @@ def search(params: dict, *, timeline: bool = False, web_alias: dict | None = Non
             with conn.transaction():
                 conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 # 월×키워드 정렬 유출과 JIT 준비 비용을 줄이고 임베딩 조인의 공유 메모리 한도를 피한다.
-                conn.execute("SET LOCAL jit = off; SET LOCAL work_mem = '32MB'; SET LOCAL enable_parallel_hash = off")
+                conn.execute(SEARCH_LOCAL_SETTINGS)
                 if conn.execute("SHOW transaction_read_only").fetchone()["transaction_read_only"] != "on":
                     raise SearchError("읽기 전용 트랜잭션을 확인하지 못했습니다.")
                 connection_ms += (perf_counter() - transaction_start) * 1000

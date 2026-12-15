@@ -352,6 +352,18 @@ def test_this_year_season_word_is_not_required_after_period(convert_with_model):
     assert result['date_from'].endswith('-03-01')
 
 
+def test_this_winter_topic_kept_over_season_word(convert_with_model, monkeypatch):
+    counts = {'올겨울': 420, '독감': 1166}
+    monkeypatch.setattr(engine, 'keyword_frequencies', lambda words, **_: {w: counts.get(w, 0) for w in words})
+    monkeypatch.setattr(engine, 'keyword_cooccurrence_in_range',
+                        lambda words, *_, **__: 0 if len(words) > 1 else 50)
+    # 전체 기간에는 함께 달린 기사가 있지만(16건) 이번 겨울 기간 안에는 거의 없다.
+    monkeypatch.setattr(engine, 'keyword_cooccurrence', lambda words, **_: 16 if len(words) > 1 else 50)
+    result = convert_with_model('올겨울 독감', today=date(2026, 12, 15), keywords=['올겨울', '독감'],
+                                required_terms=['올겨울', '독감'], supporting_terms=[])
+    assert result['required_terms'] == ['독감']
+
+
 @pytest.mark.parametrize(('question', 'expected'), [
     ('올해 일본 여행 트렌드는 뭐야?', (None, None)),
     ('금년 인기였던 음식', (None, None)),
@@ -1056,7 +1068,7 @@ def test_empty_required_partition_filters_results_and_chart(monkeypatch, has_cor
     queries.side_effect = [
         Mock(**{'fetchall.return_value': core_rows}),
         *([] if has_core else [Mock(**{'fetchall.return_value': [{'id': 1}]})]),
-        *([candidate_rows, candidate_rows] if has_core else []),
+        # 주제 후보는 근사·정확 조회 후 관련 사건 보충에도 재사용한다.
         candidate_rows,
         candidate_rows,
         candidate_rows,
