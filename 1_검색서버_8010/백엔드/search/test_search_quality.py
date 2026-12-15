@@ -2281,3 +2281,7 @@ def test_hanja_country_abbreviation_and_particle_split_name():
     assert engine.standardize_question('美中 갈등').split() == ['미국', '중국', '갈등']
     assert '中' in engine.standardize_question('협상 中')
     assert '中' in engine.standardize_question('협상 中 결렬')
+
+def test_eu_and_korean_name_share_keyword_forms():
+    assert 'EU' in engine.core_keyword_forms('유럽연합')
+    assert '유럽연합' in engine.core_keyword_forms('EU')
