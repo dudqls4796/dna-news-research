@@ -2285,3 +2285,9 @@ def test_hanja_country_abbreviation_and_particle_split_name():
 def test_eu_and_korean_name_share_keyword_forms():
     assert 'EU' in engine.core_keyword_forms('유럽연합')
     assert '유럽연합' in engine.core_keyword_forms('EU')
+
+def test_international_bodies_share_korean_and_acronym_forms():
+    for korean, acronym in [('유엔', 'UN'), ('국제원자력기구', 'IAEA'), ('국제통화기금', 'IMF'), ('자유무역협정', 'FTA')]:
+        assert acronym in engine.core_keyword_forms(korean)
+        assert korean in engine.core_keyword_forms(acronym)
+    assert '아세안' in engine.core_keyword_forms('동남아국가연합')
