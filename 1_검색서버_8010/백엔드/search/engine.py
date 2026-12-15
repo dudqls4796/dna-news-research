@@ -1035,6 +1035,19 @@ def keyword_cooccurrence_in_range(words: tuple[str, ...], start: str | None, end
 
     def read(_):
         if not (start or end):
+            # '중국 경기 둔화 한국 수출'처럼 흔한 낱말이 섞이면 전체 묶음 집계가 800ms를 넘겨 줄이기 판단이 빠진다.
+            # 드문 낱말(2만 건 이하)이 있으면 그 기사들에서 나머지 낱말을 확인한다.
+            try:
+                counts = _frequency_counts(words, 20001, 800)
+            except Exception:
+                counts = {}
+            rare = min(words, key=lambda word: counts.get(word, 0)) if len(counts) == len(words) else None
+            if rare and counts[rare] <= 20000:
+                return {key: _keyword_count("""
+                    SELECT count(*) FROM (SELECT k.article_id FROM article_keywords k WHERE k.keyword = %s
+                      AND (SELECT count(*) FROM article_keywords o
+                           WHERE o.article_id = k.article_id AND o.keyword = ANY(%s)) = %s LIMIT %s) AS hits
+                """, (rare, list(words), len(words), limit))}
             return {key: _keyword_count("""
                 SELECT count(*) FROM (SELECT article_id FROM article_keywords WHERE keyword = ANY(%s)
                                       GROUP BY article_id HAVING count(DISTINCT keyword) = %s LIMIT %s) AS hits
