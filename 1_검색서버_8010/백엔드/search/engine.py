@@ -198,9 +198,10 @@ TIMELINE_SPIKE_ARTICLE_LIMIT = 3
 TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
+TIMELINE_EVENT_SUMMARY_BATCH = 12
 PROMPT_REVISION = 'v0.2.20'
 QUERY_REVISION = 'v0.2.407'
-TIMELINE_REVISION = 'v0.2.160'
+TIMELINE_REVISION = 'v0.2.532'
 FOLLOWUP_WINDOW_DAYS = 60
 FOLLOWUP_MIN_COS = RESULT_MIN_COS
 FOLLOWUP_DONGA_LIMIT = 10
@@ -4146,9 +4147,10 @@ def match_timeline_summary(raw: dict, inputs: list[dict], required_keywords: lis
 
 
 def summarize_timeline(month_inputs: list[dict], params: dict, deadline: float | None = None, *,
-                       aspect_subject: str = '', event_cards: list[dict] | None = None) -> tuple[dict, float]:
+                       aspect_subject: str = '', event_cards: list[dict] | None = None,
+                       summary_stats: dict | None = None) -> tuple[dict, float]:
     if event_cards is not None:
-        return summarize_timeline_events(event_cards, params, deadline)
+        return summarize_timeline_events(event_cards, params, deadline, summary_stats=summary_stats)
     flow, headlines, title_flows, displayed_flow = {}, [], [], []
     price = is_price_timeline(params)
     for month in month_inputs:
@@ -4281,7 +4283,8 @@ def review_timeline_months(months: dict, params: dict, deadline: float) -> tuple
     return {month: [int(grade) for grade in row] for month, row in raw.items()}, elapsed
 
 
-def summarize_timeline_events(events: list[dict], params: dict, deadline: float | None) -> tuple[dict, float]:
+def summarize_timeline_events(events: list[dict], params: dict, deadline: float | None, *,
+                              summary_stats: dict | None = None) -> tuple[dict, float]:
     evidence, sources = {}, {}
     budget = TIMELINE_EVENT_EVIDENCE_BYTES
     sentence_schema = {
@@ -4314,17 +4317,47 @@ def summarize_timeline_events(events: list[dict], params: dict, deadline: float 
                        'sentences': {'type': 'array', 'items': sentence_schema, 'maxItems': 2}},
         'required': ['article_id', 'sentences'], 'additionalProperties': False,
     }
-    schema = {'type': 'object', 'properties': {'events': {'type': 'array', 'items': card_schema,
-              'minItems': len(ordered), 'maxItems': len(ordered)}}, 'required': ['events'], 'additionalProperties': False}
-    data = {'question': params['q'], 'keywords': params['keywords'], 'events': {key: evidence[key] for key in ordered}}
-    raw, elapsed = chat_json(prompts.TIMELINE_EVENT_SUMMARY, data, schema, deadline)
-    rows = raw.get('events')
-    if (not isinstance(rows, list) or len(rows) != len(ordered)
-            or any(not isinstance(row, dict) or type(row.get('article_id')) is not int for row in rows)):
-        raise LLMError('사건 설명 응답 형식이 잘못되었습니다.')
-    by_id = {row['article_id']: row.get('sentences') for row in rows}
-    if by_id.keys() != sources.keys():
-        raise LLMError('사건 설명 응답 형식이 잘못되었습니다.')
+    if deadline is None:
+        deadline = monotonic() + LLM_TIMEOUT
+
+    # 월마다 한 건씩이고 총 24건 이하이면 기존처럼 한 번에 설명한다.
+    batch_size = TIMELINE_EVENT_SUMMARY_BATCH
+    if len(ordered) <= 24 and len({row['date'][:7] for row in evidence.values()}) == len(ordered):
+        batch_size = len(ordered)
+
+    def summarize_batch(start: int) -> tuple[dict, float]:
+        keys = ordered[start:start + batch_size]
+        schema = {'type': 'object', 'properties': {'events': {'type': 'array', 'items': card_schema,
+                  'minItems': len(keys), 'maxItems': len(keys)}}, 'required': ['events'], 'additionalProperties': False}
+        data = {'question': params['q'], 'keywords': params['keywords']}
+        if start:
+            previous_key = ordered[start - 1]
+            data['previous_event'] = {previous_key: evidence[previous_key]}
+        data['events'] = {key: evidence[key] for key in keys}
+        raw, elapsed = chat_json(prompts.TIMELINE_EVENT_SUMMARY, data, schema, deadline)
+        rows = raw.get('events')
+        if (not isinstance(rows, list) or len(rows) != len(keys)
+                or any(not isinstance(row, dict) or type(row.get('article_id')) is not int for row in rows)):
+            raise LLMError('사건 설명 응답 형식이 잘못되었습니다.')
+        batch = {row['article_id']: row.get('sentences') for row in rows}
+        if batch.keys() != {int(key) for key in keys}:
+            raise LLMError('사건 설명 응답 형식이 잘못되었습니다.')
+        return batch, elapsed
+
+    starts = range(0, len(ordered), batch_size)
+    if summary_stats is not None:
+        summary_stats['llm_calls'] = len(starts)
+    if len(starts) == 1:
+        by_id, elapsed = summarize_batch(0)
+    else:
+        started = perf_counter()
+        by_id = {}
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix='timeline-summary') as pool:
+            for batch, _ in pool.map(summarize_batch, starts):
+                by_id.update(batch)
+        elapsed = round((perf_counter() - started) * 1000, 1)
+
+    # 모든 묶음이 성공한 뒤 전체 날짜순으로 직전 사건 인용과 수치를 검증한다.
     descriptions = {}
     previous = None
     for key in ordered:
@@ -4416,12 +4449,14 @@ def generate_monthly_timeline(result: dict, params: dict, *, started: float) -> 
     selected.sort(key=lambda e: (e['date_from'], e['date_to'], e['group_id']))
     descriptions = {}
     if selected and not ai_error:
-        calls += 1
+        summary_stats = {}
         try:
-            descriptions, elapsed = summarize_timeline([], params, deadline, event_cards=selected)
+            descriptions, elapsed = summarize_timeline([], params, deadline, event_cards=selected,
+                                                       summary_stats=summary_stats)
             llm_ms += elapsed
         except LLMError as exc:
             ai_error = str(exc)
+        calls += summary_stats.get('llm_calls', 0)
     for event in selected:
         if sentences := descriptions.get(event['representative']['id']):
             event.update(summary=' '.join(row['text'] for row in sentences), summary_sentences=sentences)

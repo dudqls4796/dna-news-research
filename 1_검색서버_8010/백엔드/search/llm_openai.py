@@ -6,7 +6,7 @@ import json
 import os
 from http.client import HTTPException
 from pathlib import Path
-from threading import Lock
+from threading import BoundedSemaphore
 from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -17,8 +17,19 @@ LLM_TIMEOUT = 60
 _ENV_FILE = Path(__file__).resolve().parents[1] / '.env'
 _SETTING_NAMES = ('OPENAI_API_KEY', 'OPENAI_MODEL')
 _OPTIONAL_SETTING_NAMES = ('OPENAI_REASONING_EFFORT',)
-_lock = Lock()
 _RESPONSE_ERROR = 'OpenAI 응답을 처리하지 못했습니다. 잠시 후 다시 시도하세요.'
+
+
+class _CallSlots(BoundedSemaphore):
+    def locked(self) -> bool:
+        """기존 잠금 상태 조회와 호환되도록 모든 호출 자리가 찼는지 반환한다."""
+        if not self.acquire(blocking=False):
+            return True
+        self.release()
+        return False
+
+
+_lock = _CallSlots(6)
 
 
 class LLMError(Exception):
