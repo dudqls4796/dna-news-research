@@ -29,7 +29,7 @@ class _CallSlots(BoundedSemaphore):
         return False
 
 
-_lock = _CallSlots(6)
+_lock = _CallSlots(10)  # 타임라인 요약 8묶음 + 다른 요청
 
 
 class LLMError(Exception):

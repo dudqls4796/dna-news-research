@@ -198,7 +198,7 @@ TIMELINE_SPIKE_ARTICLE_LIMIT = 3
 TIMELINE_MONTH_REVIEW_LIMIT = 6
 TIMELINE_DISPLAY_TARGET = 45
 TIMELINE_EVENT_EVIDENCE_BYTES = 12_000
-TIMELINE_EVENT_SUMMARY_BATCH = 12
+TIMELINE_EVENT_SUMMARY_BATCH = 6  # 45건이면 8묶음, 묶음당 약 6초(v0.2.534)
 PROMPT_REVISION = 'v0.2.20'
 QUERY_REVISION = 'v0.2.407'
 TIMELINE_REVISION = 'v0.2.532'
@@ -4352,7 +4352,7 @@ def summarize_timeline_events(events: list[dict], params: dict, deadline: float 
     else:
         started = perf_counter()
         by_id = {}
-        with ThreadPoolExecutor(max_workers=4, thread_name_prefix='timeline-summary') as pool:
+        with ThreadPoolExecutor(max_workers=8, thread_name_prefix='timeline-summary') as pool:
             for batch, _ in pool.map(summarize_batch, starts):
                 by_id.update(batch)
         elapsed = round((perf_counter() - started) * 1000, 1)

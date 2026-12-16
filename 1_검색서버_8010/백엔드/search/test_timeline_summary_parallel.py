@@ -28,7 +28,7 @@ def test_parallel_summaries_keep_order_and_previous_citations(monkeypatch):
         first = ids[0]
         deadlines[first] = deadline
         assert system == engine.prompts.TIMELINE_EVENT_SUMMARY
-        assert ids == list(range(first, min(first + 12, 46)))
+        assert ids == list(range(first, min(first + engine.TIMELINE_EVENT_SUMMARY_BATCH, 46)))
         spec = schema['properties']['events']
         assert spec['minItems'] == spec['maxItems'] == len(ids)
         if first == 1:
@@ -44,7 +44,8 @@ def test_parallel_summaries_keep_order_and_previous_citations(monkeypatch):
     monkeypatch.setattr(engine, '_timeline_cache', OrderedDict())
     monkeypatch.setattr(engine, 'chat_json', chat)
     timeline = engine.generate_timeline(monthly_result(45))
-    assert sorted(deadlines) == [1, 13, 25, 37] and timeline['llm_calls'] == 4
+    starts = list(range(1, 46, engine.TIMELINE_EVENT_SUMMARY_BATCH))
+    assert sorted(deadlines) == starts and timeline['llm_calls'] == len(starts)
     assert len(set(deadlines.values())) == 1 and deadlines[1] is not None
     assert timeline['summary_status'] == '통과'
     assert [item['group_id'] for item in timeline['items']] == list(range(1, 46))
@@ -73,7 +74,7 @@ def test_openai_slot_limit_and_acquire_timeout():
     slots = llm_openai._lock
     acquired = 0
     try:
-        for _ in range(6):
+        for _ in range(10):
             assert slots.acquire(blocking=False)
             acquired += 1
         assert slots.locked()
